@@ -124,7 +124,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.2 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.3 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -321,6 +321,184 @@ public class WeatherEngine {
 
     static class Alert{String key;int sev;String text;Alert(String k,int s,String t){key=k;sev=s;text=t;}}
 
+
+    // ---- v3.3: route destination (priority emergency updates) ----
+    public static void saveRoute(Context ctx,double lat,double lon,String name){
+        if(!validLatLon(lat,lon)||name==null||name.length()==0) return;
+        p(ctx).edit().putFloat("routeLat",(float)lat).putFloat("routeLon",(float)lon)
+            .putString("routeName",name).putLong("routeSetAt",System.currentTimeMillis())
+            .remove("routeCache").apply();
+    }
+    static String httpGetKey(String url,String key) throws Exception{
+        HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
+        con.setConnectTimeout(6000); con.setReadTimeout(8000);
+        con.setRequestProperty("User-Agent","Instaweather/3.3 (personal weather app)");
+        con.setRequestProperty("Ocp-Apim-Subscription-Key",key);
+        con.setRequestProperty("Authorization","Bearer "+key);
+        try{
+            int rc=con.getResponseCode();
+            if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
+            InputStream in=con.getInputStream();
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[8192]; int n;
+            while((n=in.read(buf))>0){ out.write(buf,0,n);
+                if(out.size()>2*1024*1024) throw new Exception("too large"); }
+            in.close(); return out.toString("UTF-8");
+        }finally{ try{con.disconnect();}catch(Exception e){} }
+    }
+    // Rainbow nowcast (1km, 1-min) when an API key is saved; any failure
+    // silently falls back to Open-Meteo buckets. Returns 4x15min mm or null.
+    static double[] rainbowBuckets(Context ctx,double lat,double lon){
+        String key=p(ctx).getString("rainbowKey","");
+        if(key==null||key.length()<8) return null;
+        try{
+            String url="https://api.rainbow.ai/nowcast/v1/precip-global?lat="+lat+"&lon="+lon;
+            JSONObject root=new JSONObject(httpGetKey(url,key));
+            JSONArray data=root.optJSONArray("data");
+            if(data==null) data=root.optJSONArray("forecast");
+            if(data==null||data.length()<15) return null;
+            double[] b=new double[4];
+            for(int i=0;i<Math.min(60,data.length());i++){
+                JSONObject o=data.optJSONObject(i); if(o==null) continue;
+                double rate=o.optDouble("precipRate",o.optDouble("precipitation",o.optDouble("rate",0)));
+                b[i/15]+=rate/60.0; // mm/h for 1 minute -> mm
+            }
+            return b;
+        }catch(Exception e){ return null; }
+    }
+    // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
+    // parallel. Median temperature, severe code only on 2-model agreement.
+    static double[] modelBlend(final double lat,final double lon){
+        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless"};
+        final double[][] vals=new double[models.length][4]; // temp,code,precip,gust
+        final boolean[] ok=new boolean[models.length];
+        Thread[] th=new Thread[models.length];
+        for(int i=0;i<models.length;i++){
+            final int idx=i;
+            th[i]=new Thread(new Runnable(){public void run(){
+                try{
+                    String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
+                        +"&current=temperature_2m,weather_code,precipitation,wind_gusts_10m"
+                        +"&models="+models[idx]+"&timezone=Asia%2FDhaka";
+                    JSONObject cur=new JSONObject(httpGet(url)).optJSONObject("current");
+                    if(cur==null||cur.isNull("temperature_2m")) return;
+                    vals[idx][0]=cur.optDouble("temperature_2m",0);
+                    vals[idx][1]=cur.isNull("weather_code")?-1:cur.optInt("weather_code",-1);
+                    vals[idx][2]=cur.isNull("precipitation")?0:cur.optDouble("precipitation",0);
+                    vals[idx][3]=cur.isNull("wind_gusts_10m")?0:cur.optDouble("wind_gusts_10m",0);
+                    ok[idx]=true;
+                }catch(Exception e){}
+            }}); th[i].start();
+        }
+        for(Thread t:th){ try{ t.join(7000); }catch(Exception e){} }
+        List<Double> temps=new ArrayList<>(), precs=new ArrayList<>(), gusts=new ArrayList<>();
+        int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0;
+        for(int i=0;i<models.length;i++) if(ok[i]){
+            n++; temps.add(vals[i][0]); precs.add(vals[i][2]); gusts.add(vals[i][3]);
+            int c=(int)vals[i][1];
+            if(isThunder(c)) thunderVotes++;
+            if(c==65||c==82) heavyVotes++;
+            if(isRainCode(c)) rainVotes++;
+        }
+        if(n<2) return null;
+        Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
+        double medT=temps.get(temps.size()/2);
+        if(temps.get(temps.size()-1)-temps.get(0)>7) medT=Double.NaN; // models disagree: keep main
+        double codeVote=thunderVotes>=2?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
+        return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n};
+    }
+    // Route weather (destination + midpoint if far). Same emergency rules
+    // and same alert style as home. Cached for offline emergency use.
+    static List<Alert> routeAlerts(Context ctx,double homeLat,double homeLon){
+        List<Alert> out=new ArrayList<>();
+        SharedPreferences pr=p(ctx);
+        if(!pr.contains("routeLat")) return out;
+        double rLat=pr.getFloat("routeLat",0), rLon=pr.getFloat("routeLon",0);
+        String rName=pr.getString("routeName","destination");
+        if(!validLatLon(rLat,rLon)) return out;
+        float[] d=new float[1];
+        Location.distanceBetween(homeLat,homeLon,rLat,rLon,d);
+        List<double[]> pts=new ArrayList<>();
+        pts.add(new double[]{rLat,rLon});
+        if(d[0]>15000) pts.add(new double[]{(homeLat+rLat)/2,(homeLon+rLon)/2});
+        boolean emerg=false; String worst="";
+        for(double[] pt:pts){
+            try{
+                String url="https://api.open-meteo.com/v1/forecast?latitude="+pt[0]+"&longitude="+pt[1]
+                    +"&current=temperature_2m,weather_code,precipitation,wind_gusts_10m"
+                    +"&hourly=weather_code,precipitation_probability,wind_gusts_10m"
+                    +"&timezone=Asia%2FDhaka&forecast_days=2";
+                JSONObject root=new JSONObject(httpGet(url));
+                JSONObject cur=root.optJSONObject("current"); if(cur==null) continue;
+                int c=cur.optInt("weather_code",3);
+                double g=cur.optDouble("wind_gusts_10m",0), prc=cur.optDouble("precipitation",0);
+                double t=cur.optDouble("temperature_2m",0);
+                int prob=0; boolean thNext=false;
+                JSONObject h=root.optJSONObject("hourly");
+                if(h!=null){
+                    JSONArray ht=h.optJSONArray("time"), hc=h.optJSONArray("weather_code");
+                    JSONArray hp=h.optJSONArray("precipitation_probability"), hg=h.optJSONArray("wind_gusts_10m");
+                    String curT=cur.optString("time","");
+                    int idx=-1;
+                    if(ht!=null) for(int i=0;i<ht.length();i++)
+                        if(ht.optString(i,"").startsWith(curT.length()>=13?curT.substring(0,13):curT)){idx=i;break;}
+                    if(idx>=0) for(int i=idx;i<Math.min(idx+2,ht.length());i++){
+                        if(hp!=null&&i<hp.length()&&!hp.isNull(i)) prob=Math.max(prob,hp.optInt(i,0));
+                        if(hc!=null&&i<hc.length()&&!hc.isNull(i)&&isThunder(hc.optInt(i,-1))) thNext=true;
+                        if(hg!=null&&i<hg.length()&&!hg.isNull(i)) g=Math.max(g,hg.optDouble(i,0));
+                    }
+                }
+                String why=null;
+                if(isThunder(c)||thNext) why="Thunderstorm on your route to "+rName+".";
+                else if(c==65||c==82||prc>=2) why="Heavy rain on your route to "+rName+".";
+                else if(g>=40) why="Strong wind on your route to "+rName+". Gusts about "+Math.round(g)+" km/h.";
+                else if(prob>=80) why="Rain is very likely on your route to "+rName+" in the next 2 hours ("+prob+"%).";
+                if(why!=null){ emerg=true; worst=why+" Now "+Math.round(t)+"°C, "+conditionBn(c)+"."; }
+                if(pt==pts.get(0)){
+                    try{
+                        JSONObject cache=new JSONObject();
+                        cache.put("name",rName); cache.put("temp",t); cache.put("code",c);
+                        cache.put("emergency",emerg); cache.put("why",worst);
+                        cache.put("at",System.currentTimeMillis());
+                        pr.edit().putString("routeCache",cache.toString()).apply();
+                    }catch(Exception e){}
+                }
+            }catch(Exception e){}
+        }
+        if(emerg) out.add(new Alert("route_emergency",3,worst));
+        return out;
+    }
+    // Offline: last cached emergency (home or route) still alerts once,
+    // same style, if it is fresh (<6h) and not already sent offline.
+    static void offlineEmergency(Context ctx){
+        try{
+            SharedPreferences pr=p(ctx);
+            long now=System.currentTimeMillis();
+            if(now-pr.getLong("lastOfflineAlert",0)<2*3600*1000L) return;
+            String body=null;
+            String rc=pr.getString("routeCache","");
+            if(rc.length()>0){
+                JSONObject c=new JSONObject(rc);
+                if(c.optBoolean("emergency",false)&&now-c.optLong("at",0)<6*3600*1000L)
+                    body=c.optString("why","")+" (offline, last update)";
+            }
+            if(body==null){
+                String uiS=pr.getString("uiData","");
+                if(uiS.length()>0){
+                    JSONObject ui=new JSONObject(uiS);
+                    if(ui.optBoolean("emergency",false)&&now-ui.optLong("fetchedAt",0)<6*3600*1000L)
+                        body="Emergency weather at "+ui.optString("place","your place")
+                            +": "+conditionBn(ui.optInt("code",3))+", "
+                            +Math.round(ui.optDouble("temp",0))+"°C. (offline, last update)";
+                }
+            }
+            if(body!=null&&body.length()>10){
+                if(notifyAlert(ctx,"Emergency",body,1099))
+                    pr.edit().putLong("lastOfflineAlert",now).apply();
+            }
+        }catch(Exception e){}
+    }
+
     // Returns status string for UI. Notifies ONLY on sudden change.
     public static synchronized String check(Context ctx){ return check(ctx,false); }
     // background=true for alarm/boot checks: log time+result so the menu can
@@ -330,6 +508,7 @@ public class WeatherEngine {
         try{ r=checkInner(ctx); }catch(Exception e){ r="error"; }
         // Offline label in UI: true only when the last fetch really failed.
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
+        if("error".equals(r)) offlineEmergency(ctx);
         if(background){
             String result="alert".equals(r)?"Alert sent"
                 :"ok".equals(r)?"OK, no sudden change"
@@ -381,6 +560,14 @@ public class WeatherEngine {
             double gust=cur.optDouble("wind_gusts_10m",0);
             double wind=cur.optDouble("wind_speed_10m",0);
             String curTime=cur.optString("time","");
+            // Multi-model blend (ECMWF/GFS/ICON/JMA) for current values.
+            double[] blend=modelBlend(lat,lon);
+            if(blend!=null){
+                if(!Double.isNaN(blend[0])&&Math.abs(blend[0]-temp)<=3) temp=blend[0];
+                if(blend[1]>=0) code=(int)blend[1];
+                if(blend[2]>precip) precip=blend[2];
+                if(blend[3]>gust) gust=blend[3];
+            }
 
             JSONObject hourly=root.optJSONObject("hourly");
             if(hourly==null) hourly=new JSONObject();
@@ -436,6 +623,13 @@ public class WeatherEngine {
                 }
             }catch(Exception e){}
 
+            double[] rb=rainbowBuckets(ctx,lat,lon);
+            if(rb!=null){
+                rainBuckets=new JSONArray();
+                minutelyRain=0;
+                for(double v:rb){ rainBuckets.put(v); minutelyRain+=v; }
+                if(minutelyRain>=0.5) minutelyProbNext=Math.max(minutelyProbNext,80);
+            }
             JSONObject daily=root.optJSONObject("daily");
             if(daily==null) daily=new JSONObject();
             JSONArray dMaxArr=daily.optJSONArray("temperature_2m_max");
@@ -506,6 +700,8 @@ public class WeatherEngine {
                 for(Alert a:alerts) if(a.sev>=3) urgent.add(a);
                 alerts=urgent;
             }
+            // Route emergency has priority, same alert style.
+            alerts.addAll(0,routeAlerts(ctx,lat,lon));
             // Dedupe: same key within window unless severity increased.
             // Timestamps are written only after the notification is shown,
             // so a blocked notification does not burn the alert.
@@ -539,6 +735,10 @@ public class WeatherEngine {
             ui.put("pressure",cur.optDouble("pressure_msl",0));
             ui.put("precip",precip); ui.put("aqi",aqi); ui.put("pm25",pm25);
             ui.put("updated",updated); ui.put("curTime",curTime);
+            boolean emergNow=isThunder(code)||thunderNext||code==65||code==82
+                ||gustNext>=40||Math.abs(tempIn3h-temp)>=6.0;
+            ui.put("emergency",emergNow);
+            ui.put("fetchedAt",System.currentTimeMillis());
             ui.put("rainBuckets",rainBuckets);
             ui.put("rainBuckets8",rainBuckets8);
             ui.put("minutelyProb",minutelyProbNext);
@@ -602,7 +802,9 @@ public class WeatherEngine {
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
                 body.append("\n").append(place).append(" - now ").append(Math.round(temp)).append("°C, ").append(conditionBn(code));
                 int nid=1001+Math.abs(fresh.get(0).key.hashCode()%100);
-                delivered=notifyAlert(ctx,"Weather suddenly changed",body.toString(),nid);
+                boolean anyEmerg=false;
+                for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
+                delivered=notifyAlert(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid);
             }
             if(delivered){
                 SharedPreferences.Editor ed=pr.edit();

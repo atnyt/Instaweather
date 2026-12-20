@@ -366,7 +366,7 @@ public class PremiumViews {
 
     // ---------- clean top-bar icons (no circle / blur behind) ----------
     public static class TopIconView extends View {
-        public static final int MENU=0, SEARCH=1, DOTS=2, PIN=3;
+        public static final int MENU=0, SEARCH=1, DOTS=2, PIN=3, PLUS=4;
         int type;
         final Paint p=paint();
         public TopIconView(Context c,int type){ super(c); this.type=type; }
@@ -385,6 +385,15 @@ public class PremiumViews {
                 cv.drawLine(x0,cy-u*0.30f,x1,cy-u*0.30f,p);
                 cv.drawLine(x0,cy+u*0.30f,x1,cy+u*0.30f,p);
                 cv.drawLine(x0,cy,x1,cy,p);
+            }else if(type==PLUS){
+                // xoss premium plus: thin white lines, soft glow, tiny dot centre
+                p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeWidth(u*0.10f); p.setColor(Color.argb(70,255,255,255));
+                cv.drawLine(cx-u*0.36f,cy,cx+u*0.36f,cy,p);
+                cv.drawLine(cx,cy-u*0.36f,cx,cy+u*0.36f,p);
+                p.setStrokeWidth(u*0.065f); p.setColor(Color.WHITE);
+                cv.drawLine(cx-u*0.36f,cy,cx+u*0.36f,cy,p);
+                cv.drawLine(cx,cy-u*0.36f,cx,cy+u*0.36f,p);
             }else if(type==SEARCH){
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(u*0.075f);

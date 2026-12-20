@@ -53,6 +53,7 @@ public class MainActivity extends Activity{
     int pullPointerId=-1, pullPartsLeft=0;
     boolean locating=false, pendingLocAfterPerm=false;
     int searchGen=0; int lastUiHash=0;
+    boolean routeMode=true; TextView modeRouteTv, modeSearchTv;
     static final java.util.Map<String,Typeface> TF_CACHE=new java.util.HashMap<>();
     TextView popupTv; final Handler popupHandler=new Handler(Looper.getMainLooper());
     Runnable popupHide;
@@ -493,15 +494,14 @@ public class MainActivity extends Activity{
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(48)));
-        bar.addView(topIcon(PremiumViews.TopIconView.MENU,"Menu",
-            new View.OnClickListener(){public void onClick(View v){toggleSettings();}}));
+        bar.addView(topIcon(PremiumViews.TopIconView.PLUS,"Search and route",
+            new View.OnClickListener(){public void onClick(View v){toggleSearch();}}));
         View spacer=new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0,1,1));
         bar.addView(spacer);
-        // No search icon in the top bar: Search lives in the 3-line
-        // menu with Settings. 4-dot is Salat only.
-        bar.addView(topIcon(PremiumViews.TopIconView.DOTS,"Salat",
-            new View.OnClickListener(){public void onClick(View v){openSalat();}}));
+        // 4-dot menu: Settings on top, Salat at the bottom.
+        bar.addView(topIcon(PremiumViews.TopIconView.DOTS,"Menu",
+            new View.OnClickListener(){public void onClick(View v){toggleSettings();}}));
         root.addView(bar);
     }
     void buildBottom(){
@@ -627,7 +627,7 @@ public class MainActivity extends Activity{
         frame.addView(menuScrim,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 3-line menu: small compact panel, only Settings -> Update.
+        // 4-dot menu: small compact panel, Settings -> Update on top, Salat bottom.
         menuPanel=new LinearLayout(this);
         final LinearLayout settingsBody=new LinearLayout(this);
         settingsBody.setOrientation(LinearLayout.VERTICAL);
@@ -639,8 +639,8 @@ public class MainActivity extends Activity{
             }}));
         menuPanel.addView(settingsBody);
         menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Search",new View.OnClickListener(){
-            public void onClick(View v){ toggleSearch(); }}));
+        menuPanel.addView(menuRow("Salat",new View.OnClickListener(){
+            public void onClick(View v){ openSalat(); }}));
         final TextView[] updLabel=new TextView[1];
         settingsBody.addView(menuDivider());
         settingsBody.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
@@ -657,10 +657,14 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
+        TextView rb=tv(pr.getString("rainbowKey","").length()>0
+            ?"Rainbow nowcast: on":"Rainbow nowcast: key needed",11,SUB,1);
+        rb.setPadding(dp(4),dp(6),0,0);
+        settingsBody.addView(rb);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setPadding(dp(4),dp(6),0,0);
         settingsBody.addView(ver);
-        menuScroll=panelShell(menuPanel,128,Gravity.LEFT); // text-size pill
+        menuScroll=panelShell(menuPanel,140,Gravity.RIGHT); // text-size pill
 
         // 4-dot menu: only Salat.
         LinearLayout salatPanel=new LinearLayout(this);
@@ -670,7 +674,7 @@ public class MainActivity extends Activity{
         salatBody.setPadding(0,dp(6),0,0);
         salatBody.addView(tv("Loading...",13,MUTED,1));
         salatPanel.addView(salatBody);
-        salatScroll=panelShell(salatPanel,238,Gravity.RIGHT);
+        salatScroll=panelShell(salatPanel,222,Gravity.RIGHT);
 
     }
     // Prayer times for the saved location, refreshed daily (cache key =
@@ -745,10 +749,6 @@ public class MainActivity extends Activity{
     }
     void showSalat(String place,String data){
         salatBody.removeAllViews();
-        TextView pl=tv(place,12,SUB,1);
-        pl.setPadding(0,0,0,dp(4)); pl.setSingleLine(true);
-        pl.setEllipsize(TextUtils.TruncateAt.END);
-        salatBody.addView(pl);
         String nowHm=new SimpleDateFormat("HH:mm",Locale.ENGLISH).format(new Date());
         String[] lines=data.split("\n");
         int nextIdx=-1;
@@ -763,7 +763,7 @@ public class MainActivity extends Activity{
             LinearLayout row=new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(2),dp(4),dp(2),dp(4));
+            row.setPadding(dp(2),dp(3),dp(2),dp(3));
             // small waqt icon: sunrise / sun / sun / sunset / moon
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             if(i==0) iv.setSunrise();
@@ -782,7 +782,7 @@ public class MainActivity extends Activity{
             TextView st=tv(fmtHm(parts[1]),14,next?Color.WHITE:MUTED,next?3:1);
             st.setGravity(Gravity.RIGHT); times.addView(st);
             if(parts.length>=3){
-                TextView en=tv("ends "+fmtHm(parts[2]),11,SUB,1);
+                TextView en=tv("ends "+fmtHm(parts[2]),13,MUTED,2);
                 en.setGravity(Gravity.RIGHT); times.addView(en);
             }
             row.addView(times);
@@ -798,7 +798,31 @@ public class MainActivity extends Activity{
     }
     void buildSearch(){
         LinearLayout panel=new LinearLayout(this);
-        panel.addView(tv("Search Place",18,Color.WHITE,3));
+        panel.addView(tv("Search / Route",18,Color.WHITE,3));
+        // Small premium mode toggle: Set route (default) or Search place.
+        LinearLayout modes=new LinearLayout(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        modes.setPadding(0,dp(8),0,0);
+        modeRouteTv=tv("Set route",13,Color.WHITE,3);
+        modeSearchTv=tv("Search place",13,SUB,1);
+        for(TextView mt:new TextView[]{modeRouteTv,modeSearchTv}){
+            mt.setGravity(Gravity.CENTER);
+            mt.setPadding(dp(10),dp(7),dp(10),dp(7));
+            mt.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+            modes.addView(mt);
+        }
+        modeRouteTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){setSearchMode(true);}});
+        modeSearchTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){setSearchMode(false);}});
+        panel.addView(modes);
+        String routeName=pr.getString("routeName","");
+        if(routeName.length()>0){
+            TextView rt=tv("Route: "+pr.getString("place","")+" \u2192 "+routeName,12,MUTED,1);
+            rt.setPadding(0,dp(6),0,0); rt.setSingleLine(true);
+            rt.setEllipsize(TextUtils.TruncateAt.END);
+            panel.addView(rt);
+        }
         searchInput=new EditText(this);
         searchInput.setHint("Place name, e.g. Munshiganj");
         searchInput.setHintTextColor(SUB);
@@ -832,6 +856,11 @@ public class MainActivity extends Activity{
         searchResults.setOrientation(LinearLayout.VERTICAL);
         panel.addView(searchResults);
         searchScroll=panelShell(panel,320);
+    }
+    void setSearchMode(boolean route){
+        routeMode=route;
+        if(modeRouteTv!=null){ modeRouteTv.setTextColor(route?Color.WHITE:SUB); }
+        if(modeSearchTv!=null){ modeSearchTv.setTextColor(route?SUB:Color.WHITE); }
     }
     void searchPlace(){
         final String q=searchInput.getText().toString().trim();
@@ -870,6 +899,19 @@ public class MainActivity extends Activity{
                     b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
                         String[] parts=display.split(",");
                         String place=parts.length>=2?parts[0].trim()+", "+parts[1].trim():display;
+                        if(routeMode){
+                            WeatherEngine.saveRoute(MainActivity.this,la,lo,place);
+                            closePanels();
+                            statusTv.setText("Route set to "+place+". Checking route weather...");
+                            new Thread(new Runnable(){public void run(){
+                                WeatherEngine.check(MainActivity.this);
+                                runOnUiThread(new Runnable(){public void run(){
+                                    refreshUi();
+                                    statusTv.setText("Route to "+place+" is on. Emergency updates will come first.");
+                                }});
+                            }}).start();
+                            return;
+                        }
                         WeatherEngine.saveManualPlace(MainActivity.this,la,lo,place);
                         closePanels();
                         statusTv.setText("Place set: "+place+". Loading weather...");
@@ -1139,7 +1181,7 @@ public class MainActivity extends Activity{
         ringView.setBuckets(vals);
         // Emergency = storm, heavy rain code, gust >=40, or sudden temp
         // jump next hour. Only changed graph ticks turn premium red.
-        boolean emerg=code>=95||code==65||code==82||ui.optDouble("gust",0)>=40;
+        boolean emerg=ui.optBoolean("emergency",false)||code>=95||code==65||code==82||ui.optDouble("gust",0)>=40;
         JSONArray hr=ui.optJSONArray("hourly");
         if(hr!=null&&hr.length()>1){
             JSONObject h0=hr.optJSONObject(0), h1=hr.optJSONObject(1);
@@ -1186,11 +1228,9 @@ public class MainActivity extends Activity{
         legend.setGravity(Gravity.CENTER);
         legend.setPadding(0,dp(6),0,dp(2));
         double maxBucket=0; for(double v:vals) maxBucket=Math.max(maxBucket,v);
-        String situation=code>=95?"STORM"
-            :(maxBucket>=0.05||(code>=51&&code<=67)||(code>=80&&code<=82))?"RAIN"
-            :(code==45||code==48)?"FOG"
-            :((code>=71&&code<=77)||code==85||code==86)?"SNOW"
-            :code==3?"CLOUDY":"CLEAR";
+        // Live status pill: real current condition (Cloudy stays Cloudy
+        // even when no rain is coming).
+        String situation=code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
         TextView pill=tv(situation,12,Color.WHITE,3);
         pill.setLetterSpacing(0.08f);
         GradientDrawable pg=new GradientDrawable();
@@ -1273,9 +1313,6 @@ public class MainActivity extends Activity{
             TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,Color.WHITE,3);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
-            TextView pt=tv(o.optInt("prob",0)+"%",10,SUB,1);
-            pt.setGravity(Gravity.CENTER);
-            col.addView(pt);
             strip.addView(col);
         }
         while(sunIdx<sunEvents.size()){

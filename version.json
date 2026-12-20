@@ -1,6 +1,6 @@
 {
-  "versionCode": 22,
-  "versionName": "3.2",
+  "versionCode": 23,
+  "versionName": "3.3",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.2 Ring+cloud icon back, ring-tick refresh, red emergency graph ticks, Salat start+safe end, small menus, Search in 3-line menu, 4-dot Salat only."
+  "notes": "v3.3 Plus search/route, live status pill, no hourly %, 4-dot Settings+Salat, multi-model blend, 5-min checks, route emergency priority, offline emergency cache."
 }
