@@ -147,7 +147,10 @@ public class PremiumViews {
         public void setSunset(){ this.sunset=true; invalidate(); }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
-            float cx=w/2f, cy=h/2f, u=Math.min(w,h);
+            // Respect padding: 44dp touch target, only ~18dp visual glyph.
+            float cx=w/2f, cy=h/2f;
+            float u=Math.min(w-getPaddingLeft()-getPaddingRight(),h-getPaddingTop()-getPaddingBottom());
+            if(u<=0) u=Math.min(w,h);
             if(sunset){
                 // Golden sphere sinking, with the small marker triangle below (v7).
                 sun3D(cv,p,cx,cy-u*0.10f,u*0.30f,false);
@@ -305,29 +308,27 @@ public class PremiumViews {
         public TopIconView(Context c,int type){ super(c); this.type=type; }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
-            float cx=w/2f, cy=h/2f, u=Math.min(w,h);
+            // Respect padding: 44dp touch target, only ~18dp visual glyph.
+            float cx=w/2f, cy=h/2f;
+            float u=Math.min(w-getPaddingLeft()-getPaddingRight(),h-getPaddingTop()-getPaddingBottom());
+            if(u<=0) u=Math.min(w,h);
             p.setColor(Color.WHITE);
             if(type==MENU){
                 // three lines, middle one ending in a small arrowhead (v7)
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
-                p.setStrokeWidth(u*0.075f);
-                float x0=cx-u*0.28f, x1=cx+u*0.14f;
-                cv.drawLine(x0,cy-u*0.24f,x1,cy-u*0.24f,p);
-                cv.drawLine(x0,cy+u*0.24f,x1,cy+u*0.24f,p);
-                cv.drawLine(x0,cy,cx+u*0.30f,cy,p);
-                Path ah=new Path();
-                ah.moveTo(cx+u*0.16f,cy-u*0.15f);
-                ah.lineTo(cx+u*0.34f,cy);
-                ah.lineTo(cx+u*0.16f,cy+u*0.15f);
-                p.setStyle(Paint.Style.FILL); cv.drawPath(ah,p);
+                p.setStrokeWidth(u*0.083f); // ~1.5dp at 18dp visual
+                float x0=cx-u*0.42f, x1=cx+u*0.42f;
+                cv.drawLine(x0,cy-u*0.30f,x1,cy-u*0.30f,p);
+                cv.drawLine(x0,cy+u*0.30f,x1,cy+u*0.30f,p);
+                cv.drawLine(x0,cy,x1,cy,p);
             }else if(type==SEARCH){
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(u*0.075f);
-                cv.drawCircle(cx-u*0.05f,cy-u*0.05f,u*0.23f,p);
-                cv.drawLine(cx+u*0.11f,cy+u*0.11f,cx+u*0.24f,cy+u*0.24f,p); // short handle
+                cv.drawCircle(cx-u*0.08f,cy-u*0.08f,u*0.30f,p);
+                cv.drawLine(cx+u*0.14f,cy+u*0.14f,cx+u*0.38f,cy+u*0.38f,p); // short handle
             }else if(type==DOTS){
                 p.setStyle(Paint.Style.FILL);
-                float d=u*0.17f, dr=u*0.095f;
+                float d=u*0.26f, dr=u*0.11f; // tiny premium dots
                 cv.drawCircle(cx-d,cy-d,dr,p); cv.drawCircle(cx+d,cy-d,dr,p);
                 cv.drawCircle(cx-d,cy+d,dr,p); cv.drawCircle(cx+d,cy+d,dr,p);
             }else if(type==PIN){

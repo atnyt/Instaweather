@@ -320,12 +320,12 @@ public class MainActivity extends Activity{
         floatAnim.start();
     }
 
-    // Top bar: clean white icons, no circle/blur behind. 44dp touch, 20dp visual.
+    // Top bar: clean white icons, no circle/blur behind. 44dp touch, 18dp visual.
     View topIcon(int type,String desc,View.OnClickListener click){
         PremiumViews.TopIconView v=new PremiumViews.TopIconView(this,type);
         v.setContentDescription(desc);
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
-        v.setPadding(dp(12),dp(12),dp(12),dp(12)); // 20dp visual icon
+        v.setPadding(dp(13),dp(13),dp(13),dp(13)); // 18dp visual icon in 44dp touch
         v.setOnClickListener(click);
         return v;
     }
