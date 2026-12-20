@@ -657,9 +657,11 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
-        TextView rb=tv(pr.getString("rainbowKey","").length()>0
+        final TextView rb=tv(pr.getString("rainbowKey","").length()>0
             ?"Rainbow nowcast: on":"Rainbow nowcast: key needed",11,SUB,1);
         rb.setPadding(dp(4),dp(6),0,0);
+        settingsBody.addView(menuRow("Rainbow key",new View.OnClickListener(){
+            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
         settingsBody.addView(rb);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setPadding(dp(4),dp(6),0,0);
@@ -676,6 +678,45 @@ public class MainActivity extends Activity{
         salatPanel.addView(salatBody);
         salatScroll=panelShell(salatPanel,222,Gravity.RIGHT);
 
+    }
+    // Rainbow API key entry. The key is stored only in this phone's
+    // private SharedPreferences ("rainbowKey", read by WeatherEngine).
+    // It is never put in the source code or uploaded anywhere.
+    void showRainbowKeyDialog(final TextView status){
+        final EditText input=new EditText(this);
+        input.setHint(pr.getString("rainbowKey","").length()>0
+            ?"Saved - paste a new key to replace":"Paste your Rainbow API key");
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle("Rainbow API key");
+        b.setMessage("Paste your key. It stays on this phone only and is never uploaded.");
+        b.setView(input);
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                String key=input.getText().toString().trim();
+                if(key.length()<8){ showPopup("Key looks too short"); return; }
+                pr.edit().putString("rainbowKey",key).apply();
+                status.setText("Rainbow nowcast: on");
+                showPopup("Rainbow nowcast on");
+                closePanels();
+                runCheck();
+            }});
+        if(pr.getString("rainbowKey","").length()>0){
+            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove("rainbowKey").apply();
+                    status.setText("Rainbow nowcast: key needed");
+                    showPopup("Rainbow key removed");
+                }});
+        }
+        b.setNegativeButton("Cancel",null);
+        b.show();
     }
     // Prayer times for the saved location, refreshed daily (cache key =
     // date + place). Aladhan Karachi method, Hanafi Asr (Bangladesh
