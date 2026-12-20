@@ -8,7 +8,7 @@ import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.location.*;
-import android.net.Uri;
+import android.net.*;
 import android.os.*;
 import android.provider.Settings;
 import android.text.*;
@@ -55,6 +55,10 @@ public class MainActivity extends Activity{
     boolean pulling=false, pullRefreshing=false;
     int pullPointerId=-1, pullPartsLeft=0;
     boolean locating=false, pendingLocAfterPerm=false;
+    ConnectivityManager.NetworkCallback netCb=null;
+    BroadcastReceiver locReceiver=null;
+    final Handler netHandler=new Handler(Looper.getMainLooper());
+    boolean autoRefreshing=false;
     int searchGen=0; int lastUiHash=0;
     boolean routeMode=true; TextView modeRouteTv, modeSearchTv, departPill;
     LinearLayout recentBox; final Handler searchHandler=new Handler(Looper.getMainLooper());
@@ -338,22 +342,74 @@ public class MainActivity extends Activity{
             runOnUiThread(new Runnable(){public void run(){refreshUi();}});
         }}).start();
     }
+    long uiFetchedAt(){
+        try{ String u=pr.getString("uiData",""); return u.length()>0?new JSONObject(u).optLong("fetchedAt",0):0; }
+        catch(Exception e){ return 0; }
+    }
+    // Auto refresh with retry: net just back can fail first try, so retry
+    // after 5s, 15s, 30s until data is fresh. Only when stale (>3 min).
+    void autoRefreshIfStale(){
+        if(autoRefreshing) return;
+        if(System.currentTimeMillis()-uiFetchedAt()<=3*60*1000L) return;
+        autoRefreshing=true;
+        new Thread(new Runnable(){public void run(){
+            long[] waits={0,5000,15000,30000};
+            for(long w:waits){
+                if(w>0){ try{Thread.sleep(w);}catch(Exception e){} }
+                String r="error";
+                try{ r=WeatherEngine.check(MainActivity.this); }catch(Exception e){}
+                runOnUiThread(new Runnable(){public void run(){refreshUi();}});
+                if(!"error".equals(r)) break;
+            }
+            autoRefreshing=false;
+        }}).start();
+    }
+    void registerAutoRefresh(){
+        try{
+            ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+            if(cm!=null&&netCb==null&&Build.VERSION.SDK_INT>=24){
+                netCb=new ConnectivityManager.NetworkCallback(){
+                    public void onAvailable(Network n){
+                        // Wait for net to stabilise, then refresh stale data.
+                        netHandler.postDelayed(new Runnable(){public void run(){autoRefreshIfStale();}},2500);
+                    }
+                };
+                cm.registerDefaultNetworkCallback(netCb);
+            }
+        }catch(Exception e){}
+        try{
+            if(locReceiver==null){
+                locReceiver=new BroadcastReceiver(){
+                    public void onReceive(Context c,Intent i){
+                        netHandler.postDelayed(new Runnable(){public void run(){
+                            // Location just turned on: update place + data.
+                            autoRefreshing=false;
+                            new Thread(new Runnable(){public void run(){
+                                try{WeatherEngine.check(MainActivity.this);}catch(Exception e){}
+                                runOnUiThread(new Runnable(){public void run(){refreshUi();}});
+                            }}).start();
+                        }},2000);
+                    }
+                };
+                registerReceiver(locReceiver,new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION));
+            }
+        }catch(Exception e){}
+    }
+    void unregisterAutoRefresh(){
+        try{
+            ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
+            if(cm!=null&&netCb!=null){ cm.unregisterNetworkCallback(netCb); netCb=null; }
+        }catch(Exception e){}
+        try{ if(locReceiver!=null){ unregisterReceiver(locReceiver); locReceiver=null; } }catch(Exception e){}
+    }
     protected void onResume(){
-        super.onResume(); resumed=true; startFloat(); if(ringView!=null) ringView.startRotation();
+        super.onResume(); resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
-        try{
-            String uiS=pr.getString("uiData","");
-            long fetched=uiS.length()>0?new JSONObject(uiS).optLong("fetchedAt",0):0;
-            if(System.currentTimeMillis()-fetched>10*60*1000L)
-                new Thread(new Runnable(){public void run(){
-                    WeatherEngine.check(MainActivity.this);
-                    runOnUiThread(new Runnable(){public void run(){refreshUi();}});
-                }}).start();
-        }catch(Exception e){}
+        autoRefreshIfStale();
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
@@ -382,7 +438,7 @@ public class MainActivity extends Activity{
         super.onDestroy();
     }
     protected void onPause(){
-        super.onPause(); resumed=false;
+        super.onPause(); unregisterAutoRefresh(); resumed=false;
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
         if(ringView!=null) ringView.cancelAnim();
         if(pullSpinner!=null&&!pullRefreshing) pullSpinner.stopSpin();

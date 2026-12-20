@@ -1,6 +1,6 @@
 {
-  "versionCode": 34,
-  "versionName": "3.14",
+  "versionCode": 35,
+  "versionName": "3.15",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.14 Max accuracy: 9 models, radar freshness check, faster alerts, 3-minute background check."
+  "notes": "v3.15 Auto refresh when net returns, retry 5/15/30s, location-on auto update, stale data refresh."
 }
