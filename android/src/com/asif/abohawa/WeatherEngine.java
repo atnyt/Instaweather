@@ -199,7 +199,7 @@ public class WeatherEngine {
     // a sudden change at the old place.
     static void resetWeatherState(SharedPreferences pr,SharedPreferences.Editor ed){
         ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
-          .remove("lastPrecip").remove("lastAqi").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
+          .remove("lastPrecip").remove("stableCode").remove("stableAt").remove("lastAqi").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
         for(String k:pr.getAll().keySet())
             if(k.startsWith("alert_")||k.startsWith("alertsev_")) ed.remove(k);
     }
@@ -416,7 +416,7 @@ public class WeatherEngine {
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.
     static double[] modelBlend(final double lat,final double lon){
-        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global","ecmwf_aifs025"};
+        final String[] models={"ecmwf_ifs","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global","ecmwf_aifs025"};
         final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
         final boolean[] ok=new boolean[models.length];
         Thread[] th=new Thread[models.length];
@@ -540,7 +540,7 @@ public class WeatherEngine {
             try{
                 String url="https://api.open-meteo.com/v1/forecast?latitude="+pt[0]+"&longitude="+pt[1]
                     +"&current=temperature_2m,weather_code,precipitation,wind_gusts_10m"
-                    +"&hourly=weather_code,precipitation_probability,wind_gusts_10m"
+                    +"&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m"
                     +"&timezone=Asia%2FDhaka&forecast_days=2";
                 JSONObject root=new JSONObject(httpGet(url));
                 JSONObject cur=root.optJSONObject("current"); if(cur==null) continue;
@@ -878,6 +878,12 @@ public class WeatherEngine {
             else if(gustNext>=40 && lastGustNext<40) alerts.add(new Alert("wind",2,"Strong wind suddenly. Gusts about "+Math.round(gustNext)+" km/h."));
 
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
+            // TAF dense-fog forecast (nearest station): warn hours ahead.
+            try{
+                String taf=httpGet("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
+                if(taf.contains(" FG")&&(taf.contains(" 0300 FG")||taf.contains(" 0500 FG")||taf.contains(" 0800 FG")))
+                    alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
+            }catch(Exception e){}
 
             if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
             else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
@@ -1019,6 +1025,7 @@ public class WeatherEngine {
             if(!fresh.isEmpty()) return delivered?"alert":"alert_failed";
             return "ok";
         }catch(Exception e){
+            p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply();
             return "error";
         }
     }

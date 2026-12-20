@@ -1,6 +1,6 @@
 {
-  "versionCode": 38,
-  "versionName": "3.18",
+  "versionCode": 39,
+  "versionName": "3.19",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.18 Faster AQI, error recorded, Rain text bigger."
+  "notes": "v3.19 Bug fixes, ECMWF 9km model, TAF dense fog alert."
 }
