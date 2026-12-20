@@ -354,38 +354,45 @@ public class PremiumViews {
                 cv.drawLine(cx+cos*(rOut-len), cy+sin*(rOut-len),
                             cx+cos*rOut, cy+sin*rOut, p);
             }
-            // Inside the NOW (dot) tick ONLY: tick size/design unchanged,
-            // tiny black rain drop + "Rain" beside it, rotated along tick.
+            // "Rain" INSIDE the NOW tick only: tick size/design unchanged,
+            // text height fits within the tick width, written along the
+            // tick length. No rain icon inside the tick.
             {
                 double a0=Math.toRadians(-90+ringDeg);
                 float cos0=(float)Math.cos(a0), sin0=(float)Math.sin(a0);
                 float len0=tickLen*1.45f;
                 float mx=cx+cos0*(rOut-len0/2f), my=cy+sin0*(rOut-len0/2f);
+                float tw=Math.max(3f,rOut*0.034f); // tick stroke width
                 cv.save(); cv.rotate(ringDeg,mx,my);
-                float tw=Math.max(3f,rOut*0.034f);
-                // tiny drop inside tick width
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
-                float dr=tw*0.42f, dx=mx, dy=my-len0*0.30f;
-                Path dp2=new Path();
-                dp2.moveTo(dx,dy-dr*1.5f);
-                dp2.cubicTo(dx+dr,dy,dx+dr*0.8f,dy+dr,dx,dy+dr);
-                dp2.cubicTo(dx-dr*0.8f,dy+dr,dx-dr,dy,dx,dy-dr*1.5f);
-                dp2.close(); cv.drawPath(dp2,p);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                p.setTextSize(Math.max(8f,len0*0.24f)); // biggest that fits tick length
-                // "Rain" written along the tick, beside/below the drop
-                cv.save(); cv.rotate(90,mx,my+len0*0.12f);
-                cv.drawText("Rain",mx,my+len0*0.16f+len0*0.08f,p);
+                p.setTextSize(tw*0.82f); // fits inside tick width
+                // Rotate so letters run along the tick (radial direction),
+                // centred on the tick: nothing spills outside the tick.
+                cv.save(); cv.rotate(90,mx,my);
+                Paint.FontMetrics fm=p.getFontMetrics();
+                cv.drawText("Rain",mx,my-(fm.ascent+fm.descent)/2f,p);
                 cv.restore();
                 cv.restore();
             }
-            // NOW marker: small white dot outside the longer NOW tick, so
-            // the current minute stays identifiable while the ring turns.
-            double na=Math.toRadians(-90+ringDeg);
-            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
-            cv.drawCircle(cx+(float)Math.cos(na)*(rOut+6f),cy+(float)Math.sin(na)*(rOut+6f),
-                Math.max(2.5f,rOut*0.018f),p);
+            // NOW marker: the white dot at the tick base/tip is now a
+            // white water-drop (panir fota) icon, same place, same size,
+            // tip pointing outward along the tick.
+            {
+                double na=Math.toRadians(-90+ringDeg);
+                float dx=cx+(float)Math.cos(na)*(rOut+6f);
+                float dy=cy+(float)Math.sin(na)*(rOut+6f);
+                float dr=Math.max(2.5f,rOut*0.018f); // same as old dot radius
+                cv.save(); cv.rotate(ringDeg,dx,dy);
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
+                Path drop=new Path();
+                drop.moveTo(dx,dy-dr); // tip outward (up at ringDeg=0)
+                drop.cubicTo(dx+dr*0.85f,dy-dr*0.1f,dx+dr*0.75f,dy+dr*0.75f,dx,dy+dr*0.85f);
+                drop.cubicTo(dx-dr*0.75f,dy+dr*0.75f,dx-dr*0.85f,dy-dr*0.1f,dx,dy-dr);
+                drop.close(); cv.drawPath(drop,p);
+                cv.restore();
+            }
             p.setAlpha(255);
         }
     }

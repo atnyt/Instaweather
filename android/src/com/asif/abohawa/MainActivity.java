@@ -41,6 +41,7 @@ public class MainActivity extends Activity{
     View menuScrim;
     ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
+    boolean selfTestOpen=false;
     LinearLayout salatBody;
     LinearLayout searchResults;
     EditText searchInput;
@@ -753,8 +754,16 @@ public class MainActivity extends Activity{
         LinearLayout cardBox=card();
         final TextView[] updLabel=new TextView[1];
         cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
-            public void onClick(View v){ runSelfTest(); }}));
-        selfTestTv=tv("Tap Self-test to check location, internet, Rainbow, background check and notifications.",12,SUB,1);
+            public void onClick(View v){
+                // Toggle: first tap opens results, second tap collapses
+                // back to the plain row (no leftover text).
+                selfTestOpen=!selfTestOpen;
+                if(selfTestTv!=null) selfTestTv.setVisibility(
+                    selfTestOpen?View.VISIBLE:View.GONE);
+                if(selfTestOpen) runSelfTest();
+            }}));
+        selfTestTv=tv("",12,SUB,1);
+        selfTestTv.setVisibility(View.GONE);
         selfTestTv.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(selfTestTv);
         cardBox.addView(menuDivider());
@@ -778,19 +787,6 @@ public class MainActivity extends Activity{
         }}));
         updLabel[0]=menuRowLabel;
         page.addView(cardBox);
-        LinearLayout info=card();
-        info.addView(label("Last alert"));
-        lastAlertTv=tv("No alert yet",13,MUTED,1);
-        lastAlertTv.setPadding(0,dp(6),0,dp(10));
-        info.addView(lastAlertTv);
-        info.addView(menuDivider());
-        TextView bgLab=label("Last background check");
-        bgLab.setPadding(0,dp(10),0,0);
-        info.addView(bgLab);
-        bgInfoTv=tv("",13,MUTED,1);
-        bgInfoTv.setPadding(0,dp(6),0,0);
-        info.addView(bgInfoTv);
-        page.addView(info);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0,dp(10),0,0);
@@ -833,10 +829,6 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showRainbowKeyDialog(rb); }}));
         rb.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(rb);
-        cardBox.addView(menuDivider());
-        TextView note=tv("Your key stays on this phone only. It is never uploaded or shared.",12,SUB,1);
-        note.setPadding(dp(4),dp(10),dp(4),dp(4));
-        cardBox.addView(note);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);

@@ -1,6 +1,6 @@
 {
-  "versionCode": 31,
-  "versionName": "3.11",
+  "versionCode": 32,
+  "versionName": "3.12",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.11 Full-width glass search bar: Search place, Route and Departure pills inside, blue location icon, live suggestions, Recent with delete. Sky status from 8-model trimmed cloud blend plus real METAR station observation, mist/cloudy no longer shows Mostly Clear."
+  "notes": "v3.12 Settings cleaned: Last alert/background card and Safe note removed, Self-test toggles open/closed. Graph: Rain text inside the NOW tick, white dot is now a water-drop icon, tick size unchanged."
 }
