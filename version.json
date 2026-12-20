@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.5",
+  "versionCode": 7,
+  "versionName": "1.6",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "Premium redesign: animated sky, next-hour rain graph, hourly forecast, 7-day forecast, UV, air quality, sunrise/sunset. App language is now English."
+  "notes": "UI fixed: deep blue sky, readable dark glass cards, 4-dot menu for settings. No more washed-out white screen."
 }

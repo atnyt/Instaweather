@@ -25,13 +25,14 @@ public class PremiumViews {
         protected void onDraw(Canvas cv){
             int w=getWidth(),h=getHeight(); if(w==0||h==0)return;
             int top,bottom;
-            if(isDay==0){top=0xFF071226;bottom=0xFF1D3A5F;}
-            else if(code>=95){top=0xFF1E2A33;bottom=0xFF46586A;}
-            else if(raining()||snowing()){top=0xFF2C4A61;bottom=0xFF6E97B4;}
-            else if(code==45||code==48){top=0xFF5E7482;bottom=0xFFAFBEC6;}
-            else if(code==3){top=0xFF54748F;bottom=0xFFA7C3DA;}
-            else if(code==2){top=0xFF1A6FA8;bottom=0xFF8FC7E4;}
-            else {top=0xFF0A5FA8;bottom=0xFF7EC8E3;}
+            // Deep saturated sky in every condition - never pale, white text always readable.
+            if(isDay==0){top=0xFF030B1E;bottom=0xFF0B2547;}
+            else if(code>=95){top=0xFF0E1B26;bottom=0xFF22384A;}
+            else if(raining()||snowing()){top=0xFF12304A;bottom=0xFF26506E;}
+            else if(code==45||code==48){top=0xFF243A49;bottom=0xFF3D5A6E;}
+            else if(code==3){top=0xFF173E5C;bottom=0xFF2C5A7E;}
+            else if(code==2){top=0xFF0D4A7E;bottom=0xFF1B6CA6;}
+            else {top=0xFF084A8A;bottom=0xFF1470B4;}
             p.setShader(new LinearGradient(0,0,0,h,top,bottom,Shader.TileMode.CLAMP));
             cv.drawRect(0,0,w,h,p); p.setShader(null);
             float cx=w*0.78f, cy=h*0.10f;
@@ -50,11 +51,11 @@ public class PremiumViews {
                 p.setAlpha(255);p.setColor(0xFFF4F1DE);cv.drawCircle(cx,cy,w*0.045f,p);
                 p.setColor(top);cv.drawCircle(cx+w*0.022f,cy-w*0.012f,w*0.04f,p);
             }
-            // soft drifting clouds
-            p.setColor(Color.argb(code>=3?70:45,255,255,255));
-            for(int i=0;i<4;i++){
-                float base=((phase*0.008f+i*0.27f)%1.3f-0.15f)*w;
-                float yy=h*(0.06f+i*0.05f), rr=w*(0.10f+i*0.015f);
+            // subtle small clouds, top strip only, never over text cards
+            p.setColor(Color.argb(code>=3?26:18,255,255,255));
+            for(int i=0;i<3;i++){
+                float base=((phase*0.006f+i*0.36f)%1.3f-0.15f)*w;
+                float yy=h*(0.035f+i*0.028f), rr=w*(0.038f+i*0.008f);
                 cv.drawCircle(base,yy,rr,p);
                 cv.drawCircle(base+rr*0.9f,yy+rr*0.15f,rr*0.75f,p);
                 cv.drawCircle(base-rr*0.9f,yy+rr*0.2f,rr*0.65f,p);
@@ -203,6 +204,23 @@ public class PremiumViews {
                 for(int i=0;i<n;i++){float x=cx+(i-(n-1)/2f)*r*0.55f;
                     cv.drawLine(x,cy+r*0.55f,x-r*0.18f,cy+r*1.25f,p);}
             }
+        }
+    }
+
+    // 4-dot grid menu button (2x2 dots in a dark glass circle).
+    public static class MenuDotsView extends View {
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        public MenuDotsView(Context c){super(c);}
+        protected void onDraw(Canvas cv){
+            int w=getWidth(),h=getHeight(); if(w==0)return;
+            float cx=w/2f, cy=h/2f, r=Math.min(w,h)/2f-2;
+            p.setColor(Color.argb(140,4,20,38)); cv.drawCircle(cx,cy,r,p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2);
+            p.setColor(Color.argb(110,255,255,255)); cv.drawCircle(cx,cy,r-1,p);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE);
+            float d=r*0.34f, dr=r*0.16f;
+            cv.drawCircle(cx-d,cy-d,dr,p); cv.drawCircle(cx+d,cy-d,dr,p);
+            cv.drawCircle(cx-d,cy+d,dr,p); cv.drawCircle(cx+d,cy+d,dr,p);
         }
     }
 }

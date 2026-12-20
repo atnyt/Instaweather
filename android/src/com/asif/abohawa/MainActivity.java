@@ -23,13 +23,17 @@ public class MainActivity extends Activity{
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
+    FrameLayout frame;
+    LinearLayout menuPanel;
+    View menuScrim;
 
     int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
     GradientDrawable glass(){
         GradientDrawable g=new GradientDrawable();
-        g.setColor(Color.argb(46,255,255,255));
+        // dark glass card: white text stays high-contrast on every sky
+        g.setColor(Color.argb(118,5,22,40));
         g.setCornerRadius(dp(22));
-        g.setStroke(dp(1),Color.argb(70,255,255,255));
+        g.setStroke(dp(1),Color.argb(80,255,255,255));
         return g;
     }
     GradientDrawable solid(String color,int radius){
@@ -45,7 +49,7 @@ public class MainActivity extends Activity{
         return t;
     }
     TextView label(String text){
-        TextView t=tv(text.toUpperCase(Locale.ENGLISH),12,Color.argb(200,255,255,255),true);
+        TextView t=tv(text.toUpperCase(Locale.ENGLISH),12,Color.argb(238,255,255,255),true);
         t.setLetterSpacing(0.08f);
         return t;
     }
@@ -120,7 +124,7 @@ public class MainActivity extends Activity{
         requestPerms();
         Scheduler.schedule(this);
 
-        FrameLayout frame=new FrameLayout(this);
+        frame=new FrameLayout(this);
         sky=new PremiumViews.SkyView(this);
         frame.addView(sky,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -136,6 +140,7 @@ public class MainActivity extends Activity{
         scroll.addView(root,new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(scroll,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(frame);
+        buildMenu();
 
         refreshUi();
         if(!pr.contains("locAccuracy"))
@@ -162,16 +167,55 @@ public class MainActivity extends Activity{
             });
         }});
         root.addView(updateBtn);
+    }
+
+    void closeMenu(){ if(menuPanel!=null&&menuPanel.getTag() instanceof View){((View)menuPanel.getTag()).setVisibility(View.GONE);menuScrim.setVisibility(View.GONE);} }
+    void buildMenu(){
+        menuScrim=new View(this);
+        menuScrim.setBackgroundColor(Color.argb(150,2,10,22));
+        menuScrim.setVisibility(View.GONE);
+        menuScrim.setOnClickListener(new View.OnClickListener(){public void onClick(View v){closeMenu();}});
+        frame.addView(menuScrim,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ScrollView menuScroll=new ScrollView(this);
+        menuPanel=new LinearLayout(this);
+        menuPanel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable mg=new GradientDrawable();
+        mg.setColor(Color.parseColor("#0A2438")); mg.setCornerRadius(dp(24));
+        mg.setStroke(dp(1),Color.argb(90,255,255,255));
+        menuPanel.setBackground(mg);
+        menuPanel.setPadding(dp(16),dp(14),dp(16),dp(16));
+        menuPanel.addView(tv("Instaweather",20,Color.WHITE,true));
+        menuPanel.addView(tv("Version "+UpdateManager.installedName(this),13,Color.argb(220,255,255,255),false));
+        menuScroll.addView(menuPanel);
+        menuScroll.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mlp=new FrameLayout.LayoutParams(dp(300),ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.gravity=Gravity.TOP|Gravity.RIGHT;
+        mlp.setMargins(dp(14),dp(78),dp(14),dp(20));
+        frame.addView(menuScroll,mlp);
+        // keep references in sync for show/hide
+        menuPanel.setTag(menuScroll);
+
+        PremiumViews.MenuDotsView dots=new PremiumViews.MenuDotsView(this);
+        FrameLayout.LayoutParams dlp=new FrameLayout.LayoutParams(dp(48),dp(48));
+        dlp.gravity=Gravity.TOP|Gravity.RIGHT;
+        dlp.setMargins(0,dp(26),dp(16),0);
+        dots.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+            boolean show=menuScroll.getVisibility()!=View.VISIBLE;
+            menuScroll.setVisibility(show?View.VISIBLE:View.GONE);
+            menuScrim.setVisibility(show?View.VISIBLE:View.GONE);
+        }});
+        frame.addView(dots,dlp);
 
         Button locBtn=btn("Update Location","#0B4F6C");
-        locBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){updateLocation();}});
-        root.addView(locBtn);
+        locBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){closeMenu();updateLocation();}});
+        menuPanel.addView(locBtn);
 
         LinearLayout row=new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button checkBtn=btn("Check Now","#1B8A5A");
         checkBtn.setLayoutParams(new LinearLayout.LayoutParams(0,dp(54),1));
-        checkBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){runCheck();}});
+        checkBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){closeMenu();runCheck();}});
         row.addView(checkBtn);
         View gap=new View(this); gap.setLayoutParams(new LinearLayout.LayoutParams(dp(10),1)); row.addView(gap);
         Button testBtn=btn("Test Alert","#E07B00");
@@ -181,7 +225,7 @@ public class MainActivity extends Activity{
             statusTv.setText("Test notification sent. Check the sound and popup.");
         }});
         row.addView(testBtn);
-        root.addView(row);
+        menuPanel.addView(row);
 
         final LinearLayout setupBody=new LinearLayout(this);
         setupBody.setOrientation(LinearLayout.VERTICAL);
@@ -191,7 +235,7 @@ public class MainActivity extends Activity{
             setupOpen=!setupOpen;
             setupBody.setVisibility(setupOpen?View.VISIBLE:View.GONE);
         }});
-        root.addView(setupToggle);
+        menuPanel.addView(setupToggle);
 
         LinearLayout setup=card();
         setup.addView(tv("So the phone never kills this app:\n\n"
@@ -269,10 +313,10 @@ public class MainActivity extends Activity{
             }}).start();
         }});
         setupBody.addView(updCheckBtn);
-        root.addView(setupBody);
+        menuPanel.addView(setupBody);
 
-        TextView note=tv("\nAlerts only when weather suddenly changes: rain starting or stopping, thunderstorm, temperature jump of 3°C or more, strong wind, dense fog, unhealthy air. No other notifications. Every alert has sound and popup, even at night.",13,Color.argb(220,255,255,255),false);
-        root.addView(note);
+        TextView note=tv("Alerts only when weather suddenly changes: rain starting or stopping, thunderstorm, temperature jump of 3°C or more, strong wind, dense fog, unhealthy air. No other notifications. Every alert has sound and popup, even at night.",13,Color.argb(240,255,255,255),false);
+        menuPanel.addView(note);
     }
 
     void refreshUpdateBtn(){
@@ -308,7 +352,7 @@ public class MainActivity extends Activity{
         TextView b=tv(big,26,Color.WHITE,false);
         b.setPadding(0,dp(4),0,dp(2));
         c.addView(b);
-        if(sub!=null&&sub.length()>0) c.addView(tv(sub,13,Color.argb(220,255,255,255),false));
+        if(sub!=null&&sub.length()>0) c.addView(tv(sub,13,Color.argb(240,255,255,255),false));
         return c;
     }
 
@@ -345,7 +389,7 @@ public class MainActivity extends Activity{
         condTv.setGravity(Gravity.CENTER); content.addView(condTv);
         TextView hl=tv("H:"+Math.round(ui.optDouble("tmax",0))+"°   L:"+Math.round(ui.optDouble("tmin",0))+"°   Feels like "+Math.round(ui.optDouble("feels",0))+"°",16,Color.WHITE,false);
         hl.setGravity(Gravity.CENTER); content.addView(hl);
-        TextView upd=tv("Updated "+ui.optString("updated",""),12,Color.argb(200,255,255,255),false);
+        TextView upd=tv("Updated "+ui.optString("updated",""),12,Color.argb(238,255,255,255),false);
         upd.setGravity(Gravity.CENTER); upd.setPadding(0,dp(3),0,dp(6)); content.addView(upd);
 
         // Next-hour rain timeline
@@ -368,7 +412,7 @@ public class MainActivity extends Activity{
             LinearLayout times=new LinearLayout(this); times.setOrientation(LinearLayout.HORIZONTAL);
             String[] tl={"Now","15m","30m","45m"};
             for(int i=0;i<Math.min(4,vals.length);i++){
-                TextView tt=tv(tl[i],11,Color.argb(200,255,255,255),false);
+                TextView tt=tv(tl[i],11,Color.argb(238,255,255,255),false);
                 tt.setGravity(Gravity.CENTER);
                 tt.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
                 times.addView(tt);
@@ -440,7 +484,7 @@ public class MainActivity extends Activity{
                 TextView pt=tv(prob>0?prob+"%":"",11,Color.parseColor("#9BE3FF"),true);
                 pt.setLayoutParams(new LinearLayout.LayoutParams(dp(38),ViewGroup.LayoutParams.WRAP_CONTENT));
                 pt.setGravity(Gravity.CENTER); rowL.addView(pt);
-                TextView lo=tv(Math.round(o.optDouble("min",0))+"°",15,Color.argb(215,255,255,255),false);
+                TextView lo=tv(Math.round(o.optDouble("min",0))+"°",15,Color.argb(238,255,255,255),false);
                 lo.setLayoutParams(new LinearLayout.LayoutParams(dp(36),ViewGroup.LayoutParams.WRAP_CONTENT));
                 lo.setGravity(Gravity.RIGHT); rowL.addView(lo);
                 PremiumViews.TempRangeView bar=new PremiumViews.TempRangeView(this);
