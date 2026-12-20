@@ -40,6 +40,28 @@ public class WeatherEngine {
         return "Changing Weather";
     }
     static boolean isRainCode(int c){return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;}
+    static long parseIsoMs(String iso){
+        try{ return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.ENGLISH).parse(iso).getTime(); }
+        catch(Exception e){ return 0; }
+    }
+    // Day/night truth: sunrise/sunset of that date wins over the API flag.
+    // After sunset or before sunrise = night (moon), even if a stale
+    // current.is_day still says 1. Falls back to the API flag when the
+    // daily sunrise/sunset for the date is missing.
+    static int effectiveIsDay(long whenMs,int apiIsDay,JSONArray dTime,JSONArray dSun,JSONArray dSet){
+        if(whenMs>0&&dTime!=null&&dSun!=null&&dSet!=null){
+            String date=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH).format(new Date(whenMs));
+            for(int i=0;i<dTime.length();i++){
+                if(date.equals(dTime.optString(i,""))){
+                    long rise=parseIsoMs(dSun.optString(i,""));
+                    long set=parseIsoMs(dSet.optString(i,""));
+                    if(rise>0&&set>rise) return (whenMs>=rise&&whenMs<set)?1:0;
+                    break;
+                }
+            }
+        }
+        return apiIsDay==0?0:1;
+    }
     static boolean isThunder(int c){return c==95||c==96||c==99;}
 
     public static void ensureChannel(Context ctx){
@@ -102,7 +124,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/2.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.8 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -485,10 +507,17 @@ public class WeatherEngine {
             }
 
             String updated=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date());
+            // Effective day/night for NOW from today's sunrise/sunset
+            // (API is_day can lag at sunset); stored so cached UI is right.
+            JSONArray ddTime=daily.optJSONArray("time");
+            JSONArray ddSun=daily.optJSONArray("sunrise");
+            JSONArray ddSet=daily.optJSONArray("sunset");
+            int effIsDay=effectiveIsDay(System.currentTimeMillis(),
+                cur.isNull("is_day")?1:cur.optInt("is_day",1),ddTime,ddSun,ddSet);
             // Full UI payload for premium screen
             JSONObject ui=new JSONObject();
             ui.put("place",place); ui.put("temp",temp); ui.put("feels",feels);
-            ui.put("code",code); ui.put("isDay",cur.optInt("is_day",1));
+            ui.put("code",code); ui.put("isDay",effIsDay);
             ui.put("cond",conditionBn(code)); ui.put("rainProb",rainProbNext);
             ui.put("tmin",tmin); ui.put("tmax",tmax); ui.put("wind",wind);
             ui.put("gust",gust); ui.put("windDir",cur.optDouble("wind_direction_10m",0));
@@ -513,7 +542,12 @@ public class WeatherEngine {
                 o.put("prob",(i<hProb.length()&&!hProb.isNull(i))?hProb.optInt(i,0):0);
                 o.put("prec",(i<hPrec.length()&&!hPrec.isNull(i))?hPrec.optDouble(i,0):0);
                 o.put("code",(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,code):code);
-                o.put("isDay",hDay!=null&&i<hDay.length()&&!hDay.isNull(i)?hDay.optInt(i,1):1);
+                // Hourly icon by the MIDDLE of that hour vs sunrise/sunset:
+                // the 17:00 column with sunset 17:15 is mostly night, so it
+                // must show the moon, not the sun (API is_day is hour-start).
+                int apiDay=hDay!=null&&i<hDay.length()&&!hDay.isNull(i)?hDay.optInt(i,1):1;
+                long hourMid=parseIsoMs(hTime.optString(i,""))+30*60*1000L;
+                o.put("isDay",effectiveIsDay(hourMid,apiDay,ddTime,ddSun,ddSet));
                 uh.put(o);
             }
             ui.put("hourly",uh);
@@ -547,7 +581,7 @@ public class WeatherEngine {
             // UI data always updates; baseline+dedupe only when any alert
             // was actually delivered (else retry next check).
             pr.edit().putString("uiData",ui.toString())
-              .putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1)).apply();
+              .putInt("uiCode",code).putInt("uiIsDay",effIsDay).apply();
             boolean delivered=true;
             if(!fresh.isEmpty()){
                 StringBuilder body=new StringBuilder();

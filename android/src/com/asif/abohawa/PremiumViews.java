@@ -63,35 +63,28 @@ public class PremiumViews {
         specular(cv,p,cx+r*0.02f,cy-r*0.06f,r*0.30f);
     }
 
-    // Glossy sun: glow, tapered rays, shaded sphere, specular.
+    // Premium sun: NO glow/halo (it looked like a lit square beside the
+    // degree), short thin rays only, shaded sphere, small specular.
     static void sun3D(Canvas cv, Paint p, float cx, float cy, float r, boolean rays){
-        p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*1.6f,
-            new int[]{Color.argb(42,255,255,255), Color.argb(0,255,255,255)},
-            null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*1.6f,p); p.setShader(null);
         if(rays){
+            p.setStyle(Paint.Style.STROKE);
             p.setColor(0xFFFFFFFF); p.setStrokeCap(Paint.Cap.ROUND);
-            for(int i=0;i<12;i++){
-                double a=i*Math.PI/6 + 0.26;
-                float len=(i%2==0)?r*0.42f:r*0.28f;
-                p.setStrokeWidth(r*0.075f);
-                p.setAlpha(i%2==0?235:170);
-                cv.drawLine(cx+(float)Math.cos(a)*r*1.18f, cy+(float)Math.sin(a)*r*1.18f,
-                            cx+(float)Math.cos(a)*(r*1.18f+len), cy+(float)Math.sin(a)*(r*1.18f+len), p);
+            for(int i=0;i<8;i++){
+                double a=i*Math.PI/4 + 0.39;
+                float len=r*0.30f;
+                p.setStrokeWidth(Math.max(1.2f,r*0.07f));
+                p.setAlpha(215);
+                cv.drawLine(cx+(float)Math.cos(a)*r*1.22f, cy+(float)Math.sin(a)*r*1.22f,
+                            cx+(float)Math.cos(a)*(r*1.22f+len), cy+(float)Math.sin(a)*(r*1.22f+len), p);
             }
             p.setAlpha(255);
         }
         sphere(cv,p,cx,cy,r,0xFFFFFFFF,0xFFEDEDED,0xFFBDBDBD);
-        specular(cv,p,cx-r*0.34f,cy-r*0.40f,r*0.42f);
+        specular(cv,p,cx-r*0.34f,cy-r*0.40f,r*0.30f);
     }
 
     static void moon3D(Canvas cv, Paint p, float cx, float cy, float r){
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*1.6f,
-            new int[]{Color.argb(40,255,255,255), Color.argb(0,255,255,255)},
-            null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*1.6f,p); p.setShader(null);
         // crescent: clip out the shadow circle, correct on black and on cards
         cv.save();
         Path cut=new Path();
@@ -139,33 +132,60 @@ public class PremiumViews {
     // ---------- 3D weather icon (hero + hourly + daily) ----------
     public static class IconView extends View {
         int code=1, isDay=1;
-        boolean sunset=false;
+        boolean sunset=false, sunrise=false;
         final Paint p=paint();
         public IconView(Context c){ super(c); }
-        public void set(int code,int isDay){ this.code=code; this.isDay=isDay; this.sunset=false; invalidate(); }
-        public void setSunset(){ this.sunset=true; invalidate(); }
+        public void set(int code,int isDay){ this.code=code; this.isDay=isDay; this.sunset=false; this.sunrise=false; invalidate(); }
+        public void setSunset(){ this.sunset=true; this.sunrise=false; invalidate(); }
+        public void setSunrise(){ this.sunrise=true; this.sunset=false; invalidate(); }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             // Respect padding: 44dp touch target, only ~18dp visual glyph.
             float cx=w/2f, cy=h/2f;
             float u=Math.min(w-getPaddingLeft()-getPaddingRight(),h-getPaddingTop()-getPaddingBottom());
             if(u<=0) u=Math.min(w,h);
-            if(sunset){
-                // Golden sphere sinking, with the small marker triangle below (v7).
-                sun3D(cv,p,cx,cy-u*0.10f,u*0.30f,false);
-                p.setStyle(Paint.Style.FILL); p.setColor(0xFFFFFFFF);
-                Path tri=new Path();
-                tri.moveTo(cx-u*0.10f,cy+u*0.26f);
-                tri.lineTo(cx+u*0.10f,cy+u*0.26f);
-                tri.lineTo(cx,cy+u*0.44f); tri.close();
-                cv.drawPath(tri,p);
+            if(sunset||sunrise){
+                // Half sun on the horizon (not a plain ball): upper semicircle
+                // with short rays above, horizon line, small arrow down (set)
+                // or up (rise).
+                float horizon=cy+u*0.16f, r=u*0.27f;
+                p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+                p.setColor(0xFFFFFFFF); p.setStrokeWidth(Math.max(1.2f,u*0.045f));
+                for(int i=0;i<5;i++){
+                    double a=Math.PI*(0.12+0.19*i); // upper half only
+                    float x0=cx-(float)Math.cos(a)*r*1.25f, y0=horizon-(float)Math.sin(a)*r*1.25f;
+                    float x1=cx-(float)Math.cos(a)*r*1.52f, y1=horizon-(float)Math.sin(a)*r*1.52f;
+                    p.setAlpha(215); cv.drawLine(x0,y0,x1,y1,p);
+                }
+                p.setAlpha(255);
+                cv.save();
+                cv.clipRect(cx-u*0.5f,cy-u*0.5f,cx+u*0.5f,horizon);
+                sphere(cv,p,cx,horizon,r,0xFFFFFFFF,0xFFEDEDED,0xFFBDBDBD);
+                specular(cv,p,cx-r*0.34f,horizon-r*0.55f,r*0.28f);
+                cv.restore();
+                // horizon
+                p.setStyle(Paint.Style.STROKE); p.setColor(0xFFFFFFFF);
+                p.setStrokeWidth(Math.max(1.4f,u*0.05f));
+                cv.drawLine(cx-u*0.42f,horizon,cx+u*0.42f,horizon,p);
+                // arrow: down for sunset, up for sunrise
+                float ay0=horizon+u*0.10f, ay1=horizon+u*0.34f;
+                p.setStrokeWidth(Math.max(1.3f,u*0.045f));
+                if(sunset){
+                    cv.drawLine(cx,ay0,cx,ay1,p);
+                    cv.drawLine(cx-u*0.09f,ay1-u*0.11f,cx,ay1,p);
+                    cv.drawLine(cx+u*0.09f,ay1-u*0.11f,cx,ay1,p);
+                }else{
+                    cv.drawLine(cx,ay1,cx,ay0,p);
+                    cv.drawLine(cx-u*0.09f,ay0+u*0.11f,cx,ay0,p);
+                    cv.drawLine(cx+u*0.09f,ay0+u*0.11f,cx,ay0,p);
+                }
                 return;
             }
             boolean rain=(code>=51&&code<=67)||(code>=80&&code<=82);
             boolean snow=(code>=71&&code<=77)||code==85||code==86;
             if(code==0){
-                if(isDay==1) sun3D(cv,p,cx,cy,u*0.30f,true);
-                else moon3D(cv,p,cx,cy,u*0.32f);
+                if(isDay==1) sun3D(cv,p,cx,cy,u*0.27f,true);
+                else moon3D(cv,p,cx,cy,u*0.29f);
             }else if(code==1){
                 if(isDay==1) sun3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.27f,true);
                 else moon3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.28f);
@@ -281,7 +301,9 @@ public class PremiumViews {
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
-                if(i==0){ col=0xFFFFFFFF; len=tickLen*1.35f; } // NOW marker, pure white
+                // NOW marker = longer tick only; colour stays the TRUE rain
+                // intensity (white would falsely mean heaviest rain).
+                if(i==0){ len=tickLen*1.45f; }
                 // 3D depth: soft dark shadow tick behind, white glow on bright ticks
                 p.setColor(Color.BLACK); p.setAlpha(i<shown?160:0);
                 cv.drawLine(cx+cos*(rOut-len)+1.5f, cy+sin*(rOut-len)+2f,

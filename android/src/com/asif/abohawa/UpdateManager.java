@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=17;
-    static final String SELF_NAME="2.7";
+    static final int SELF_CODE=18;
+    static final String SELF_NAME="2.8";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -77,7 +77,7 @@ public class UpdateManager {
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
         con.setConnectTimeout(5000); con.setReadTimeout(6000);
-        con.setRequestProperty("User-Agent","Instaweather/2.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.8 (personal weather app)");
         con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
         InputStream in=null;
         try{
@@ -139,6 +139,25 @@ public class UpdateManager {
                 long wait=deadline-System.currentTimeMillis();
                 if(wait>0) try{ t.join(wait); }catch(Exception e){}
             }
+            // If the best answer so far is not newer than installed / the
+            // known pending, a slow fresh source may still be coming while
+            // a fast stale mirror (jsDelivr) already answered old. Wait a
+            // little longer for unfinished sources before trusting stale.
+            int knownPending=pr.getInt("pendingCode",0);
+            for(int round=0;round<2;round++){
+                int bestSoFar=-1; boolean anyAlive=false;
+                for(int i=0;i<results.length;i++){
+                    if(results[i]!=null) bestSoFar=Math.max(bestSoFar,results[i].optInt("versionCode",-1));
+                    if(ts[i].isAlive()) anyAlive=true;
+                }
+                if(!anyAlive) break;
+                if(bestSoFar>installedCode(ctx)&&bestSoFar>=knownPending) break;
+                long extra=System.currentTimeMillis()+4000;
+                for(Thread t:ts){
+                    long wait=extra-System.currentTimeMillis();
+                    if(wait>0) try{ t.join(wait); }catch(Exception e){}
+                }
+            }
             JSONObject j=null; Exception last=null; int bestCode=-1;
             for(int i=0;i<results.length;i++){
                 if(results[i]!=null){
@@ -149,6 +168,13 @@ public class UpdateManager {
             if(j==null) throw last!=null?last:new Exception("no server answered");
             int code=j.getInt("versionCode");
             pr.edit().putLong("lastUpdateCheck",now).apply();
+            // Monotonic pending: a stale mirror must never downgrade the
+            // banner (e.g. v2.6 shown while v2.7 was already known).
+            int prevPending=pr.getInt("pendingCode",0);
+            if(prevPending>code&&prevPending>installedCode(ctx)){
+                lastError="";
+                return "new";
+            }
             if(code>installedCode(ctx)){
                 String apkUrl=j.optString("apkUrl","");
                 String vName=j.optString("versionName","");
@@ -187,7 +213,7 @@ public class UpdateManager {
         long now=System.currentTimeMillis();
         // Backoff on attempts (not only successes) so offline resumes do not
         // fire 4 requests every unlock; returning from installer bypasses.
-        if(!fromInstaller && now-pr.getLong("lastUpdateAttempt",0)<5*60*1000L){
+        if(!fromInstaller && now-pr.getLong("lastUpdateAttempt",0)<60*1000L){
             if(done!=null) done.run();
             return;
         }

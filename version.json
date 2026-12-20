@@ -1,6 +1,6 @@
 {
-  "versionCode": 17,
-  "versionName": "2.7",
+  "versionCode": 18,
+  "versionName": "2.8",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.7 full bug-fix: update banner hides after install, stale-mirror APK rejected, background chain re-arms, false alerts stopped, location/permission/pull/search/menu fixes."
+  "notes": "v2.8 every element true: moon after sunset/before sunrise, no sun glow, premium sunrise/sunset icon, ring NOW tick true rain colour, CLOUDY pill, AQI/UV meaning, next sunrise after sunset, update banner never downgrades."
 }

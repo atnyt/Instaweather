@@ -149,12 +149,6 @@ public class MainActivity extends Activity{
         r.setPadding(dp(4),0,dp(4),0);
         r.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(50)));
-        View dot=new View(this);
-        GradientDrawable dg=new GradientDrawable(); dg.setShape(GradientDrawable.OVAL);
-        dg.setColor(Color.WHITE); dot.setBackground(dg);
-        LinearLayout.LayoutParams dlp=new LinearLayout.LayoutParams(dp(5),dp(5));
-        dlp.setMargins(0,0,dp(14),0); dot.setLayoutParams(dlp);
-        r.addView(dot);
         TextView t=tv(text,15,Color.WHITE,2);
         t.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         r.addView(t); menuRowLabel=t;
@@ -170,7 +164,7 @@ public class MainActivity extends Activity{
         d.setBackgroundColor(Color.argb(28,255,255,255));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,dp(1)/2));
-        lp.setMargins(dp(23),0,0,0); d.setLayoutParams(lp);
+        lp.setMargins(dp(4),0,0,0); d.setLayoutParams(lp);
         return d;
     }
     LinearLayout card(){
@@ -193,6 +187,28 @@ public class MainActivity extends Activity{
     long parseIso(String iso){
         try{ return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.ENGLISH).parse(iso).getTime(); }
         catch(Exception e){ return 0; }
+    }
+    // Day/night at render time from the stored daily sunrise/sunset, so a
+    // cached pre-sunset screen flips to the moon after sunset (and to the
+    // sun after sunrise) even before the next network refresh.
+    int isDayAt(long whenMs,JSONArray daily,int fallback){
+        if(whenMs>0&&daily!=null){
+            String date=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH).format(new Date(whenMs));
+            for(int i=0;i<daily.length();i++){
+                JSONObject d=daily.optJSONObject(i); if(d==null) continue;
+                if(date.equals(d.optString("date",""))){
+                    long rise=parseIso(d.optString("sunrise",""));
+                    long set=parseIso(d.optString("sunset",""));
+                    if(rise>0&&set>rise) return (whenMs>=rise&&whenMs<set)?1:0;
+                    break;
+                }
+            }
+        }
+        return fallback==0?0:1;
+    }
+    int currentIsDay(JSONObject ui){
+        JSONArray daily=ui!=null?ui.optJSONArray("daily"):null;
+        return isDayAt(System.currentTimeMillis(),daily,ui!=null?ui.optInt("isDay",1):1);
     }
     String dayLabel(String date,int i){
         if(i==0) return "Today";
@@ -315,6 +331,7 @@ public class MainActivity extends Activity{
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
+        refreshUi(); // day/night icon may have flipped while away
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
@@ -710,7 +727,7 @@ public class MainActivity extends Activity{
         setupBody.addView(menuDivider());
 
         bgInfoTv=tv("",12,SUB,1);
-        bgInfoTv.setPadding(dp(23),dp(10),dp(4),dp(2));
+        bgInfoTv.setPadding(dp(4),dp(10),dp(4),dp(2));
         menuPanel.addView(bgInfoTv);
         refreshBgInfo();
 
@@ -864,7 +881,7 @@ public class MainActivity extends Activity{
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
         lp.setMargins(dp(3),dp(3),dp(3),dp(3));
         c.setLayoutParams(lp);
-        TextView lab=label("\u2022 "+title);
+        TextView lab=label(title);
         if(compact){ lab.setTextSize(10); lab.setLetterSpacing(0.01f); }
         lab.setSingleLine(true); lab.setEllipsize(TextUtils.TruncateAt.END);
         c.addView(lab);
@@ -889,8 +906,12 @@ public class MainActivity extends Activity{
 
     void refreshUi(){
         refreshUpdateBtn();
-        int hash=(pr.getString("uiData","")+"|"+pr.getBoolean("offline",false)
-            +"|"+pr.getString("place","")).hashCode();
+        String uiStr=pr.getString("uiData","");
+        int dn=1;
+        try{ if(uiStr.length()>0) dn=currentIsDay(new JSONObject(uiStr)); }catch(Exception e){}
+        int hash=(uiStr+"|"+pr.getBoolean("offline",false)
+            +"|"+pr.getString("place","")+"|dn"+dn
+            +"|h"+(System.currentTimeMillis()/3600000L)).hashCode();
         if(hash==lastUiHash&&content.getChildCount()>0) return;
         lastUiHash=hash;
         content.removeAllViews();
@@ -910,7 +931,7 @@ public class MainActivity extends Activity{
             animateIn();
             return;
         }
-        int code=ui.optInt("code",1), isDay=ui.optInt("isDay",1);
+        int code=ui.optInt("code",1), isDay=currentIsDay(ui);
         double temp=ui.optDouble("temp",0), feels=ui.optDouble("feels",temp);
         JSONArray daily=ui.optJSONArray("daily");
         JSONObject today=(daily!=null&&daily.length()>0)?daily.optJSONObject(0):null;
@@ -940,7 +961,7 @@ public class MainActivity extends Activity{
         if(hourly!=null&&hourly.length()>0) content.addView(hourlyCard(hourly,daily));
 
         // Multi-day forecast
-        if(daily!=null&&daily.length()>0) content.addView(dailyCard(daily));
+        if(daily!=null&&daily.length()>0) content.addView(dailyCard(daily,isDay));
 
         // AQI / UV / Wind / Humidity row
         double uv=ui.optDouble("uv",-1);
@@ -948,12 +969,12 @@ public class MainActivity extends Activity{
         int aqi=ui.optInt("aqi",-1);
         float screenDp2=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--","",true);
-        View cUv=detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--","",true);
+        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi):"No data",true);
+        View cUv=detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
         View cWind=detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
             windDir(ui.optDouble("windDir",0)),true);
         View cHum=detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
-            ui.has("dew")?"Dew "+Math.round(ui.optDouble("dew",0))+"°":"",true);
+            "Relative",true);
         if(screenDp2<340){
             LinearLayout r1=new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
             r1.addView(cAqi); r1.addView(cUv); content.addView(r1);
@@ -979,10 +1000,10 @@ public class MainActivity extends Activity{
         content.addView(rowOf(
             detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false),
             detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
-                windDir(ui.optDouble("windDir",0)),false)));
+                "Current gusts",false)));
 
         // Sunrise / sunset arc
-        if(today!=null) content.addView(sunCard(today,isDay));
+        if(today!=null) content.addView(sunCard(daily,isDay));
 
         animateIn();
         if(ringView!=null&&!ringSwept){ ringSwept=true; ringView.sweepIn(); }
@@ -1011,10 +1032,21 @@ public class MainActivity extends Activity{
         big.setPadding(0,dp(4),0,0);
         left.addView(big);
         c.addView(left);
+        LinearLayout right=new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
         PremiumViews.GaugeView gauge=new PremiumViews.GaugeView(this);
-        gauge.setPressure(pressure);
+        gauge.setPressure(pressure); // arc = position in 980-1040 hPa
         gauge.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(42)));
-        c.addView(gauge);
+        right.addView(gauge);
+        LinearLayout scale=new LinearLayout(this);
+        scale.setOrientation(LinearLayout.HORIZONTAL);
+        TextView sLo=tv("980",10,SUB,1);
+        sLo.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        TextView sHi=tv("1040",10,SUB,1); sHi.setGravity(Gravity.RIGHT);
+        sHi.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        scale.addView(sLo); scale.addView(sHi);
+        right.addView(scale);
+        c.addView(right);
         return c;
     }
     void addAddress(String place){
@@ -1073,7 +1105,7 @@ public class MainActivity extends Activity{
         bigTemp.setPadding(dp(6),0,0,0);
         iconTemp.addView(bigTemp);
         center.addView(iconTemp);
-        TextView detail=tv(Math.round(ui.optDouble("tmax",temp))+"\u00B0/"
+        TextView detail=tv("H "+Math.round(ui.optDouble("tmax",temp))+"\u00B0  L "
             +Math.round(ui.optDouble("tmin",temp))+"\u00B0   "+shortCond(code),15,0xFFE8E8E8,1);
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
@@ -1095,8 +1127,9 @@ public class MainActivity extends Activity{
         String situation=code>=95?"STORM"
             :(maxBucket>=0.05||(code>=51&&code<=67)||(code>=80&&code<=82))?"RAIN"
             :(code==45||code==48)?"FOG"
-            :((code>=71&&code<=77)||code==85||code==86)?"SNOW":"CLEAR";
-        TextView pill=tv("\u25CF "+situation,12,Color.WHITE,3);
+            :((code>=71&&code<=77)||code==85||code==86)?"SNOW"
+            :code==3?"CLOUDY":"CLEAR";
+        TextView pill=tv(situation,12,Color.WHITE,3);
         pill.setLetterSpacing(0.08f);
         GradientDrawable pg=new GradientDrawable();
         pg.setColor(BLACK); pg.setCornerRadius(dp(999));
@@ -1104,12 +1137,18 @@ public class MainActivity extends Activity{
         pill.setBackground(pg);
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
-        String[] cols={"#3A3A3A","#7A7A7A","#BDBDBD","#FFFFFF"};
+        // Legend for the ring ticks: brighter = heavier rain next 60 min.
+        TextView rainLab=tv("Rain",11,SUB,1);
+        LinearLayout.LayoutParams rllp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        rllp.setMargins(dp(12),0,0,0); rainLab.setLayoutParams(rllp);
+        legend.addView(rainLab);
+        String[] cols={"#3A3A3A","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"};
         for(String col:cols){
             View p=new View(this);
             p.setBackground(solid(col,5));
-            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(26),dp(9));
-            plp.setMargins(dp(8),0,0,0);
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(9));
+            plp.setMargins(dp(5),0,0,0);
             p.setLayoutParams(plp);
             legend.addView(p);
         }
@@ -1134,54 +1173,74 @@ public class MainActivity extends Activity{
         LinearLayout strip=new LinearLayout(this);
         strip.setOrientation(LinearLayout.HORIZONTAL);
         strip.setPadding(0,dp(10),0,dp(2));
-        // sunset inside the next-24h window, inserted in time order
-        long sunsetMs=0; String sunsetIso="";
+        // sunrise + sunset inside the next-24h window, inserted in time order
         long nowMs=System.currentTimeMillis();
-        if(daily!=null) for(int i=0;i<Math.min(2,daily.length());i++){
+        java.util.List<long[]> sunEvents=new java.util.ArrayList<>(); // {ms, 1=set 0=rise}
+        java.util.List<String> sunIsos=new java.util.ArrayList<>();
+        if(daily!=null) for(int i=0;i<Math.min(3,daily.length());i++){
             JSONObject d=daily.optJSONObject(i); if(d==null) continue;
-            long s=parseIso(d.optString("sunset",""));
-            if(s>nowMs-3600*1000L&&s<nowMs+24*3600*1000L){ sunsetMs=s; sunsetIso=d.optString("sunset",""); break; }
+            long rise=parseIso(d.optString("sunrise",""));
+            long set=parseIso(d.optString("sunset",""));
+            if(rise>nowMs-3600*1000L&&rise<nowMs+24*3600*1000L){
+                sunEvents.add(new long[]{rise,0}); sunIsos.add(d.optString("sunrise",""));
+            }
+            if(set>nowMs-3600*1000L&&set<nowMs+24*3600*1000L){
+                sunEvents.add(new long[]{set,1}); sunIsos.add(d.optString("sunset",""));
+            }
         }
-        boolean sunsetPlaced=sunsetMs==0;
+        // sort events by time (insertion order may interleave across days)
+        for(int a=0;a<sunEvents.size();a++) for(int b=a+1;b<sunEvents.size();b++)
+            if(sunEvents.get(b)[0]<sunEvents.get(a)[0]){
+                long[] t=sunEvents.get(a); sunEvents.set(a,sunEvents.get(b)); sunEvents.set(b,t);
+                String ti=sunIsos.get(a); sunIsos.set(a,sunIsos.get(b)); sunIsos.set(b,ti);
+            }
+        int sunIdx=0;
         for(int i=0;i<hourly.length();i++){
             JSONObject o=hourly.optJSONObject(i); if(o==null) continue;
             long hourMs=parseIso(o.optString("time",""));
-            if(!sunsetPlaced&&hourMs>sunsetMs){
-                strip.addView(sunsetCol(sunsetIso));
-                sunsetPlaced=true;
+            while(sunIdx<sunEvents.size()&&hourMs>sunEvents.get(sunIdx)[0]){
+                strip.addView(sunEventCol(sunIsos.get(sunIdx),sunEvents.get(sunIdx)[1]==1));
+                sunIdx++;
             }
             LinearLayout col=forecastCol(fmtTime(o.optString("time","")),null,false);
             col.setLayoutParams(new LinearLayout.LayoutParams(dp(60),ViewGroup.LayoutParams.WRAP_CONTENT));
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
-            iv.set(o.optInt("code",1),o.optInt("isDay",1));
+            // Current hour: real day/night now. Other hours: middle of the
+            // hour vs sunrise/sunset (17:00 column, sunset 17:15 = moon).
+            long probe=(hourMs<=nowMs&&nowMs<hourMs+3600*1000L)
+                ?nowMs:hourMs+30*60*1000L;
+            iv.set(o.optInt("code",1),isDayAt(probe,daily,o.optInt("isDay",1)));
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // hourly icon 28dp
             col.addView(iv);
             TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,Color.WHITE,3);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
-            TextView pt=tv(o.optInt("prob",0)+"%",11,SUB,1);
+            TextView pt=tv(o.optInt("prob",0)+"% rain",10,SUB,1);
             pt.setGravity(Gravity.CENTER);
             col.addView(pt);
             strip.addView(col);
         }
-        if(!sunsetPlaced) strip.addView(sunsetCol(sunsetIso));
+        while(sunIdx<sunEvents.size()){
+            strip.addView(sunEventCol(sunIsos.get(sunIdx),sunEvents.get(sunIdx)[1]==1));
+            sunIdx++;
+        }
         hs.addView(strip);
         c.addView(hs);
         return c;
     }
-    View sunsetCol(String iso){
+    View sunEventCol(String iso,boolean isSunset){
         LinearLayout col=forecastCol(fmtTime(iso),null,false);
         col.setLayoutParams(new LinearLayout.LayoutParams(dp(60),ViewGroup.LayoutParams.WRAP_CONTENT));
         PremiumViews.IconView iv=new PremiumViews.IconView(this);
-        iv.setSunset();
-        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // sunset icon 28dp
+        if(isSunset) iv.setSunset(); else iv.setSunrise();
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // sun event icon 28dp
         col.addView(iv);
-        TextView tt=tv("Sunset",15,Color.WHITE,3);
+        TextView tt=tv(isSunset?"Sunset":"Sunrise",15,Color.WHITE,3);
         tt.setGravity(Gravity.CENTER);
         col.addView(tt);
         return col;
     }
-    View dailyCard(JSONArray daily){
+    View dailyCard(JSONArray daily,int todayIsDay){
         LinearLayout c=card();
         c.addView(tv("Multi-day forecast",20,Color.WHITE,3));
         HorizontalScrollView hs=new HorizontalScrollView(this);
@@ -1213,7 +1272,8 @@ public class MainActivity extends Activity{
             date.setGravity(Gravity.CENTER);
             col.addView(date);
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
-            iv.set(o.optInt("code",1),1);
+            // Today follows the real day/night now; future days are daytime.
+            iv.set(o.optInt("code",1),i==0?todayIsDay:1);
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // daily icon 28dp
             col.addView(iv);
             String dc=shortCond(o.optInt("code",1));
@@ -1245,24 +1305,44 @@ public class MainActivity extends Activity{
         c.addView(hs);
         return c;
     }
-    View sunCard(JSONObject today,int isDay){
+    View sunCard(JSONArray daily,int isDay){
+        // Next sun event, truthfully: before sunrise -> today's sunrise;
+        // daytime -> today's sunset; after sunset -> TOMORROW's sunrise
+        // (never today's past sunrise). Arc = progress through the
+        // current day (sun) or night (moon) period.
+        JSONObject today=daily!=null&&daily.length()>0?daily.optJSONObject(0):null;
+        JSONObject tomorrow=daily!=null&&daily.length()>1?daily.optJSONObject(1):null;
+        if(today==null) return new View(this);
+        String riseIso=today.optString("sunrise",""), setIso=today.optString("sunset","");
+        long rise=parseIso(riseIso), set=parseIso(setIso), now=System.currentTimeMillis();
+        String title, bigIso; float frac; boolean day;
+        if(now<rise){
+            title="Sunrise"; bigIso=riseIso; day=false;
+            long prevSet=set-24*3600*1000L;
+            frac=rise>prevSet?(float)(now-prevSet)/(float)(rise-prevSet):0f;
+        }else if(now<set){
+            title="Sunset"; bigIso=setIso; day=true;
+            frac=set>rise?(float)(now-rise)/(float)(set-rise):0f;
+        }else{
+            title="Sunrise"; day=false;
+            String tRiseIso=tomorrow!=null?tomorrow.optString("sunrise",""):"";
+            long tRise=parseIso(tRiseIso);
+            bigIso=tRiseIso.length()>0?tRiseIso:riseIso;
+            frac=tRise>set?(float)(now-set)/(float)(tRise-set):0f;
+        }
         LinearLayout c=card();
-        c.addView(label(isDay==1?"Sunset":"Sunrise"));
-        String sunIso=today.optString("sunrise",""), setIso=today.optString("sunset","");
-        TextView big=tv(isDay==1?fmtTime(setIso):fmtTime(sunIso),30,Color.WHITE,0);
+        c.addView(label(title));
+        TextView big=tv(fmtTime(bigIso),30,Color.WHITE,0);
         big.setPadding(0,dp(4),0,dp(2));
         c.addView(big);
-        float frac=0.5f;
-        long rise=parseIso(sunIso), set=parseIso(setIso);
-        if(set>rise) frac=(float)(System.currentTimeMillis()-rise)/(float)(set-rise);
         PremiumViews.SunArcView arc=new PremiumViews.SunArcView(this);
-        arc.set(frac,isDay==1);
+        arc.set(frac,day);
         arc.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(96)));
         c.addView(arc);
         LinearLayout times=new LinearLayout(this);
         times.setOrientation(LinearLayout.HORIZONTAL);
-        TextView a=tv("Sunrise "+fmtTime(sunIso),13,MUTED,1);
+        TextView a=tv("Sunrise "+fmtTime(riseIso),13,MUTED,1);
         a.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         times.addView(a);
         TextView b=tv("Sunset "+fmtTime(setIso),13,MUTED,1);
@@ -1272,7 +1352,6 @@ public class MainActivity extends Activity{
         c.addView(times);
         return c;
     }
-
     void runCheck(){
         statusTv.setText("Checking...");
         new Thread(new Runnable(){public void run(){
