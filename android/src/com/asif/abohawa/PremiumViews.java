@@ -248,6 +248,7 @@ public class PremiumViews {
     // 15-minute buckets. No rain = dim grey-green (AccuWeather style).
     public static class MinuteRingView extends View {
         double[] buckets=new double[4];
+        boolean emergencyNow=false; // storm / heavy wind / sudden temp: changed ticks premium red
         float progress=1f;
         float sheenDeg=0f; // rotating 3D light layer
         float ringDeg=0f; // whole graph rotates very slowly, data rotates together
@@ -255,6 +256,7 @@ public class PremiumViews {
         long lastRotDraw=0;
         final Paint p=paint();
         public MinuteRingView(Context c){ super(c); }
+        public void setEmergency(boolean e){ emergencyNow=e; invalidate(); }
         public void setBuckets(double[] b){
             buckets=new double[4];
             if(b!=null) for(int i=0;i<Math.min(4,b.length);i++) buckets[i]=b[i];
@@ -332,6 +334,13 @@ public class PremiumViews {
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
+                // Emergency: ONLY the changed ticks turn premium red.
+                // Heavy rain minutes, or (storm/wind/sudden temp now) the
+                // rain minutes; if none, the current 15-min bucket.
+                boolean anyRain=false;
+                for(double v:buckets) if(v>=0.05) anyRain=true;
+                if(mm>=1.0 || (emergencyNow && (mm>=0.05 || (!anyRain && i<15))))
+                    col=0xFFFF453A; // premium red
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
                 // NOW marker = longer tick only; colour stays the TRUE rain
                 // intensity (white would falsely mean heaviest rain).
@@ -474,7 +483,8 @@ public class PremiumViews {
         }
     }
 
-    // Rotating monochrome Earth/globe for pull-to-refresh.
+    // Pull-to-refresh: graph ring ticks rotating (same movement as the
+    // old Earth icon: pull fraction turns it, spin while refreshing).
     public static class GlobeView extends View {
         final Paint p=paint();
         float angle=0f; boolean spinning=false;
@@ -491,29 +501,25 @@ public class PremiumViews {
         protected void onDetachedFromWindow(){ stopSpin(); super.onDetachedFromWindow(); }
         protected void onDraw(Canvas cv){
             int w=getWidth(),h=getHeight(); if(w==0||h==0) return;
-            float cx=w/2f, cy=h/2f, r=Math.min(w,h)*0.42f;
+            float cx=w/2f, cy=h/2f, rOut=Math.min(w,h)*0.46f;
+            float tickLen=rOut*0.30f;
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeWidth(Math.max(1.5f,r*0.07f)); p.setColor(Color.WHITE);
-            cv.drawCircle(cx,cy,r,p);
-            // latitude lines
-            for(float f:new float[]{-0.55f,0f,0.55f}){
-                float y=cy+f*r, half=(float)Math.sqrt(Math.max(0,r*r-(f*r)*(f*r)));
-                cv.drawLine(cx-half,y,cx+half,y,p);
+            p.setStrokeWidth(Math.max(2f,rOut*0.09f));
+            for(int i=0;i<24;i++){
+                double a=Math.toRadians(-90+angle+i*15.0);
+                float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
+                // brightness sweeps around the ring like the graph sheen
+                double rel=((i*15.0)%360)/360.0;
+                int grey=(int)(70+185*Math.pow(1-rel,1.6));
+                p.setColor(Color.rgb(grey,grey,grey)); p.setAlpha(255);
+                float len=tickLen*(i==0?1.25f:1f);
+                cv.drawLine(cx+cos*(rOut-len),cy+sin*(rOut-len),cx+cos*rOut,cy+sin*rOut,p);
             }
-            // rotating meridians: ellipse width follows cos(angle)
-            for(int k=0;k<3;k++){
-                double a=Math.toRadians(angle+k*60);
-                float rx=(float)Math.abs(Math.cos(a))*r;
-                p.setAlpha(90+(int)(165*Math.abs(Math.cos(a))));
-                if(rx>r*0.06f)
-                    cv.drawOval(new RectF(cx-rx,cy-r,cx+rx,cy+r),p);
-                else
-                    cv.drawLine(cx,cy-r,cx,cy+r,p);
-            }
-            p.setAlpha(255);
-            // axis tilt dot at top
-            p.setStyle(Paint.Style.FILL);
-            cv.drawCircle(cx,cy-r,r*0.09f,p);
+            // NOW dot on the leading tick, same as the graph
+            double na=Math.toRadians(-90+angle);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE);
+            cv.drawCircle(cx+(float)Math.cos(na)*(rOut+3f),cy+(float)Math.sin(na)*(rOut+3f),
+                Math.max(2f,rOut*0.07f),p);
         }
     }
 }

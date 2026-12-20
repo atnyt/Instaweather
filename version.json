@@ -1,6 +1,6 @@
 {
-  "versionCode": 21,
-  "versionName": "3.1",
+  "versionCode": 22,
+  "versionName": "3.2",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.1 Ring-tick sun icon, whole graph slow rotation, small Settings/Update and Salat menus, prayer times, background retry, plain location text."
+  "notes": "v3.2 Ring+cloud icon back, ring-tick refresh, red emergency graph ticks, Salat start+safe end, small menus, Search in 3-line menu, 4-dot Salat only."
 }

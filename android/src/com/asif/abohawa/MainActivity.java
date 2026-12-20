@@ -67,7 +67,7 @@ public class MainActivity extends Activity{
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
-            lp.setMargins(dp(24),statusBarH()+dp(64),dp(24),0);
+            lp.setMargins(dp(24),statusBarH()+dp(8),dp(24),0); // much higher, normal text
             frame.addView(popupTv,lp);
         }
         popupTv.animate().cancel();
@@ -147,7 +147,7 @@ public class MainActivity extends Activity{
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(dp(4),0,dp(4),0);
         r.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(50)));
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));
         TextView t=tv(text,15,Color.WHITE,2);
         t.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         r.addView(t); menuRowLabel=t;
@@ -371,7 +371,7 @@ public class MainActivity extends Activity{
     public boolean dispatchTouchEvent(MotionEvent e){
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
-            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
+             ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
         if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
@@ -498,10 +498,10 @@ public class MainActivity extends Activity{
         View spacer=new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0,1,1));
         bar.addView(spacer);
-        bar.addView(topIcon(PremiumViews.TopIconView.SEARCH,"Search place",
-            new View.OnClickListener(){public void onClick(View v){toggleSearch();}}));
+        // No search icon in the top bar: Search lives in the 3-line
+        // menu with Settings. 4-dot is Salat only.
         bar.addView(topIcon(PremiumViews.TopIconView.DOTS,"Salat",
-            new View.OnClickListener(){public void onClick(View v){toggleSalat();}}));
+            new View.OnClickListener(){public void onClick(View v){openSalat();}}));
         root.addView(bar);
     }
     void buildBottom(){
@@ -568,7 +568,7 @@ public class MainActivity extends Activity{
         }
     }
     void toggleSettings(){ showPanel(menuScroll); }
-    void toggleSalat(){ showPanel(salatScroll); loadSalat(); }
+    void openSalat(){ showPanel(salatScroll); loadSalat(); }
     // Small proof line in the menu: last background (15-min) check + test state.
     void refreshBgInfo(){
         if(bgInfoTv==null) return;
@@ -605,12 +605,12 @@ public class MainActivity extends Activity{
         sv.setVerticalScrollBarEnabled(false);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(cardBg());
-        panel.setPadding(dp(14),dp(10),dp(14),dp(12));
+        panel.setPadding(dp(12),dp(7),dp(12),dp(8));
         sv.addView(panel);
         sv.setVisibility(View.GONE);
         float screenDp=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        int w=Math.min(widthDp,Math.max(240,(int)screenDp-28));
+        int w=Math.min(widthDp,Math.max(110,(int)screenDp-28));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
             dp(w),ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity=Gravity.TOP|side;
@@ -620,7 +620,7 @@ public class MainActivity extends Activity{
     }
     void buildMenu(){
         menuScrim=new View(this);
-        menuScrim.setBackgroundColor(Color.argb(150,0,0,0));
+        menuScrim.setBackgroundColor(Color.argb(90,0,0,0));
         menuScrim.setVisibility(View.GONE);
         menuScrim.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();}});
@@ -638,6 +638,9 @@ public class MainActivity extends Activity{
                 settingsBody.setVisibility(open?View.VISIBLE:View.GONE);
             }}));
         menuPanel.addView(settingsBody);
+        menuPanel.addView(menuDivider());
+        menuPanel.addView(menuRow("Search",new View.OnClickListener(){
+            public void onClick(View v){ toggleSearch(); }}));
         final TextView[] updLabel=new TextView[1];
         settingsBody.addView(menuDivider());
         settingsBody.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
@@ -657,7 +660,7 @@ public class MainActivity extends Activity{
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setPadding(dp(4),dp(6),0,0);
         settingsBody.addView(ver);
-        menuScroll=panelShell(menuPanel,210,Gravity.LEFT);
+        menuScroll=panelShell(menuPanel,128,Gravity.LEFT); // text-size pill
 
         // 4-dot menu: only Salat.
         LinearLayout salatPanel=new LinearLayout(this);
@@ -667,15 +670,37 @@ public class MainActivity extends Activity{
         salatBody.setPadding(0,dp(6),0,0);
         salatBody.addView(tv("Loading...",13,MUTED,1));
         salatPanel.addView(salatBody);
-        salatScroll=panelShell(salatPanel,230,Gravity.RIGHT);
+        salatScroll=panelShell(salatPanel,238,Gravity.RIGHT);
+
     }
-    // Prayer times for the saved location from Aladhan (Karachi method,
-    // Hanafi Asr - standard for Bangladesh). Cached per day + place.
+    // Prayer times for the saved location, refreshed daily (cache key =
+    // date + place). Aladhan Karachi method, Hanafi Asr (Bangladesh
+    // standard), with the same small safety margins as the Habibur
+    // Rahman Munshiganj timetable (Dhuhr +3, Asr/Maghrib +1).
+    // Each waqt shows start + safe end: Fajr ends at sunrise, Dhuhr
+    // safe end is the Shafi Asr time, Asr ends at Maghrib, Maghrib
+    // ends at Isha, Isha ends at next Fajr.
+    JSONObject salatFetch(String date,double lat,double lon,int school,String tune){
+        try{
+            String url="https://api.aladhan.com/v1/timings/"+date
+                +"?latitude="+lat+"&longitude="+lon+"&method=1&school="+school
+                +(tune!=null?"&tune="+tune:"");
+            return new JSONObject(WeatherEngine.httpGetRetry(url))
+                .getJSONObject("data").getJSONObject("timings");
+        }catch(Exception e){ return null; }
+    }
+    String hm(JSONObject t,String k){
+        if(t==null) return "";
+        String v=t.optString(k,"");
+        return v.length()>5?v.substring(0,5):v;
+    }
     void loadSalat(){
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
         final String place=pr.getString("place","Dhaka");
         final String today=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH).format(new Date());
-        final String cacheKey=today+"|"+String.format(Locale.US,"%.3f,%.3f",lat,lon);
+        final String tomorrow=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH)
+            .format(new Date(System.currentTimeMillis()+86400000L));
+        final String cacheKey="v2|"+today+"|"+String.format(Locale.US,"%.3f,%.3f",lat,lon);
         String cached=pr.getString("salatCache","");
         if(cached.startsWith(cacheKey+"\n")){
             showSalat(place,cached.substring(cacheKey.length()+1));
@@ -684,23 +709,30 @@ public class MainActivity extends Activity{
         salatBody.removeAllViews();
         salatBody.addView(tv("Loading...",13,MUTED,1));
         new Thread(new Runnable(){public void run(){
+            final JSONObject[] box=new JSONObject[3];
+            Thread[] th=new Thread[3];
+            th[0]=new Thread(new Runnable(){public void run(){
+                box[0]=salatFetch(today,lat,lon,1,"0,0,0,3,1,1,1,0,0"); }}); // Hanafi
+            th[1]=new Thread(new Runnable(){public void run(){
+                box[1]=salatFetch(today,lat,lon,0,null); }}); // Shafi Asr = Dhuhr safe end
+            th[2]=new Thread(new Runnable(){public void run(){
+                box[2]=salatFetch(tomorrow,lat,lon,1,null); }}); // next Fajr = Isha end
+            for(Thread t:th) t.start();
+            for(Thread t:th){ try{ t.join(30000); }catch(Exception e){} }
             String out=null;
-            try{
-                String url="https://api.aladhan.com/v1/timings/"+today
-                    +"?latitude="+lat+"&longitude="+lon+"&method=1&school=1";
-                JSONObject t=new JSONObject(WeatherEngine.httpGetRetry(url))
-                    .getJSONObject("data").getJSONObject("timings");
-                String[] names={"Fajr","Dhuhr","Asr","Maghrib","Isha"};
-                StringBuilder sb=new StringBuilder();
-                for(String n:names){
-                    String v=t.optString(n,"");
-                    if(v.length()>5) v=v.substring(0,5);
-                    if(sb.length()>0) sb.append("\n");
-                    sb.append(n).append(" ").append(v);
-                }
-                out=sb.toString();
+            JSONObject h=box[0];
+            if(h!=null&&hm(h,"Fajr").length()==5){
+                String shafiAsr=hm(box[1],"Asr");
+                if(shafiAsr.length()!=5) shafiAsr=hm(h,"Asr");
+                String nextFajr=hm(box[2],"Fajr");
+                if(nextFajr.length()!=5) nextFajr=hm(h,"Fajr");
+                out="Fajr "+hm(h,"Fajr")+" "+hm(h,"Sunrise")
+                  +"\nDhuhr "+hm(h,"Dhuhr")+" "+shafiAsr
+                  +"\nAsr "+hm(h,"Asr")+" "+hm(h,"Maghrib")
+                  +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
+                  +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
                 pr.edit().putString("salatCache",cacheKey+"\n"+out).apply();
-            }catch(Exception e){}
+            }
             final String fout=out;
             runOnUiThread(new Runnable(){public void run(){
                 if(fout!=null) showSalat(place,fout);
@@ -722,19 +754,38 @@ public class MainActivity extends Activity{
         int nextIdx=-1;
         for(int i=0;i<lines.length;i++){
             String[] parts=lines[i].split(" ");
-            if(parts.length==2&&parts[1].compareTo(nowHm)>0){ nextIdx=i; break; }
+            if(parts.length>=2&&parts[1].compareTo(nowHm)>0){ nextIdx=i; break; }
         }
         for(int i=0;i<lines.length;i++){
             String[] parts=lines[i].split(" ");
-            if(parts.length!=2) continue;
+            if(parts.length<2) continue;
+            boolean next=i==nextIdx;
             LinearLayout row=new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(dp(2),dp(5),dp(2),dp(5));
-            boolean next=i==nextIdx;
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(2),dp(4),dp(2),dp(4));
+            // small waqt icon: sunrise / sun / sun / sunset / moon
+            PremiumViews.IconView iv=new PremiumViews.IconView(this);
+            if(i==0) iv.setSunrise();
+            else if(i==3) iv.setSunset();
+            else if(i==4) iv.set(0,0);
+            else iv.set(0,1);
+            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(22),dp(22)));
+            row.addView(iv);
             TextView name=tv((next?"\u25CF ":"")+parts[0],14,next?Color.WHITE:MUTED,next?3:1);
+            name.setPadding(dp(7),0,0,0);
             name.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
             row.addView(name);
-            row.addView(tv(fmtHm(parts[1]),14,next?Color.WHITE:MUTED,next?3:1));
+            LinearLayout times=new LinearLayout(this);
+            times.setOrientation(LinearLayout.VERTICAL);
+            times.setGravity(Gravity.RIGHT);
+            TextView st=tv(fmtHm(parts[1]),14,next?Color.WHITE:MUTED,next?3:1);
+            st.setGravity(Gravity.RIGHT); times.addView(st);
+            if(parts.length>=3){
+                TextView en=tv("ends "+fmtHm(parts[2]),11,SUB,1);
+                en.setGravity(Gravity.RIGHT); times.addView(en);
+            }
+            row.addView(times);
             salatBody.addView(row);
             if(i<lines.length-1) salatBody.addView(menuDivider());
         }
@@ -1086,6 +1137,18 @@ public class MainActivity extends Activity{
         if(buckets!=null) for(int i=0;i<Math.min(4,buckets.length());i++)
             vals[i]=buckets.optDouble(i,0);
         ringView.setBuckets(vals);
+        // Emergency = storm, heavy rain code, gust >=40, or sudden temp
+        // jump next hour. Only changed graph ticks turn premium red.
+        boolean emerg=code>=95||code==65||code==82||ui.optDouble("gust",0)>=40;
+        JSONArray hr=ui.optJSONArray("hourly");
+        if(hr!=null&&hr.length()>1){
+            JSONObject h0=hr.optJSONObject(0), h1=hr.optJSONObject(1);
+            if(h0!=null&&h1!=null){
+                if(h1.optInt("code",0)>=95) emerg=true;
+                if(Math.abs(h1.optDouble("temp",temp)-h0.optDouble("temp",temp))>=3) emerg=true;
+            }
+        }
+        ringView.setEmergency(emerg);
         FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(dp(ringDp),dp(ringDp));
         rlp.gravity=Gravity.CENTER;
         ringBox.addView(ringView,rlp);

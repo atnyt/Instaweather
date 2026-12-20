@@ -124,7 +124,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.1 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.2 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
