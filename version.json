@@ -1,6 +1,6 @@
 {
-  "versionCode": 32,
-  "versionName": "3.12",
+  "versionCode": 33,
+  "versionName": "3.13",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.12 Settings cleaned: Last alert/background card and Safe note removed, Self-test toggles open/closed. Graph: Rain text inside the NOW tick, white dot is now a water-drop icon, tick size unchanged."
+  "notes": "v3.13 Rain drop icon bigger, like the old dot."
 }

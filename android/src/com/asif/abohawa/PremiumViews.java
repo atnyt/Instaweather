@@ -383,7 +383,7 @@ public class PremiumViews {
                 double na=Math.toRadians(-90+ringDeg);
                 float dx=cx+(float)Math.cos(na)*(rOut+6f);
                 float dy=cy+(float)Math.sin(na)*(rOut+6f);
-                float dr=Math.max(2.5f,rOut*0.018f); // same as old dot radius
+                float dr=Math.max(4.5f,rOut*0.032f); // bigger, like the old dot
                 cv.save(); cv.rotate(ringDeg,dx,dy);
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 Path drop=new Path();
