@@ -30,7 +30,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv;
+    TextView statusTv, rainbowStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -658,6 +658,7 @@ public class MainActivity extends Activity{
         }}));
         updLabel[0]=menuRowLabel;
         final TextView rb=tv(rainbowStatusText(),11,SUB,1);
+        rainbowStatusTv=rb;
         rb.setPadding(dp(4),dp(6),0,0);
         settingsBody.addView(menuRow("Rainbow key",new View.OnClickListener(){
             public void onClick(View v){ showRainbowKeyDialog(rb); }}));
@@ -1055,6 +1056,7 @@ public class MainActivity extends Activity{
 
     void refreshUi(){
         refreshUpdateBtn();
+        if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
         String uiStr=pr.getString("uiData","");
         int dn=1;
         try{ if(uiStr.length()>0) dn=currentIsDay(new JSONObject(uiStr)); }catch(Exception e){}

@@ -1,6 +1,6 @@
 {
-  "versionCode": 25,
-  "versionName": "3.5",
+  "versionCode": 26,
+  "versionName": "3.6",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.5 Rainbow official endpoint fix, 10-min cache (about 4320 calls/month), Settings shows whether Rainbow really answers."
+  "notes": "v3.6 Rainbow status line refreshes on resume and after each check, no need to remove app from recents."
 }
