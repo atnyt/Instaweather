@@ -38,7 +38,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll;
+    TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     LinearLayout salatBody;
     LinearLayout searchResults;
     EditText searchInput;
@@ -342,6 +343,7 @@ public class MainActivity extends Activity{
     }
     public void onBackPressed(){
         if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+           ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
             closePanels(); return;
@@ -371,6 +373,7 @@ public class MainActivity extends Activity{
     // Nothing visible before the pull (no icon, no text).
     public boolean dispatchTouchEvent(MotionEvent e){
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+            ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
         if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
@@ -545,6 +548,7 @@ public class MainActivity extends Activity{
     // ---------- panels (4-dot / menu / search) ----------
     void closePanels(){
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
+        if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
@@ -583,9 +587,68 @@ public class MainActivity extends Activity{
         if(testAt>System.currentTimeMillis())
             sb.append("\nBackground test at ").append(f.format(new Date(testAt)));
         bgInfoTv.setText(sb.toString());
+        if(lastAlertTv!=null){
+            long la=pr2.getLong("lastAlertAt",0);
+            String lt=pr2.getString("lastAlertText","");
+            if(la>0&&lt.length()>0)
+                lastAlertTv.setText(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH)
+                    .format(new Date(la))+"\n"+lt);
+            else lastAlertTv.setText("No alert yet");
+        }
+    }
+    void openSettings(){
+        showPanel(settingsScroll);
+        if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
+        refreshBgInfo();
+    }
+    // One-tap proof everything works. No notification is sent.
+    void runSelfTest(){
+        if(selfTestTv==null) return;
+        selfTestTv.setText("Checking...");
+        new Thread(new Runnable(){public void run(){
+            final StringBuilder sb=new StringBuilder();
+            boolean locSaved=pr.contains("lat")&&pr.contains("lon");
+            sb.append(locSaved?"\u2713 Location saved: "+pr.getString("place","")
+                                :"! Location not saved yet");
+            sb.append("\n").append(locationOn()?"\u2713 Location is on"
+                                :"\u00B7 Location off (saved place still works)");
+            boolean net=false;
+            try{
+                String r=WeatherEngine.httpGet("https://api.open-meteo.com/v1/forecast?latitude="
+                    +pr.getFloat("lat",23.81f)+"&longitude="+pr.getFloat("lon",90.41f)
+                    +"&current=temperature_2m");
+                net=r!=null&&r.contains("temperature_2m");
+            }catch(Exception e){}
+            sb.append("\n").append(net?"\u2713 Internet weather data answering"
+                                       :"! Internet weather data not answering");
+            sb.append("\n").append(rainbowStatusText().startsWith("Rainbow: working")
+                ?"\u2713 "+rainbowStatusText():"\u00B7 "+rainbowStatusText());
+            long bg=pr.getLong("lastBgCheckAt",0);
+            if(bg>0){
+                long mins=Math.max(0,(System.currentTimeMillis()-bg)/60000);
+                sb.append("\n").append(mins<=20?"\u2713 Background check "+mins+" min ago"
+                    :"! Background check "+mins+" min ago - check Huawei battery settings");
+            }else sb.append("\n! Background check not run yet");
+            boolean notif=true;
+            try{
+                android.app.NotificationManager nm=(android.app.NotificationManager)
+                    getSystemService(NOTIFICATION_SERVICE);
+                notif=nm!=null&&nm.areNotificationsEnabled()
+                    &&(Build.VERSION.SDK_INT<33||checkSelfPermission(
+                        Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED);
+            }catch(Exception e){ notif=false; }
+            sb.append("\n").append(notif?"\u2713 Notifications allowed"
+                                         :"! Notifications blocked - allow them in phone Settings");
+            final String out=sb.toString();
+            runOnUiThread(new Runnable(){public void run(){
+                if(selfTestTv!=null) selfTestTv.setText(out);
+                refreshBgInfo();
+            }});
+        }}).start();
     }
     void toggleSearch(){
         boolean opening=searchScroll.getVisibility()!=View.VISIBLE;
+        if(opening) refreshRouteLines();
         showPanel(searchScroll);
         if(opening&&searchInput!=null){
             searchInput.requestFocus();
@@ -627,46 +690,16 @@ public class MainActivity extends Activity{
         frame.addView(menuScrim,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 4-dot menu: small compact panel, Settings -> Update on top, Salat bottom.
+        // 4-dot menu: small compact panel, Settings on top, Salat bottom.
+        // Settings opens its own separate page (below), everything serial.
         menuPanel=new LinearLayout(this);
-        final LinearLayout settingsBody=new LinearLayout(this);
-        settingsBody.setOrientation(LinearLayout.VERTICAL);
-        settingsBody.setVisibility(View.GONE);
         menuPanel.addView(menuRow("Settings",new View.OnClickListener(){
-            public void onClick(View v){
-                boolean open=settingsBody.getVisibility()!=View.VISIBLE;
-                settingsBody.setVisibility(open?View.VISIBLE:View.GONE);
-            }}));
-        menuPanel.addView(settingsBody);
+            public void onClick(View v){ openSettings(); }}));
         menuPanel.addView(menuDivider());
         menuPanel.addView(menuRow("Salat",new View.OnClickListener(){
             public void onClick(View v){ openSalat(); }}));
-        final TextView[] updLabel=new TextView[1];
-        settingsBody.addView(menuDivider());
-        settingsBody.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
-            updLabel[0].setText("Checking...");
-            new Thread(new Runnable(){public void run(){
-                final String r=UpdateManager.check(MainActivity.this,true);
-                runOnUiThread(new Runnable(){public void run(){
-                    refreshUpdateBtn();
-                    if("new".equals(r)){ updLabel[0].setText("Update available"); statusTv.setText("Update available. Tap the Update banner at the top."); }
-                    else if("latest".equals(r)){ updLabel[0].setText("Update"); showPopup("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
-                    else if("skip".equals(r)){ updLabel[0].setText("Checking..."); }
-                    else { updLabel[0].setText("Update"); showPopup("Update check failed. Check internet."); }
-                }});
-            }}).start();
-        }}));
-        updLabel[0]=menuRowLabel;
-        final TextView rb=tv(rainbowStatusText(),11,SUB,1);
-        rainbowStatusTv=rb;
-        rb.setPadding(dp(4),dp(6),0,0);
-        settingsBody.addView(menuRow("Rainbow key",new View.OnClickListener(){
-            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
-        settingsBody.addView(rb);
-        TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
-        ver.setPadding(dp(4),dp(6),0,0);
-        settingsBody.addView(ver);
         menuScroll=panelShell(menuPanel,140,Gravity.RIGHT); // text-size pill
+        buildSettingsPage();
 
         // 4-dot menu: only Salat.
         LinearLayout salatPanel=new LinearLayout(this);
@@ -678,6 +711,82 @@ public class MainActivity extends Activity{
         salatPanel.addView(salatBody);
         salatScroll=panelShell(salatPanel,222,Gravity.RIGHT);
 
+    }
+    // Separate Settings page: pure black, small premium rows, serial.
+    // Update, Rainbow key/status, Self-test, Last alert, background check.
+    void buildSettingsPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){closePanels();}});
+        head.addView(back);
+        head.addView(tv("Settings",22,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout cardBox=card();
+        final TextView[] updLabel=new TextView[1];
+        cardBox.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
+            updLabel[0].setText("Checking...");
+            new Thread(new Runnable(){public void run(){
+                final String r=UpdateManager.check(MainActivity.this,true);
+                runOnUiThread(new Runnable(){public void run(){
+                    refreshUpdateBtn();
+                    if("new".equals(r)){ updLabel[0].setText("Update available"); closePanels();
+                        statusTv.setText("Update available. Tap the Update banner at the top."); }
+                    else if("latest".equals(r)){ updLabel[0].setText("Update");
+                        showPopup("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
+                    else if("skip".equals(r)){ updLabel[0].setText("Checking..."); }
+                    else { updLabel[0].setText("Update"); showPopup("Update check failed. Check internet."); }
+                }});
+            }}).start();
+        }}));
+        updLabel[0]=menuRowLabel;
+        cardBox.addView(menuDivider());
+        final TextView rb=tv(rainbowStatusText(),12,SUB,1);
+        rainbowStatusTv=rb;
+        cardBox.addView(menuRow("Rainbow key",new View.OnClickListener(){
+            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
+        rb.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(rb);
+        cardBox.addView(menuDivider());
+        cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
+            public void onClick(View v){ runSelfTest(); }}));
+        selfTestTv=tv("Tap Self-test to check location, internet, Rainbow, background check and notifications.",12,SUB,1);
+        selfTestTv.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(selfTestTv);
+        page.addView(cardBox);
+        LinearLayout info=card();
+        info.addView(label("Last alert"));
+        lastAlertTv=tv("No alert yet",13,MUTED,1);
+        lastAlertTv.setPadding(0,dp(6),0,dp(10));
+        info.addView(lastAlertTv);
+        info.addView(menuDivider());
+        TextView bgLab=label("Last background check");
+        bgLab.setPadding(0,dp(10),0,0);
+        info.addView(bgLab);
+        bgInfoTv=tv("",13,MUTED,1);
+        bgInfoTv.setPadding(0,dp(6),0,0);
+        info.addView(bgInfoTv);
+        page.addView(info);
+        TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0,dp(10),0,0);
+        page.addView(ver);
+        settingsScroll=new ScrollView(this);
+        settingsScroll.setBackgroundColor(BLACK);
+        settingsScroll.setVerticalScrollBarEnabled(false);
+        settingsScroll.setVisibility(View.GONE);
+        settingsScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(settingsScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        refreshBgInfo();
     }
     // Rainbow API key entry. The key is stored only in this phone's
     // private SharedPreferences ("rainbowKey", read by WeatherEngine).
@@ -877,13 +986,30 @@ public class MainActivity extends Activity{
         modeSearchTv.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){setSearchMode(false);}});
         panel.addView(modes);
-        String routeName=pr.getString("routeName","");
-        if(routeName.length()>0){
-            TextView rt=tv("Route: "+pr.getString("place","")+" \u2192 "+routeName,12,MUTED,1);
-            rt.setPadding(0,dp(6),0,0); rt.setSingleLine(true);
-            rt.setEllipsize(TextUtils.TruncateAt.END);
-            panel.addView(rt);
-        }
+        routeInfoTv=tv("",12,MUTED,1);
+        routeInfoTv.setPadding(0,dp(6),0,0); routeInfoTv.setSingleLine(true);
+        routeInfoTv.setEllipsize(TextUtils.TruncateAt.END);
+        panel.addView(routeInfoTv);
+        LinearLayout depRow=new LinearLayout(this);
+        depRow.setOrientation(LinearLayout.HORIZONTAL);
+        depRow.setGravity(Gravity.CENTER_VERTICAL);
+        departTv=tv("",13,Color.WHITE,2);
+        departTv.setPadding(0,dp(8),0,dp(4));
+        departTv.setLayoutParams(new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        departTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ pickDeparture(); }});
+        depRow.addView(departTv);
+        TextView depClear=tv("Clear",12,SUB,1);
+        depClear.setPadding(dp(10),dp(8),0,dp(4));
+        depClear.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                pr.edit().remove("routeDepartAt").remove("departAlertFor").apply();
+                refreshRouteLines(); showPopup("Departure time cleared");
+            }});
+        depRow.addView(depClear);
+        panel.addView(depRow);
+        refreshRouteLines();
         searchInput=new EditText(this);
         searchInput.setHint("Place name, e.g. Munshiganj");
         searchInput.setHintTextColor(SUB);
@@ -917,6 +1043,51 @@ public class MainActivity extends Activity{
         searchResults.setOrientation(LinearLayout.VERTICAL);
         panel.addView(searchResults);
         searchScroll=panelShell(panel,320);
+    }
+    void refreshRouteLines(){
+        if(routeInfoTv!=null){
+            String rn=pr.getString("routeName","");
+            routeInfoTv.setText(rn.length()>0
+                ?"Route: "+pr.getString("place","")+" \u2192 "+rn:"");
+            routeInfoTv.setVisibility(rn.length()>0?View.VISIBLE:View.GONE);
+        }
+        if(departTv!=null){
+            long dep=pr.getLong("routeDepartAt",0);
+            if(dep>System.currentTimeMillis())
+                departTv.setText("Departure: "+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                    .format(new Date(dep))+"  \u203A");
+            else departTv.setText("Set departure time  \u203A");
+        }
+    }
+    // Departure time: emergency alert before leaving if the route
+    // forecast at departure is dangerous. No routine notification.
+    void pickDeparture(){
+        if(pr.getString("routeName","").length()==0){
+            showPopup("Set a route first"); return;
+        }
+        Calendar c=Calendar.getInstance();
+        long cur=pr.getLong("routeDepartAt",0);
+        if(cur>System.currentTimeMillis()) c.setTimeInMillis(cur);
+        new android.app.TimePickerDialog(this,
+            new android.app.TimePickerDialog.OnTimeSetListener(){
+                public void onTimeSet(android.widget.TimePicker view,int hour,int minute){
+                    Calendar d=Calendar.getInstance();
+                    d.set(Calendar.HOUR_OF_DAY,hour);
+                    d.set(Calendar.MINUTE,minute);
+                    d.set(Calendar.SECOND,0); d.set(Calendar.MILLISECOND,0);
+                    if(d.getTimeInMillis()<=System.currentTimeMillis())
+                        d.add(Calendar.DAY_OF_YEAR,1);
+                    pr.edit().putLong("routeDepartAt",d.getTimeInMillis())
+                        .remove("departAlertFor").apply();
+                    refreshRouteLines();
+                    showPopup("Departure set: "+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                        .format(d.getTime()));
+                    new Thread(new Runnable(){public void run(){
+                        WeatherEngine.check(MainActivity.this);
+                        runOnUiThread(new Runnable(){public void run(){refreshUi();}});
+                    }}).start();
+                }},
+            c.get(Calendar.HOUR_OF_DAY),c.get(Calendar.MINUTE),false).show();
     }
     void setSearchMode(boolean route){
         routeMode=route;

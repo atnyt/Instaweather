@@ -124,7 +124,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.5 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -332,7 +332,7 @@ public class WeatherEngine {
     static String httpGetKey(String url,String key) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
-        con.setRequestProperty("User-Agent","Instaweather/3.5 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
         con.setRequestProperty("Ocp-Apim-Subscription-Key",key);
         try{
             int rc=con.getResponseCode();
@@ -469,6 +469,13 @@ public class WeatherEngine {
         pts.add(new double[]{rLat,rLon});
         if(d[0]>15000) pts.add(new double[]{(homeLat+rLat)/2,(homeLon+rLon)/2});
         boolean emerg=false; String worst="";
+        // Departure-time check: only in the 3 hours before the set
+        // departure, look at the forecast AT departure hour (+1h).
+        // Emergency only, never a routine notification.
+        long departAt=pr.getLong("routeDepartAt",0);
+        long nowMs=System.currentTimeMillis();
+        boolean departWindow=departAt>nowMs&&departAt-nowMs<=3*3600*1000L;
+        String departWhy=null;
         for(double[] pt:pts){
             try{
                 String url="https://api.open-meteo.com/v1/forecast?latitude="+pt[0]+"&longitude="+pt[1]
@@ -495,6 +502,35 @@ public class WeatherEngine {
                         if(hg!=null&&i<hg.length()&&!hg.isNull(i)) g=Math.max(g,hg.optDouble(i,0));
                     }
                 }
+                if(departWindow&&h!=null){
+                    JSONArray dt2=h.optJSONArray("time"), dc2=h.optJSONArray("weather_code");
+                    JSONArray dp2=h.optJSONArray("precipitation_probability"), dg2=h.optJSONArray("wind_gusts_10m");
+                    JSONArray dpr2=h.optJSONArray("precipitation");
+                    if(dt2!=null){
+                        int di=-1;
+                        for(int i=0;i<dt2.length();i++){
+                            long tms=parseIsoMs(dt2.optString(i,""));
+                            if(tms>0&&departAt<tms+3600*1000L){di=i;break;}
+                        }
+                        if(di>=0){
+                            int dprob=0; boolean dth=false; double dgust=0,dprec=0; int dcode=-1;
+                            for(int i=di;i<Math.min(di+2,dt2.length());i++){
+                                if(dp2!=null&&i<dp2.length()&&!dp2.isNull(i)) dprob=Math.max(dprob,dp2.optInt(i,0));
+                                if(dc2!=null&&i<dc2.length()&&!dc2.isNull(i)){
+                                    if(isThunder(dc2.optInt(i,-1))) dth=true;
+                                    if(dcode<0) dcode=dc2.optInt(i,-1);
+                                }
+                                if(dg2!=null&&i<dg2.length()&&!dg2.isNull(i)) dgust=Math.max(dgust,dg2.optDouble(i,0));
+                                if(dpr2!=null&&i<dpr2.length()&&!dpr2.isNull(i)) dprec+=dpr2.optDouble(i,0);
+                            }
+                            String depTime=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(departAt));
+                            if(dth) departWhy="Thunderstorm on your route to "+rName+" around your "+depTime+" departure.";
+                            else if(dcode==65||dcode==82||dprec>=2) departWhy="Heavy rain on your route to "+rName+" around your "+depTime+" departure.";
+                            else if(dgust>=40) departWhy="Strong wind on your route to "+rName+" around your "+depTime+" departure. Gusts about "+Math.round(dgust)+" km/h.";
+                            else if(dprob>=80) departWhy="Rain is very likely on your route to "+rName+" around your "+depTime+" departure ("+dprob+"%).";
+                        }
+                    }
+                }
                 String why=null;
                 if(isThunder(c)||thNext) why="Thunderstorm on your route to "+rName+".";
                 else if(c==65||c==82||prc>=2) why="Heavy rain on your route to "+rName+".";
@@ -513,6 +549,10 @@ public class WeatherEngine {
             }catch(Exception e){}
         }
         if(emerg) out.add(new Alert("route_emergency",3,worst));
+        // One departure alert per set departure time (dedupe in check()
+        // also applies). Recorded only via alert timestamps after delivery.
+        if(departWhy!=null&&pr.getLong("departAlertFor",0)!=departAt)
+            out.add(0,new Alert("route_departure",3,departWhy));
         return out;
     }
     // Offline: last cached emergency (home or route) still alerts once,
@@ -541,7 +581,8 @@ public class WeatherEngine {
             }
             if(body!=null&&body.length()>10){
                 if(notifyAlert(ctx,"Emergency",body,1099))
-                    pr.edit().putLong("lastOfflineAlert",now).apply();
+                    pr.edit().putLong("lastOfflineAlert",now)
+                        .putLong("lastAlertAt",now).putString("lastAlertText",body).apply();
             }
         }catch(Exception e){}
     }
@@ -861,6 +902,13 @@ public class WeatherEngine {
                   .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
                 for(Alert a:fresh)
                     ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
+                if(!fresh.isEmpty()){
+                    StringBuilder lt=new StringBuilder();
+                    for(Alert a:fresh){ if(lt.length()>0)lt.append("\n"); lt.append(a.text); }
+                    ed.putLong("lastAlertAt",now).putString("lastAlertText",lt.toString());
+                    for(Alert a:fresh) if("route_departure".equals(a.key))
+                        ed.putLong("departAlertFor",pr.getLong("routeDepartAt",0));
+                }
                 ed.apply();
             }
             if(!fresh.isEmpty()) return delivered?"alert":"alert_failed";

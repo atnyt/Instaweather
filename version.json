@@ -1,6 +1,6 @@
 {
-  "versionCode": 26,
-  "versionName": "3.6",
+  "versionCode": 27,
+  "versionName": "3.7",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.6 Rainbow status line refreshes on resume and after each check, no need to remove app from recents."
+  "notes": "v3.7 Settings is now its own page: Update, Rainbow key/status, Self-test, Last alert and last background check in one serial list. Route departure time: emergency alert before you leave if the route forecast at departure is dangerous. Internal version fix so no false update banner."
 }
