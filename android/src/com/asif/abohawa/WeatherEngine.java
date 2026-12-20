@@ -674,7 +674,7 @@ public class WeatherEngine {
                 // One model fully cloudy (code 3) while the average is
                 // already >=30% means at least Partly Cloudy, never Clear.
                 if(blend.length>6&&blend[5]>=0){
-                    cloudCover=cloudCover>=0?(cloudCover+blend[5])/2.0:blend[5];
+                    cloudCover=blend[5]; // 4-model mean, main model not double-counted
                     if(code<=3){
                         code=cloudCode(code,cloudCover);
                         if(code<2&&blend[6]>=1&&cloudCover>=30) code=2;
