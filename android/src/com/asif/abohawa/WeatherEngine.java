@@ -416,7 +416,7 @@ public class WeatherEngine {
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.
     static double[] modelBlend(final double lat,final double lon){
-        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global"};
+        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global","ecmwf_aifs025"};
         final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
         final boolean[] ok=new boolean[models.length];
         Thread[] th=new Thread[models.length];
@@ -651,6 +651,15 @@ public class WeatherEngine {
     public static synchronized String check(Context ctx){ return check(ctx,false); }
     // background=true for alarm/boot checks: log time+result so the menu can
     // show proof the 15-minute background checks are really running.
+    static boolean radarFresh(){
+        try{
+            String j=httpGet("https://api.rainviewer.com/public/weather-maps.json");
+            JSONObject o=new JSONObject(j); JSONArray past=o.optJSONObject("radar").optJSONArray("past");
+            if(past==null||past.length()==0) return false;
+            long t=past.optJSONObject(past.length()-1).optLong("time",0)*1000L;
+            return System.currentTimeMillis()-t<=15*60*1000L;
+        }catch(Exception e){ return false; }
+    }
     public static synchronized String check(Context ctx,boolean background){
         String r;
         try{ r=checkInner(ctx); }catch(Exception e){ r="error"; }
@@ -830,7 +839,7 @@ public class WeatherEngine {
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
-            if(!nowRaining && (rainProbNext>=70||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
+            if(!nowRaining && (rainProbNext>=(radarFresh()?60:70)||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
                 int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
                 alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }

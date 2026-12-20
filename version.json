@@ -1,6 +1,6 @@
 {
-  "versionCode": 33,
-  "versionName": "3.13",
+  "versionCode": 34,
+  "versionName": "3.14",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.13 Rain drop icon bigger, like the old dot."
+  "notes": "v3.14 Max accuracy: 9 models, radar freshness check, faster alerts, 3-minute background check."
 }

@@ -20,7 +20,7 @@ public class Scheduler{
         // Never trust PendingIntent existence: alarms are cancelled on app
         // update / permission change while the PI survives. Always re-arm,
         // at the stored time if it is still ahead (cadence preserved).
-        long trigger=(next>now+30*1000&&next<=now+5*60*1000)?next:now+5*60*1000;
+        long trigger=(next>now+30*1000&&next<=now+3*60*1000)?next:now+3*60*1000;
         boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
@@ -40,7 +40,7 @@ public class Scheduler{
             Intent i2=new Intent(ctx,AlarmReceiver.class);
             PendingIntent pi2=PendingIntent.getBroadcast(ctx,2002,i2,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+3*60*1000,10*60*1000,pi2);
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+2*60*1000,6*60*1000,pi2);
         }catch(Exception e){}
         }catch(Exception e){}
     }
