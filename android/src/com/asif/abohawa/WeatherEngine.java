@@ -87,9 +87,12 @@ public class WeatherEngine {
 
     static String httpGet(String url) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
-        con.setConnectTimeout(12000); con.setReadTimeout(15000);
-        con.setRequestProperty("User-Agent","Instaweather/2.0 (personal weather app)");
+        con.setConnectTimeout(6000); con.setReadTimeout(8000);
+        con.setRequestProperty("Accept-Encoding","gzip");
+        con.setRequestProperty("User-Agent","Instaweather/2.1 (personal weather app)");
         InputStream in=con.getInputStream();
+        if("gzip".equalsIgnoreCase(con.getContentEncoding()))
+            in=new java.util.zip.GZIPInputStream(in);
         BufferedReader r=new BufferedReader(new InputStreamReader(in,"UTF-8"));
         StringBuilder sb=new StringBuilder(); String line;
         while((line=r.readLine())!=null) sb.append(line);
@@ -119,12 +122,16 @@ public class WeatherEngine {
             if(age>15*60*1000) return false; // stale: never switch on old fix
             if(!best.hasAccuracy()||best.getAccuracy()>200) return false; // need decent accuracy
             SharedPreferences pr=p(ctx);
-            if(!pr.contains("lat")){ saveLocation(ctx,best); return true; }
+            if(!pr.contains("lat")){ saveLocation(ctx,best); bgPlaceName(ctx,best); return true; }
             float[] d=new float[1];
             Location.distanceBetween(pr.getFloat("lat",23.8103f),pr.getFloat("lon",90.4125f),best.getLatitude(),best.getLongitude(),d);
-            if(d[0]>2000){ saveLocation(ctx,best); return true; }
+            if(d[0]>2000){ saveLocation(ctx,best); bgPlaceName(ctx,best); return true; }
         }catch(Exception e){}
         return false;
+    }
+    static void bgPlaceName(final Context ctx,final Location loc){
+        new Thread(new Runnable(){public void run(){
+            updatePlaceName(ctx,loc.getLatitude(),loc.getLongitude()); }}).start();
     }
     // Clear previous-weather + alert-dedupe state so a move never looks like
     // a sudden change at the old place.
@@ -153,8 +160,11 @@ public class WeatherEngine {
             .putBoolean("manualPlace",false);
         if(far) resetWeatherState(pr,ed);
         ed.apply();
-        String place=placeName(ctx,loc.getLatitude(),loc.getLongitude());
-        pr.edit().putString("place",place).apply();
+    }
+    // Slow reverse-geocode, run AFTER weather is already shown.
+    public static void updatePlaceName(Context ctx,double lat,double lon){
+        String place=placeName(ctx,lat,lon);
+        p(ctx).edit().putString("place",place).apply();
     }
     // Place chosen in search: sticks (no auto-switch) until Update Location.
     public static void saveManualPlace(Context ctx,double lat,double lon,String place){
@@ -241,6 +251,15 @@ public class WeatherEngine {
         double lat=pr.getFloat("lat",23.8103f);
         double lon=pr.getFloat("lon",90.4125f);
         String place=pr.getString("place","Dhaka"); if(place.matches(".*[\u0980-\u09FF].*")) place="Dhaka";
+        final int[] aqiBox={-1}; final double[] pmBox={-1};
+        Thread aqiThread=new Thread(new Runnable(){public void run(){
+            try{
+                String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+lat+"&longitude="+lon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
+                JSONObject acur=new JSONObject(httpGet(aurl)).optJSONObject("current");
+                if(acur!=null&&!acur.isNull("us_aqi")) aqiBox[0]=acur.optInt("us_aqi",-1);
+                if(acur!=null&&!acur.isNull("pm2_5")) pmBox[0]=acur.optDouble("pm2_5",-1);
+            }catch(Exception e){}
+        }}); aqiThread.start();
         try{
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
                 +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
@@ -318,14 +337,8 @@ public class WeatherEngine {
             double tmax=(dMaxArr!=null&&dMaxArr.length()>0&&!dMaxArr.isNull(0))?dMaxArr.optDouble(0,temp):temp;
             double tmin=(dMinArr!=null&&dMinArr.length()>0&&!dMinArr.isNull(0))?dMinArr.optDouble(0,temp):temp;
 
-            int aqi=-1; double pm25=-1;
-            try{
-                String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+lat+"&longitude="+lon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
-                JSONObject aroot=new JSONObject(httpGet(aurl));
-                JSONObject acur=aroot.optJSONObject("current");
-                if(acur!=null&&!acur.isNull("us_aqi")) aqi=acur.optInt("us_aqi",-1);
-                if(acur!=null&&!acur.isNull("pm2_5")) pm25=acur.optDouble("pm2_5",-1);
-            }catch(Exception e){}
+            try{ aqiThread.join(4000); }catch(Exception e){}
+            int aqi=aqiBox[0]; double pm25=pmBox[0];
 
             // Previous state
             boolean hasPrev=pr.contains("lastTemp");

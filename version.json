@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "2.2",
+  "versionCode": 13,
+  "versionName": "2.3",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.2 small premium top icons."
+  "notes": "v2.3 super speed: no lag, fast pull refresh, fixed update check, premium serial menu."
 }

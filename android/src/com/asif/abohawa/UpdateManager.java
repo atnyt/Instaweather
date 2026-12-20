@@ -13,6 +13,7 @@ import java.net.*;
 public class UpdateManager {
     static final String[] VERSION_URLS={
         "https://raw.githubusercontent.com/atnyt/Instaweather/main/version.json",
+        "https://api.github.com/repos/atnyt/Instaweather/contents/version.json?ref=main",
         "https://github.com/atnyt/Instaweather/raw/main/version.json",
         "https://cdn.jsdelivr.net/gh/atnyt/Instaweather@main/version.json"
     };
@@ -39,8 +40,9 @@ public class UpdateManager {
         String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
-        con.setConnectTimeout(15000); con.setReadTimeout(20000);
-        con.setRequestProperty("User-Agent","Instaweather/2.0 (personal weather app)");
+        con.setConnectTimeout(5000); con.setReadTimeout(6000);
+        con.setRequestProperty("User-Agent","Instaweather/2.3 (personal weather app)");
+        con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
         int rc=con.getResponseCode();
         if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
         InputStream in=con.getInputStream();
@@ -58,13 +60,27 @@ public class UpdateManager {
         try{
             // Take the HIGHEST versionCode across all sources: a stale
             // mirror (jsDelivr lagging behind) must not hide a newer release.
+            final JSONObject[] results=new JSONObject[VERSION_URLS.length];
+            final Exception[] errors=new Exception[VERSION_URLS.length];
+            Thread[] ts=new Thread[VERSION_URLS.length];
+            for(int i=0;i<VERSION_URLS.length;i++){
+                final int idx=i;
+                ts[i]=new Thread(new Runnable(){public void run(){
+                    try{ results[idx]=new JSONObject(httpGet(VERSION_URLS[idx])); }
+                    catch(Exception e){ errors[idx]=e; }
+                }}); ts[i].start();
+            }
+            long deadline=System.currentTimeMillis()+7000;
+            for(Thread t:ts){
+                long wait=deadline-System.currentTimeMillis();
+                if(wait>0) try{ t.join(wait); }catch(Exception e){}
+            }
             JSONObject j=null; Exception last=null; int bestCode=-1;
-            for(String vu:VERSION_URLS){
-                try{
-                    JSONObject cand=new JSONObject(httpGet(vu));
-                    int cc=cand.optInt("versionCode",-1);
-                    if(cc>bestCode){ bestCode=cc; j=cand; }
-                }catch(Exception e){ last=e; }
+            for(int i=0;i<results.length;i++){
+                if(results[i]!=null){
+                    int cc=results[i].optInt("versionCode",-1);
+                    if(cc>bestCode){ bestCode=cc; j=results[i]; }
+                }else if(errors[i]!=null) last=errors[i];
             }
             if(j==null) throw last!=null?last:new Exception("no server answered");
             int code=j.getInt("versionCode");

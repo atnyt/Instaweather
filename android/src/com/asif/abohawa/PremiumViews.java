@@ -130,11 +130,10 @@ public class PremiumViews {
         b.lineTo(cx+r*0.10f,cy-r*0.05f);
         b.close();
         p.setStyle(Paint.Style.FILL);
-        p.setShadowLayer(r*0.35f,0,0,Color.argb(160,255,255,255));
         p.setShader(new LinearGradient(0,cy-r*1.15f,0,cy+r*1.35f,
             new int[]{0xFFFFFFFF,0xFFE8E8E8,0xFFBDBDBD},null,Shader.TileMode.CLAMP));
         cv.drawPath(b,p);
-        p.setShader(null); p.clearShadowLayer();
+        p.setShader(null);
     }
 
     // ---------- 3D weather icon (hero + hourly + daily) ----------
@@ -285,16 +284,12 @@ public class PremiumViews {
                 if(i==0){ col=0xFFFFFFFF; len=tickLen*1.35f; } // NOW marker, pure white
                 // 3D depth: soft dark shadow tick behind, white glow on bright ticks
                 p.setColor(Color.BLACK); p.setAlpha(i<shown?160:0);
-                p.clearShadowLayer();
                 cv.drawLine(cx+cos*(rOut-len)+1.5f, cy+sin*(rOut-len)+2f,
                             cx+cos*rOut+1.5f, cy+sin*rOut+2f, p);
                 p.setColor(col);
                 p.setAlpha(i<shown?255:28);
-                if(mm>=0.30&&i<shown) p.setShadowLayer(rOut*0.05f,0,0,Color.argb(170,255,255,255));
-                else p.clearShadowLayer();
                 cv.drawLine(cx+cos*(rOut-len), cy+sin*(rOut-len),
                             cx+cos*rOut, cy+sin*rOut, p);
-                p.clearShadowLayer();
             }
             p.setAlpha(255);
         }
