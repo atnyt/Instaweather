@@ -45,7 +45,7 @@ public class MainActivity extends Activity{
     ObjectAnimator floatAnim;
     boolean firstBuild=true, ringSwept=false, resumed=false;
     ScrollView mainScroll;
-    ProgressBar pullSpinner;
+    PremiumViews.GlobeView pullSpinner;
     float pullDownX, pullDownY, pullOffset;
     boolean pulling=false, pullRefreshing=false;
 
@@ -237,13 +237,10 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(scroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
-        pullSpinner=new ProgressBar(this);
-        pullSpinner.setIndeterminate(true);
-        pullSpinner.setIndeterminateTintList(
-            android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        pullSpinner=new PremiumViews.GlobeView(this);
         pullSpinner.setVisibility(View.GONE);
         pullSpinner.setAlpha(0f);
-        FrameLayout.LayoutParams splp=new FrameLayout.LayoutParams(dp(36),dp(36));
+        FrameLayout.LayoutParams splp=new FrameLayout.LayoutParams(dp(40),dp(40));
         splp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         splp.setMargins(0,statusBarH()+dp(14),0,0);
         frame.addView(pullSpinner,splp);
@@ -290,6 +287,7 @@ public class MainActivity extends Activity{
                     if(pullOffset>dp(8)){
                         pullSpinner.setVisibility(View.VISIBLE);
                         pullSpinner.setAlpha(Math.min(1f,pullOffset/dp(56)));
+                        pullSpinner.setPull(pullOffset/dp(96));
                     }else{
                         pullSpinner.setVisibility(View.GONE);
                         pullSpinner.setAlpha(0f);
@@ -321,6 +319,7 @@ public class MainActivity extends Activity{
         pullRefreshing=true;
         pullSpinner.setVisibility(View.VISIBLE);
         pullSpinner.setAlpha(1f);
+        pullSpinner.startSpin();
         root.animate().translationY(dp(52)).setDuration(200)
             .setInterpolator(new DecelerateInterpolator()).start();
         statusTv.setText("Refreshing...");
@@ -340,6 +339,7 @@ public class MainActivity extends Activity{
     }
     void endPullRefresh(){
         pullRefreshing=false;
+        pullSpinner.stopSpin();
         pullSpinner.setVisibility(View.GONE);
         pullSpinner.setAlpha(0f);
         root.animate().translationY(0).setDuration(260)

@@ -413,4 +413,46 @@ public class PremiumViews {
             p.setShader(null);
         }
     }
+
+    // Rotating monochrome Earth/globe for pull-to-refresh.
+    public static class GlobeView extends View {
+        final Paint p=paint();
+        float angle=0f; boolean spinning=false;
+        final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable tick=new Runnable(){public void run(){
+            if(!spinning) return;
+            angle=(angle+6f)%360f; invalidate();
+            handler.postDelayed(this,16);
+        }};
+        public GlobeView(Context c){ super(c); }
+        public void startSpin(){ if(!spinning){ spinning=true; handler.post(tick); } }
+        public void stopSpin(){ spinning=false; handler.removeCallbacks(tick); }
+        public void setPull(float frac){ angle=frac*360f; invalidate(); }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(),h=getHeight(); if(w==0||h==0) return;
+            float cx=w/2f, cy=h/2f, r=Math.min(w,h)*0.42f;
+            p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(Math.max(1.5f,r*0.07f)); p.setColor(Color.WHITE);
+            cv.drawCircle(cx,cy,r,p);
+            // latitude lines
+            for(float f:new float[]{-0.55f,0f,0.55f}){
+                float y=cy+f*r, half=(float)Math.sqrt(Math.max(0,r*r-(f*r)*(f*r)));
+                cv.drawLine(cx-half,y,cx+half,y,p);
+            }
+            // rotating meridians: ellipse width follows cos(angle)
+            for(int k=0;k<3;k++){
+                double a=Math.toRadians(angle+k*60);
+                float rx=(float)Math.abs(Math.cos(a))*r;
+                p.setAlpha(90+(int)(165*Math.abs(Math.cos(a))));
+                if(rx>r*0.06f)
+                    cv.drawOval(new RectF(cx-rx,cy-r,cx+rx,cy+r),p);
+                else
+                    cv.drawLine(cx,cy-r,cx,cy+r,p);
+            }
+            p.setAlpha(255);
+            // axis tilt dot at top
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(cx,cy-r,r*0.09f,p);
+        }
+    }
 }
