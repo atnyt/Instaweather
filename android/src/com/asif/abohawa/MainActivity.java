@@ -1137,18 +1137,14 @@ public class MainActivity extends Activity{
         pill.setBackground(pg);
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
-        // Legend for the ring ticks: brighter = heavier rain next 60 min.
-        TextView rainLab=tv("Rain",11,SUB,1);
-        LinearLayout.LayoutParams rllp=new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        rllp.setMargins(dp(12),0,0,0); rainLab.setLayoutParams(rllp);
-        legend.addView(rainLab);
+        // Legend bars only: brighter = heavier rain next 60 min.
         String[] cols={"#3A3A3A","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"};
+        boolean firstBar=true;
         for(String col:cols){
             View p=new View(this);
             p.setBackground(solid(col,5));
             LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(9));
-            plp.setMargins(dp(5),0,0,0);
+            plp.setMargins(dp(firstBar?12:5),0,0,0); firstBar=false;
             p.setLayoutParams(plp);
             legend.addView(p);
         }

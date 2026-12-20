@@ -1,6 +1,6 @@
 {
-  "versionCode": 18,
-  "versionName": "2.8",
+  "versionCode": 19,
+  "versionName": "2.9",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.8 every element true: moon after sunset/before sunrise, no sun glow, premium sunrise/sunset icon, ring NOW tick true rain colour, CLOUDY pill, AQI/UV meaning, next sunrise after sunset, update banner never downgrades."
+  "notes": "v2.9 Rain legend text removed, premium black-white app icon."
 }

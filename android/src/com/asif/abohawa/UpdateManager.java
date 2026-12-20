@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=18;
-    static final String SELF_NAME="2.8";
+    static final int SELF_CODE=19;
+    static final String SELF_NAME="2.9";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -77,7 +77,7 @@ public class UpdateManager {
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
         con.setConnectTimeout(5000); con.setReadTimeout(6000);
-        con.setRequestProperty("User-Agent","Instaweather/2.8 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.9 (personal weather app)");
         con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
         InputStream in=null;
         try{
