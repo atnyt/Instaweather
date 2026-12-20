@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "1.8",
+  "versionCode": 10,
+  "versionName": "2.0",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "Background fixed: deep blue sky everywhere, readable hero text, place name no longer overlaps menu."
+  "notes": "v2.0 premium AMOLED redesign: big MinuteCast ring, 3D weather icons, clean small icons, no bottom nav."
 }

@@ -88,7 +88,7 @@ public class WeatherEngine {
     static String httpGet(String url) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(12000); con.setReadTimeout(15000);
-        con.setRequestProperty("User-Agent","Instaweather/1.5 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.0 (personal weather app)");
         InputStream in=con.getInputStream();
         BufferedReader r=new BufferedReader(new InputStreamReader(in,"UTF-8"));
         StringBuilder sb=new StringBuilder(); String line;
@@ -99,6 +99,7 @@ public class WeatherEngine {
 
     // If location permission + provider on and moved >2km, update main location.
     public static boolean maybeAutoUpdateLocation(Context ctx){
+        if(p(ctx).getBoolean("manualPlace",false)) return false; // searched place sticks until Update Location
         try{
             if(ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
                && ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED) return false;
@@ -125,15 +126,48 @@ public class WeatherEngine {
         }catch(Exception e){}
         return false;
     }
+    // Clear previous-weather + alert-dedupe state so a move never looks like
+    // a sudden change at the old place.
+    static void resetWeatherState(SharedPreferences pr,SharedPreferences.Editor ed){
+        ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
+          .remove("lastPrecip").remove("lastAqi").remove("lastCheck");
+        for(String k:pr.getAll().keySet())
+            if(k.startsWith("alert_")||k.startsWith("alertsev_")) ed.remove(k);
+    }
+    static boolean movedFar(SharedPreferences pr,double lat,double lon){
+        if(!pr.contains("lat")) return true;
+        float[] d=new float[1];
+        Location.distanceBetween(pr.getFloat("lat",23.8103f),pr.getFloat("lon",90.4125f),lat,lon,d);
+        return d[0]>2000;
+    }
     public static void saveLocation(Context ctx,Location loc){
-        String place=placeName(ctx,loc.getLatitude(),loc.getLongitude());
-        p(ctx).edit()
+        SharedPreferences pr=p(ctx);
+        boolean far=movedFar(pr,loc.getLatitude(),loc.getLongitude());
+        // Save coordinates FIRST (before the slow reverse geocode), so a
+        // check running meanwhile already uses the new place.
+        SharedPreferences.Editor ed=pr.edit()
             .putFloat("lat",(float)loc.getLatitude())
             .putFloat("lon",(float)loc.getLongitude())
-            .putString("place",place)
             .putFloat("locAccuracy",loc.hasAccuracy()?loc.getAccuracy():-1f)
             .putLong("locTime",loc.getTime()>0?loc.getTime():System.currentTimeMillis())
-            .apply();
+            .putBoolean("manualPlace",false);
+        if(far) resetWeatherState(pr,ed);
+        ed.apply();
+        String place=placeName(ctx,loc.getLatitude(),loc.getLongitude());
+        pr.edit().putString("place",place).apply();
+    }
+    // Place chosen in search: sticks (no auto-switch) until Update Location.
+    public static void saveManualPlace(Context ctx,double lat,double lon,String place){
+        SharedPreferences pr=p(ctx);
+        boolean far=movedFar(pr,lat,lon);
+        SharedPreferences.Editor ed=pr.edit()
+            .putFloat("lat",(float)lat).putFloat("lon",(float)lon)
+            .putString("place",place)
+            .putFloat("locAccuracy",-1f)
+            .putLong("locTime",System.currentTimeMillis())
+            .putBoolean("manualPlace",true);
+        if(far) resetWeatherState(pr,ed);
+        ed.apply();
     }
     // 64 districts: Bangla name, HQ lat, HQ lon (fallback when reverse geocode fails)
     static final Object[][] DISTRICTS={
@@ -201,7 +235,7 @@ public class WeatherEngine {
     static class Alert{String key;int sev;String text;Alert(String k,int s,String t){key=k;sev=s;text=t;}}
 
     // Returns status string for UI. Notifies ONLY on sudden change.
-    public static String check(Context ctx){
+    public static synchronized String check(Context ctx){ // dual alarms must not double-notify
         maybeAutoUpdateLocation(ctx);
         SharedPreferences pr=p(ctx);
         double lat=pr.getFloat("lat",23.8103f);
@@ -211,60 +245,86 @@ public class WeatherEngine {
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
                 +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
                 +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,relative_humidity_2m,dew_point_2m,apparent_temperature,uv_index,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
-                +"&minutely_15=precipitation,weather_code"
+                +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
             JSONObject root=new JSONObject(httpGet(url));
-            JSONObject cur=root.getJSONObject("current");
-            double temp=cur.getDouble("temperature_2m");
-            double feels=cur.optDouble("apparent_temperature",temp);
-            int code=cur.getInt("weather_code");
+            JSONObject cur=root.optJSONObject("current");
+            if(cur==null||cur.isNull("temperature_2m")) return "error";
+            double temp=cur.optDouble("temperature_2m",0);
+            double feels=cur.isNull("apparent_temperature")?temp:cur.optDouble("apparent_temperature",temp);
+            int code=cur.isNull("weather_code")?3:cur.optInt("weather_code",3);
             double precip=cur.optDouble("precipitation",0);
             double gust=cur.optDouble("wind_gusts_10m",0);
             double wind=cur.optDouble("wind_speed_10m",0);
             String curTime=cur.optString("time","");
 
-            JSONObject hourly=root.getJSONObject("hourly");
-            JSONArray hTime=hourly.getJSONArray("time");
-            JSONArray hTemp=hourly.getJSONArray("temperature_2m");
-            JSONArray hProb=hourly.getJSONArray("precipitation_probability");
-            JSONArray hPrec=hourly.getJSONArray("precipitation");
-            JSONArray hCode=hourly.getJSONArray("weather_code");
-            JSONArray hGust=hourly.getJSONArray("wind_gusts_10m");
+            JSONObject hourly=root.optJSONObject("hourly");
+            if(hourly==null) hourly=new JSONObject();
+            JSONArray hTime=hourly.optJSONArray("time"); if(hTime==null)hTime=new JSONArray();
+            JSONArray hTemp=hourly.optJSONArray("temperature_2m"); if(hTemp==null)hTemp=new JSONArray();
+            JSONArray hProb=hourly.optJSONArray("precipitation_probability"); if(hProb==null)hProb=new JSONArray();
+            JSONArray hPrec=hourly.optJSONArray("precipitation"); if(hPrec==null)hPrec=new JSONArray();
+            JSONArray hCode=hourly.optJSONArray("weather_code"); if(hCode==null)hCode=new JSONArray();
+            JSONArray hGust=hourly.optJSONArray("wind_gusts_10m"); if(hGust==null)hGust=new JSONArray();
             int idx=0;
             String hourPrefix=curTime.length()>=13?curTime.substring(0,13):"";
-            for(int i=0;i<hTime.length();i++){ if(hTime.getString(i).startsWith(hourPrefix)){idx=i;break;} }
+            for(int i=0;i<hTime.length();i++){ if(hTime.optString(i,"").startsWith(hourPrefix)){idx=i;break;} }
             int rainProbNext=0; double rainAmtNext=0; boolean thunderNext=false; double gustNext=gust;
             double tempIn3h=temp;
             for(int i=idx;i<Math.min(idx+3,hTime.length());i++){
-                if(!hProb.isNull(i)) rainProbNext=Math.max(rainProbNext,hProb.getInt(i));
-                if(!hPrec.isNull(i)) rainAmtNext+=hPrec.getDouble(i);
-                if(isThunder(hCode.getInt(i))) thunderNext=true;
-                if(!hGust.isNull(i)) gustNext=Math.max(gustNext,hGust.getDouble(i));
+                if(i<hProb.length()&&!hProb.isNull(i)) rainProbNext=Math.max(rainProbNext,hProb.optInt(i,0));
+                if(i<hPrec.length()&&!hPrec.isNull(i)) rainAmtNext+=hPrec.optDouble(i,0);
+                if(i<hCode.length()&&!hCode.isNull(i)&&isThunder(hCode.optInt(i,-1))) thunderNext=true;
+                if(i<hGust.length()&&!hGust.isNull(i)) gustNext=Math.max(gustNext,hGust.optDouble(i,0));
             }
-            if(idx+3<hTemp.length()) tempIn3h=hTemp.getDouble(idx+3);
+            if(idx+3<hTemp.length()&&!hTemp.isNull(idx+3)) tempIn3h=hTemp.optDouble(idx+3,temp);
 
-            double minutelyRain=0;
-            JSONArray rainBuckets=new JSONArray();
+            // Open-Meteo precipitation at time T is the sum of the PRECEDING
+            // 15 minutes (T-15..T). So the next hour is the first 4 buckets
+            // with time AFTER now; store 8 (next 2 hours) with times+prob.
+            double minutelyRain=0; int minutelyProbNext=0;
+            JSONArray rainBuckets=new JSONArray();   // first 4 = next 60 min (ring)
+            JSONArray rainBuckets8=new JSONArray();  // 8 x {time,mm,prob}
             try{
-                JSONObject m=root.getJSONObject("minutely_15");
-                JSONArray mt=m.getJSONArray("time"); JSONArray mp=m.getJSONArray("precipitation");
-                int mi=0; String mprefix=curTime.length()>=13?curTime.substring(0,13):"";
-                for(int i=0;i<mt.length();i++){ if(mt.getString(i).compareTo(curTime)>=0){mi=i;break;} }
-                for(int i=mi;i<Math.min(mi+8,mp.length());i++){ double v=mp.isNull(i)?0:mp.getDouble(i); minutelyRain+=v; if(i<mi+4) rainBuckets.put(v); }
+                JSONObject m=root.optJSONObject("minutely_15");
+                if(m!=null){
+                    JSONArray mt=m.optJSONArray("time");
+                    JSONArray mp=m.optJSONArray("precipitation");
+                    JSONArray mprob=m.optJSONArray("precipitation_probability");
+                    if(mt!=null&&mp!=null){
+                        int mi=-1;
+                        for(int i=0;i<mt.length();i++){
+                            if(mt.optString(i,"").compareTo(curTime)>0){mi=i;break;}
+                        }
+                        if(mi>=0) for(int i=mi;i<Math.min(mi+8,mp.length());i++){
+                            double v=mp.isNull(i)?0:mp.optDouble(i,0);
+                            int prob=(mprob!=null&&i<mprob.length()&&!mprob.isNull(i))?mprob.optInt(i,0):0;
+                            minutelyRain+=v;
+                            minutelyProbNext=Math.max(minutelyProbNext,prob);
+                            if(i<mi+4) rainBuckets.put(v);
+                            JSONObject b=new JSONObject();
+                            b.put("time",mt.optString(i,"")); b.put("mm",v); b.put("prob",prob);
+                            rainBuckets8.put(b);
+                        }
+                    }
+                }
             }catch(Exception e){}
 
-            JSONObject daily=root.getJSONObject("daily");
-            double tmax=daily.getJSONArray("temperature_2m_max").getDouble(0);
-            double tmin=daily.getJSONArray("temperature_2m_min").getDouble(0);
+            JSONObject daily=root.optJSONObject("daily");
+            if(daily==null) daily=new JSONObject();
+            JSONArray dMaxArr=daily.optJSONArray("temperature_2m_max");
+            JSONArray dMinArr=daily.optJSONArray("temperature_2m_min");
+            double tmax=(dMaxArr!=null&&dMaxArr.length()>0&&!dMaxArr.isNull(0))?dMaxArr.optDouble(0,temp):temp;
+            double tmin=(dMinArr!=null&&dMinArr.length()>0&&!dMinArr.isNull(0))?dMinArr.optDouble(0,temp):temp;
 
             int aqi=-1; double pm25=-1;
             try{
                 String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+lat+"&longitude="+lon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
                 JSONObject aroot=new JSONObject(httpGet(aurl));
-                JSONObject acur=aroot.getJSONObject("current");
-                if(!acur.isNull("us_aqi")) aqi=acur.getInt("us_aqi");
-                if(!acur.isNull("pm2_5")) pm25=acur.getDouble("pm2_5");
+                JSONObject acur=aroot.optJSONObject("current");
+                if(acur!=null&&!acur.isNull("us_aqi")) aqi=acur.optInt("us_aqi",-1);
+                if(acur!=null&&!acur.isNull("pm2_5")) pm25=acur.optDouble("pm2_5",-1);
             }catch(Exception e){}
 
             // Previous state
@@ -337,6 +397,8 @@ public class WeatherEngine {
             ui.put("precip",precip); ui.put("aqi",aqi); ui.put("pm25",pm25);
             ui.put("updated",updated); ui.put("curTime",curTime);
             ui.put("rainBuckets",rainBuckets);
+            ui.put("rainBuckets8",rainBuckets8);
+            ui.put("minutelyProb",minutelyProbNext);
             // hourly next 24h from idx
             JSONArray uh=new JSONArray();
             JSONArray hHum=hourly.optJSONArray("relative_humidity_2m");
@@ -346,10 +408,11 @@ public class WeatherEngine {
             JSONArray hDay=hourly.optJSONArray("is_day");
             for(int i=idx;i<Math.min(idx+24,hTime.length());i++){
                 JSONObject o=new JSONObject();
-                o.put("time",hTime.getString(i)); o.put("temp",hTemp.getDouble(i));
-                o.put("prob",hProb.isNull(i)?0:hProb.getInt(i));
-                o.put("prec",hPrec.isNull(i)?0:hPrec.getDouble(i));
-                o.put("code",hCode.getInt(i));
+                o.put("time",hTime.optString(i,""));
+                o.put("temp",(i<hTemp.length()&&!hTemp.isNull(i))?hTemp.optDouble(i,temp):temp);
+                o.put("prob",(i<hProb.length()&&!hProb.isNull(i))?hProb.optInt(i,0):0);
+                o.put("prec",(i<hPrec.length()&&!hPrec.isNull(i))?hPrec.optDouble(i,0):0);
+                o.put("code",(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,code):code);
                 o.put("isDay",hDay!=null&&!hDay.isNull(i)?hDay.getInt(i):1);
                 uh.put(o);
             }
@@ -359,23 +422,25 @@ public class WeatherEngine {
             if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.getDouble(idx));
             // daily 7
             JSONArray ud=new JSONArray();
-            JSONArray dTime=daily.getJSONArray("time");
-            JSONArray dCode=daily.getJSONArray("weather_code");
-            JSONArray dMax=daily.getJSONArray("temperature_2m_max");
-            JSONArray dMin=daily.getJSONArray("temperature_2m_min");
-            JSONArray dSun=daily.getJSONArray("sunrise");
-            JSONArray dSet=daily.getJSONArray("sunset");
+            JSONArray dTime=daily.optJSONArray("time"); if(dTime==null)dTime=new JSONArray();
+            JSONArray dCode=daily.optJSONArray("weather_code"); if(dCode==null)dCode=new JSONArray();
+            JSONArray dMax=daily.optJSONArray("temperature_2m_max"); if(dMax==null)dMax=new JSONArray();
+            JSONArray dMin=daily.optJSONArray("temperature_2m_min"); if(dMin==null)dMin=new JSONArray();
+            JSONArray dSun=daily.optJSONArray("sunrise"); if(dSun==null)dSun=new JSONArray();
+            JSONArray dSet=daily.optJSONArray("sunset"); if(dSet==null)dSet=new JSONArray();
             JSONArray dUv=daily.optJSONArray("uv_index_max");
             JSONArray dRain=daily.optJSONArray("precipitation_sum");
             JSONArray dProb=daily.optJSONArray("precipitation_probability_max");
             for(int i=0;i<dTime.length();i++){
                 JSONObject o=new JSONObject();
-                o.put("date",dTime.getString(i)); o.put("code",dCode.getInt(i));
-                o.put("max",dMax.getDouble(i)); o.put("min",dMin.getDouble(i));
-                o.put("sunrise",dSun.getString(i)); o.put("sunset",dSet.getString(i));
-                if(dUv!=null&&!dUv.isNull(i))o.put("uvMax",dUv.getDouble(i));
-                if(dRain!=null&&!dRain.isNull(i))o.put("rainSum",dRain.getDouble(i));
-                if(dProb!=null&&!dProb.isNull(i))o.put("probMax",dProb.isNull(i)?0:dProb.getInt(i));
+                o.put("date",dTime.optString(i,""));
+                o.put("code",(i<dCode.length()&&!dCode.isNull(i))?dCode.optInt(i,3):3);
+                o.put("max",(i<dMax.length()&&!dMax.isNull(i))?dMax.optDouble(i,temp):temp);
+                o.put("min",(i<dMin.length()&&!dMin.isNull(i))?dMin.optDouble(i,temp):temp);
+                o.put("sunrise",dSun.optString(i,"")); o.put("sunset",dSet.optString(i,""));
+                if(dUv!=null&&i<dUv.length()&&!dUv.isNull(i))o.put("uvMax",dUv.optDouble(i,0));
+                if(dRain!=null&&i<dRain.length()&&!dRain.isNull(i))o.put("rainSum",dRain.optDouble(i,0));
+                if(dProb!=null&&i<dProb.length()&&!dProb.isNull(i))o.put("probMax",dProb.optInt(i,0));
                 ud.put(o);
             }
             ui.put("daily",ud);

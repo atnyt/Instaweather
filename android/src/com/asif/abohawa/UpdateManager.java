@@ -40,7 +40,7 @@ public class UpdateManager {
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
         con.setConnectTimeout(15000); con.setReadTimeout(20000);
-        con.setRequestProperty("User-Agent","Instaweather/1.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.0 (personal weather app)");
         int rc=con.getResponseCode();
         if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
         InputStream in=con.getInputStream();
@@ -56,8 +56,16 @@ public class UpdateManager {
         long now=System.currentTimeMillis();
         if(!force && now-pr.getLong("lastUpdateCheck",0)<CHECK_INTERVAL) return "skip";
         try{
-            JSONObject j=null; Exception last=null;
-            for(String vu:VERSION_URLS){ try{ j=new JSONObject(httpGet(vu)); break; }catch(Exception e){ last=e; } }
+            // Take the HIGHEST versionCode across all sources: a stale
+            // mirror (jsDelivr lagging behind) must not hide a newer release.
+            JSONObject j=null; Exception last=null; int bestCode=-1;
+            for(String vu:VERSION_URLS){
+                try{
+                    JSONObject cand=new JSONObject(httpGet(vu));
+                    int cc=cand.optInt("versionCode",-1);
+                    if(cc>bestCode){ bestCode=cc; j=cand; }
+                }catch(Exception e){ last=e; }
+            }
             if(j==null) throw last!=null?last:new Exception("no server answered");
             int code=j.getInt("versionCode");
             pr.edit().putLong("lastUpdateCheck",now).apply();
@@ -83,8 +91,10 @@ public class UpdateManager {
         return p(ctx).getInt("pendingCode",0)>installedCode(ctx);
     }
     public interface Status{ void show(String msg); }
+    static volatile boolean downloading=false;
     // Download APK (direct .apk or base64 .b64) and launch installer.
     public static void downloadAndInstall(final Activity act,final Status status){
+        if(downloading){ status.show("Update is already downloading. Please wait."); return; }
         final SharedPreferences pr=p(act);
         final String url=pr.getString("pendingApkUrl","");
         if(url==null||url.length()==0){ status.show("Update link not found. Check for updates again."); return; }
@@ -98,6 +108,7 @@ public class UpdateManager {
             }
             return;
         }
+        downloading=true;
         status.show("Downloading update...");
         new Thread(new Runnable(){public void run(){
             try{
@@ -109,10 +120,15 @@ public class UpdateManager {
                 byte[] apk;
                 if(url.endsWith(".b64")) apk=Base64.decode(body.replaceAll("\\s",""),Base64.DEFAULT);
                 else apk=body.getBytes("ISO-8859-1");
+                if(apk.length<10000) throw new Exception("too small");
+                // Validate ZIP/APK magic (PK\x03\x04) before writing/installing:
+                // a stale/error page decoded as base64 must never reach install.
+                if(apk[0]!='P'||apk[1]!='K'||apk[2]!=3||apk[3]!=4)
+                    throw new Exception("downloaded file is not a valid APK");
                 File f=new File(act.getCacheDir(),"instaweather-update.apk");
                 FileOutputStream fos=new FileOutputStream(f);
                 fos.write(apk); fos.close();
-                if(f.length()<10000) throw new Exception("too small");
+                downloading=false;
                 final Uri uri=Uri.parse("content://com.asif.abohawa.apkprovider/instaweather-update.apk");
                 act.runOnUiThread(new Runnable(){public void run(){
                     try{
@@ -127,6 +143,7 @@ public class UpdateManager {
                     }
                 }});
             }catch(final Exception e){
+                downloading=false;
                 act.runOnUiThread(new Runnable(){public void run(){
                     status.show("Download failed ("+e.getMessage()+"). Check your internet and tap Update again.");
                 }});
