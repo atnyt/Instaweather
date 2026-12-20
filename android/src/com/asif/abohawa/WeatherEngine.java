@@ -19,25 +19,25 @@ public class WeatherEngine {
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
     public static String conditionBn(int code){
-        if(code==0)return "পরিষ্কার আকাশ";
-        if(code==1)return "প্রায় পরিষ্কার";
-        if(code==2)return "আংশিক মেঘলা";
-        if(code==3)return "মেঘলা";
-        if(code==45||code==48)return "কুয়াশা";
-        if(code==51||code==53||code==55)return "গুঁড়ি গুঁড়ি বৃষ্টি";
-        if(code==56||code==57)return "হিম গুঁড়ি বৃষ্টি";
-        if(code==61)return "হালকা বৃষ্টি";
-        if(code==63)return "মাঝারি বৃষ্টি";
-        if(code==65)return "ভারী বৃষ্টি";
-        if(code==66||code==67)return "হিম বৃষ্টি";
-        if(code==71||code==73||code==75||code==77)return "তুষার";
-        if(code==80)return "হালকা বৃষ্টির ঝাপটা";
-        if(code==81)return "বৃষ্টির ঝাপটা";
-        if(code==82)return "ভারী বৃষ্টির ঝাপটা";
-        if(code==85||code==86)return "তুষার ঝাপটা";
-        if(code==95)return "বজ্রঝড়";
-        if(code==96||code==99)return "শিলাসহ বজ্রঝড়";
-        return "আবহাওয়া বদলাচ্ছে";
+        if(code==0)return "Clear Sky";
+        if(code==1)return "Mostly Clear";
+        if(code==2)return "Partly Cloudy";
+        if(code==3)return "Cloudy";
+        if(code==45||code==48)return "Fog";
+        if(code==51||code==53||code==55)return "Drizzle";
+        if(code==56||code==57)return "Freezing Drizzle";
+        if(code==61)return "Light Rain";
+        if(code==63)return "Moderate Rain";
+        if(code==65)return "Heavy Rain";
+        if(code==66||code==67)return "Freezing Rain";
+        if(code==71||code==73||code==75||code==77)return "Snow";
+        if(code==80)return "Light Rain Showers";
+        if(code==81)return "Rain Showers";
+        if(code==82)return "Violent Rain Showers";
+        if(code==85||code==86)return "Snow Showers";
+        if(code==95)return "Thunderstorm";
+        if(code==96||code==99)return "Thunderstorm with Hail";
+        return "Changing Weather";
     }
     static boolean isRainCode(int c){return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;}
     static boolean isThunder(int c){return c==95||c==96||c==99;}
@@ -46,8 +46,8 @@ public class WeatherEngine {
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if(nm.getNotificationChannel(CHANNEL)==null){
-                NotificationChannel ch=new NotificationChannel(CHANNEL,"Instaweather (সাউন্ডসহ)",NotificationManager.IMPORTANCE_HIGH);
-                ch.setDescription("হঠাৎ আবহাওয়া বদলালে সাউন্ডসহ পপআপ অ্যালার্ট");
+                NotificationChannel ch=new NotificationChannel(CHANNEL,"Instaweather Alerts",NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("Sound + popup alerts when weather suddenly changes");
                 Uri sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
                 AudioAttributes aa=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
                 ch.setSound(sound,aa);
@@ -88,7 +88,7 @@ public class WeatherEngine {
     static String httpGet(String url) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(12000); con.setReadTimeout(15000);
-        con.setRequestProperty("User-Agent","Instaweather/1.3 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/1.5 (personal weather app)");
         InputStream in=con.getInputStream();
         BufferedReader r=new BufferedReader(new InputStreamReader(in,"UTF-8"));
         StringBuilder sb=new StringBuilder(); String line;
@@ -137,28 +137,28 @@ public class WeatherEngine {
     }
     // 64 districts: Bangla name, HQ lat, HQ lon (fallback when reverse geocode fails)
     static final Object[][] DISTRICTS={
-        {"বাগেরহাট",22.6516,89.7859},{"বান্দরবান",22.1953,92.2184},{"বরগুনা",22.1596,90.1218},
-        {"বরিশাল",22.7010,90.3535},{"ভোলা",22.6859,90.6482},{"বগুড়া",24.8510,89.3711},
-        {"ব্রাহ্মণবাড়িয়া",23.9571,91.1119},{"চাঁদপুর",23.2333,90.6667},{"চট্টগ্রাম",22.3569,91.7832},
-        {"চুয়াডাঙ্গা",23.6400,88.8500},{"কুমিল্লা",23.4607,91.1809},{"কক্সবাজার",21.4272,92.0058},
-        {"ঢাকা",23.8103,90.4125},{"দিনাজপুর",25.6279,88.6332},{"ফরিদপুর",23.6070,89.8429},
-        {"ফেনী",23.0159,91.3976},{"গাইবান্ধা",25.3288,89.5281},{"গাজীপুর",23.9999,90.4203},
-        {"গোপালগঞ্জ",23.0050,89.8267},{"হবিগঞ্জ",24.3745,91.4155},{"জামালপুর",24.9375,89.9375},
-        {"যশোর",23.1667,89.2167},{"ঝালকাঠি",22.6406,90.1987},{"ঝিনাইদহ",23.5448,89.1539},
-        {"জয়পুরহাট",25.0968,89.0377},{"খাগড়াছড়ি",23.1193,91.9847},{"খুলনা",22.8456,89.5403},
-        {"কিশোরগঞ্জ",24.4260,90.9821},{"কুড়িগ্রাম",25.8054,89.6362},{"কুষ্টিয়া",23.9013,89.1205},
-        {"লক্ষ্মীপুর",22.9425,90.8412},{"লালমনিরহাট",25.9923,89.2847},{"মাদারীপুর",23.1641,90.1897},
-        {"মাগুরা",23.4855,89.4198},{"মানিকগঞ্জ",23.8644,90.0047},{"মেহেরপুর",23.7623,88.6318},
-        {"মৌলভীবাজার",24.4829,91.7774},{"মুন্সিগঞ্জ",23.5422,90.5305},{"ময়মনসিংহ",24.7471,90.4203},
-        {"নওগাঁ",24.7936,88.9318},{"নড়াইল",23.1725,89.5127},{"নারায়ণগঞ্জ",23.6238,90.5000},
-        {"নরসিংদী",23.9223,90.7151},{"নাটোর",24.4206,88.9854},{"নেত্রকোণা",24.8700,90.7279},
-        {"নীলফামারী",25.9310,88.8560},{"নোয়াখালী",22.8246,91.1017},{"পাবনা",24.0064,89.2372},
-        {"পঞ্চগড়",26.3411,88.5542},{"পটুয়াখালী",22.3596,90.3299},{"পিরোজপুর",22.5841,89.9720},
-        {"রাজবাড়ী",23.7574,89.6444},{"রাজশাহী",24.3745,88.6042},{"রাঙ্গামাটি",22.7324,92.2985},
-        {"রংপুর",25.7439,89.2752},{"সাতক্ষীরা",22.7185,89.0705},{"শরীয়তপুর",23.2423,90.4348},
-        {"শেরপুর",25.0205,90.0153},{"সিরাজগঞ্জ",24.4533,89.7007},{"সুনামগঞ্জ",25.0658,91.3950},
-        {"সিলেট",24.9045,91.8611},{"টাঙ্গাইল",24.2513,89.9167},{"ঠাকুরগাঁও",26.0337,88.4617},
-        {"চাঁপাইনবাবগঞ্জ",24.5965,88.2775}
+        {"Bagerhat",22.6516,89.7859},{"Bandarban",22.1953,92.2184},{"Barguna",22.1596,90.1218},
+        {"Barishal",22.7010,90.3535},{"Bhola",22.6859,90.6482},{"Bogura",24.8510,89.3711},
+        {"Brahmanbaria",23.9571,91.1119},{"Chandpur",23.2333,90.6667},{"Chattogram",22.3569,91.7832},
+        {"Chuadanga",23.6400,88.8500},{"Cumilla",23.4607,91.1809},{"Cox's Bazar",21.4272,92.0058},
+        {"Dhaka",23.8103,90.4125},{"Dinajpur",25.6279,88.6332},{"Faridpur",23.6070,89.8429},
+        {"Feni",23.0159,91.3976},{"Gaibandha",25.3288,89.5281},{"Gazipur",23.9999,90.4203},
+        {"Gopalganj",23.0050,89.8267},{"Habiganj",24.3745,91.4155},{"Jamalpur",24.9375,89.9375},
+        {"Jashore",23.1667,89.2167},{"Jhalokati",22.6406,90.1987},{"Jhenaidah",23.5448,89.1539},
+        {"Joypurhat",25.0968,89.0377},{"Khagrachhari",23.1193,91.9847},{"Khulna",22.8456,89.5403},
+        {"Kishoreganj",24.4260,90.9821},{"Kurigram",25.8054,89.6362},{"Kushtia",23.9013,89.1205},
+        {"Lakshmipur",22.9425,90.8412},{"Lalmonirhat",25.9923,89.2847},{"Madaripur",23.1641,90.1897},
+        {"Magura",23.4855,89.4198},{"Manikganj",23.8644,90.0047},{"Meherpur",23.7623,88.6318},
+        {"Moulvibazar",24.4829,91.7774},{"Munshiganj",23.5422,90.5305},{"Mymensingh",24.7471,90.4203},
+        {"Naogaon",24.7936,88.9318},{"Narail",23.1725,89.5127},{"Narayanganj",23.6238,90.5000},
+        {"Narsingdi",23.9223,90.7151},{"Natore",24.4206,88.9854},{"Netrokona",24.8700,90.7279},
+        {"Nilphamari",25.9310,88.8560},{"Noakhali",22.8246,91.1017},{"Pabna",24.0064,89.2372},
+        {"Panchagarh",26.3411,88.5542},{"Patuakhali",22.3596,90.3299},{"Pirojpur",22.5841,89.9720},
+        {"Rajbari",23.7574,89.6444},{"Rajshahi",24.3745,88.6042},{"Rangamati",22.7324,92.2985},
+        {"Rangpur",25.7439,89.2752},{"Satkhira",22.7185,89.0705},{"Shariatpur",23.2423,90.4348},
+        {"Sherpur",25.0205,90.0153},{"Sirajganj",24.4533,89.7007},{"Sunamganj",25.0658,91.3950},
+        {"Sylhet",24.9045,91.8611},{"Tangail",24.2513,89.9167},{"Thakurgaon",26.0337,88.4617},
+        {"Chapai Nawabganj",24.5965,88.2775}
     };
     public static String nearestDistrict(double lat,double lon){
         String best=null; double bestD=Double.MAX_VALUE; float[] d=new float[1];
@@ -174,7 +174,7 @@ public class WeatherEngine {
     public static String placeName(Context ctx,double lat,double lon){
         try{
             String url="https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat="+lat+"&lon="+lon
-                +"&zoom=14&addressdetails=1&accept-language=bn,en";
+                +"&zoom=14&addressdetails=1&accept-language=en";
             JSONObject root=new JSONObject(httpGet(url));
             JSONObject addr=root.optJSONObject("address");
             if(addr!=null){
@@ -184,7 +184,7 @@ public class WeatherEngine {
                 if(area.isEmpty()) area=addr.optString("town","");
                 String city=addr.optString("city","");
                 String district=addr.optString("state_district","");
-                district=district.replace(" জেলা","").trim();
+                district=district.replace(" District","").trim();
                 String main=!city.isEmpty()?city:district;
                 if(!area.isEmpty()&&!main.isEmpty()&&!area.equals(main)) return area+", "+main;
                 if(!main.isEmpty()) return main;
@@ -194,7 +194,7 @@ public class WeatherEngine {
             if(!name.isEmpty()) return name;
         }catch(Exception e){}
         String dist=nearestDistrict(lat,lon);
-        if(dist!=null) return dist+" জেলা";
+        if(dist!=null) return dist+" District";
         return String.format(Locale.US,"%.4f, %.4f",lat,lon);
     }
 
@@ -206,14 +206,14 @@ public class WeatherEngine {
         SharedPreferences pr=p(ctx);
         double lat=pr.getFloat("lat",23.8103f);
         double lon=pr.getFloat("lon",90.4125f);
-        String place=pr.getString("place","ঢাকা");
+        String place=pr.getString("place","Dhaka"); if(place.matches(".*[\u0980-\u09FF].*")) place="Dhaka";
         try{
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
-                +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,wind_speed_10m,wind_gusts_10m"
-                +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m"
+                +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
+                +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,relative_humidity_2m,dew_point_2m,apparent_temperature,uv_index,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
                 +"&minutely_15=precipitation,weather_code"
-                +"&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-                +"&timezone=Asia%2FDhaka&forecast_days=2";
+                +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
+                +"&timezone=Asia%2FDhaka&forecast_days=7";
             JSONObject root=new JSONObject(httpGet(url));
             JSONObject cur=root.getJSONObject("current");
             double temp=cur.getDouble("temperature_2m");
@@ -245,12 +245,13 @@ public class WeatherEngine {
             if(idx+3<hTemp.length()) tempIn3h=hTemp.getDouble(idx+3);
 
             double minutelyRain=0;
+            JSONArray rainBuckets=new JSONArray();
             try{
                 JSONObject m=root.getJSONObject("minutely_15");
                 JSONArray mt=m.getJSONArray("time"); JSONArray mp=m.getJSONArray("precipitation");
                 int mi=0; String mprefix=curTime.length()>=13?curTime.substring(0,13):"";
                 for(int i=0;i<mt.length();i++){ if(mt.getString(i).compareTo(curTime)>=0){mi=i;break;} }
-                for(int i=mi;i<Math.min(mi+8,mp.length());i++) if(!mp.isNull(i)) minutelyRain+=mp.getDouble(i);
+                for(int i=mi;i<Math.min(mi+8,mp.length());i++){ double v=mp.isNull(i)?0:mp.getDouble(i); minutelyRain+=v; if(i<mi+4) rainBuckets.put(v); }
             }catch(Exception e){}
 
             JSONObject daily=root.getJSONObject("daily");
@@ -277,39 +278,39 @@ public class WeatherEngine {
             boolean nowRaining=isRainCode(code)||precip>=0.1;
 
             List<Alert> alerts=new ArrayList<>();
-            if(isThunder(code)) alerts.add(new Alert("thunder",3,"⛈️ এখন বজ্রঝড় হচ্ছে। বাইরে থাকলে নিরাপদ জায়গায় যাও।"));
-            else if(thunderNext) alerts.add(new Alert("thunder",2,"⛈️ আগামী ২ ঘণ্টার মধ্যে বজ্রঝড় আসতে পারে।"));
+            if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
+            else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
             if(!nowRaining && (rainProbNext>=60||minutelyRain>=0.5||rainAmtNext>=1.0)){
                 int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
-                alerts.add(new Alert("rain_start",sev,"🌧️ হঠাৎ বৃষ্টি আসছে। আগামী ২ ঘণ্টায় বৃষ্টির সম্ভাবনা "+rainProbNext+"%। ছাতা নাও।"));
+                alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }
             if(nowRaining && !wasRaining && hasPrev){
-                alerts.add(new Alert("rain_now",2,"🌧️ বৃষ্টি শুরু হয়ে গেছে। এখন "+conditionBn(code)+"।"));
+                alerts.add(new Alert("rain_now",2,"Rain has started. Now: "+conditionBn(code)+"."));
             }
             if(wasRaining && !nowRaining && rainProbNext<30 && hasPrev){
-                alerts.add(new Alert("rain_stop",1,"🌤️ বৃষ্টি থেমেছে। আকাশ এখন "+conditionBn(code)+"।"));
+                alerts.add(new Alert("rain_stop",1,"Rain has stopped. Sky now: "+conditionBn(code)+"."));
             }
-            if(code==65||code==82) alerts.add(new Alert("heavy_rain",3,"🌧️ ভারী বৃষ্টি হচ্ছে। রাস্তায় পানি জমতে পারে, সাবধানে চলো।"));
+            if(code==65||code==82) alerts.add(new Alert("heavy_rain",3,"Heavy rain falling. Roads may flood, move carefully."));
 
             if(hasPrev && System.currentTimeMillis()-lastCheck<6*3600*1000 && Math.abs(temp-lastTemp)>=3.0){
-                String dir=temp>lastTemp?"বেড়েছে":"কমেছে";
-                alerts.add(new Alert("temp_change",2,"🌡️ তাপমাত্রা হঠাৎ "+dir+"। এখন "+Math.round(temp)+"°C, আগে ছিল "+Math.round(lastTemp)+"°C।"));
+                String dir=temp>lastTemp?"risen":"dropped";
+                alerts.add(new Alert("temp_change",2,"Temperature suddenly "+dir+". Now "+Math.round(temp)+"°C, was "+Math.round(lastTemp)+"°C."));
             } else if(Math.abs(tempIn3h-temp)>=4.0){
-                String dir=tempIn3h>temp?"বাড়বে":"কমবে";
-                alerts.add(new Alert("temp_swing",1,"🌡️ আগামী ৩ ঘণ্টায় তাপমাত্রা হঠাৎ "+dir+"। এখন "+Math.round(temp)+"°C, পরে প্রায় "+Math.round(tempIn3h)+"°C।"));
+                String dir=tempIn3h>temp?"rise":"drop";
+                alerts.add(new Alert("temp_swing",1,"Temperature will suddenly "+dir+" in the next 3 hours. Now "+Math.round(temp)+"°C, later about "+Math.round(tempIn3h)+"°C."));
             }
-            if(feels>=40) alerts.add(new Alert("heat",3,"🥵 প্রচণ্ড গরম লাগছে। অনুভূত তাপমাত্রা "+Math.round(feels)+"°C। পানি খাও, রোদ এড়াও।"));
-            else if(feels>=38 && (!hasPrev||pr.getFloat("lastFeels",0)<38)) alerts.add(new Alert("heat",2,"🥵 গরম হঠাৎ বেড়েছে। অনুভূত তাপমাত্রা "+Math.round(feels)+"°C।"));
+            if(feels>=40) alerts.add(new Alert("heat",3,"Extreme heat. Feels like "+Math.round(feels)+"°C. Drink water, avoid the sun."));
+            else if(feels>=38 && (!hasPrev||pr.getFloat("lastFeels",0)<38)) alerts.add(new Alert("heat",2,"Heat suddenly increased. Feels like "+Math.round(feels)+"°C."));
 
-            if(gustNext>=50) alerts.add(new Alert("wind",3,"💨 ঝড়ো হাওয়া আসছে। বাতাসের ঝাপটা ঘণ্টায় প্রায় "+Math.round(gustNext)+" কিমি।"));
-            else if(gustNext>=40) alerts.add(new Alert("wind",2,"💨 হঠাৎ জোরে বাতাস বইবে। ঝাপটা ঘণ্টায় প্রায় "+Math.round(gustNext)+" কিমি।"));
+            if(gustNext>=50) alerts.add(new Alert("wind",3,"Stormy wind coming. Gusts about "+Math.round(gustNext)+" km/h."));
+            else if(gustNext>=40) alerts.add(new Alert("wind",2,"Strong wind suddenly. Gusts about "+Math.round(gustNext)+" km/h."));
 
-            if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"🌫️ ঘন কুয়াশা পড়েছে। রাস্তায় সাবধানে চলো।"));
+            if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
 
-            if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"😷 বাতাস খুব খারাপ। AQI "+aqi+"। বাইরে গেলে মাস্ক পরো।"));
-            else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"😷 বাতাস খারাপ হয়ে গেছে। AQI "+aqi+"। বাইরে গেলে মাস্ক ভালো।"));
-            else if(aqi>150 && lastAqi==-1 && hasPrev) alerts.add(new Alert("aqi",2,"😷 বাতাস খারাপ। AQI "+aqi+"। বাইরে গেলে মাস্ক ভালো।"));
+            if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
+            else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
+            else if(aqi>150 && lastAqi==-1 && hasPrev) alerts.add(new Alert("aqi",2,"Air is unhealthy. AQI "+aqi+". A mask is a good idea outside."));
 
             // Dedupe: same key within 2h unless severity increased
             List<Alert> fresh=new ArrayList<>();
@@ -323,26 +324,66 @@ public class WeatherEngine {
                 ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
             }
 
-            StringBuilder hb=new StringBuilder();
-            for(int i=idx;i<Math.min(idx+6,hTime.length());i++){
-                String t=hTime.getString(i); String hh=t.length()>=16?t.substring(11,16):t;
-                if(hb.length()>0)hb.append("\n");
-                hb.append(hh).append("   ").append(Math.round(hTemp.getDouble(i))).append("°C   বৃষ্টি ").append(hProb.isNull(i)?0:hProb.getInt(i)).append("%   ").append(conditionBn(hCode.getInt(i)));
-            }
             String updated=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date());
+            // Full UI payload for premium screen
+            JSONObject ui=new JSONObject();
+            ui.put("place",place); ui.put("temp",temp); ui.put("feels",feels);
+            ui.put("code",code); ui.put("isDay",cur.optInt("is_day",1));
+            ui.put("cond",conditionBn(code)); ui.put("rainProb",rainProbNext);
+            ui.put("tmin",tmin); ui.put("tmax",tmax); ui.put("wind",wind);
+            ui.put("gust",gust); ui.put("windDir",cur.optDouble("wind_direction_10m",0));
+            ui.put("humidity",cur.optDouble("relative_humidity_2m",0));
+            ui.put("pressure",cur.optDouble("pressure_msl",0));
+            ui.put("precip",precip); ui.put("aqi",aqi); ui.put("pm25",pm25);
+            ui.put("updated",updated); ui.put("curTime",curTime);
+            ui.put("rainBuckets",rainBuckets);
+            // hourly next 24h from idx
+            JSONArray uh=new JSONArray();
+            JSONArray hHum=hourly.optJSONArray("relative_humidity_2m");
+            JSONArray hDew=hourly.optJSONArray("dew_point_2m");
+            JSONArray hUv=hourly.optJSONArray("uv_index");
+            JSONArray hVis=hourly.optJSONArray("visibility");
+            JSONArray hDay=hourly.optJSONArray("is_day");
+            for(int i=idx;i<Math.min(idx+24,hTime.length());i++){
+                JSONObject o=new JSONObject();
+                o.put("time",hTime.getString(i)); o.put("temp",hTemp.getDouble(i));
+                o.put("prob",hProb.isNull(i)?0:hProb.getInt(i));
+                o.put("prec",hPrec.isNull(i)?0:hPrec.getDouble(i));
+                o.put("code",hCode.getInt(i));
+                o.put("isDay",hDay!=null&&!hDay.isNull(i)?hDay.getInt(i):1);
+                uh.put(o);
+            }
+            ui.put("hourly",uh);
+            if(hUv!=null&&idx<hUv.length()&&!hUv.isNull(idx)) ui.put("uv",hUv.getDouble(idx));
+            if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)) ui.put("visibility",hVis.getDouble(idx));
+            if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.getDouble(idx));
+            // daily 7
+            JSONArray ud=new JSONArray();
+            JSONArray dTime=daily.getJSONArray("time");
+            JSONArray dCode=daily.getJSONArray("weather_code");
+            JSONArray dMax=daily.getJSONArray("temperature_2m_max");
+            JSONArray dMin=daily.getJSONArray("temperature_2m_min");
+            JSONArray dSun=daily.getJSONArray("sunrise");
+            JSONArray dSet=daily.getJSONArray("sunset");
+            JSONArray dUv=daily.optJSONArray("uv_index_max");
+            JSONArray dRain=daily.optJSONArray("precipitation_sum");
+            JSONArray dProb=daily.optJSONArray("precipitation_probability_max");
+            for(int i=0;i<dTime.length();i++){
+                JSONObject o=new JSONObject();
+                o.put("date",dTime.getString(i)); o.put("code",dCode.getInt(i));
+                o.put("max",dMax.getDouble(i)); o.put("min",dMin.getDouble(i));
+                o.put("sunrise",dSun.getString(i)); o.put("sunset",dSet.getString(i));
+                if(dUv!=null&&!dUv.isNull(i))o.put("uvMax",dUv.getDouble(i));
+                if(dRain!=null&&!dRain.isNull(i))o.put("rainSum",dRain.getDouble(i));
+                if(dProb!=null&&!dProb.isNull(i))o.put("probMax",dProb.isNull(i)?0:dProb.getInt(i));
+                ud.put(o);
+            }
+            ui.put("daily",ud);
             ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
               .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
               .putInt("lastAqi",aqi).putLong("lastCheck",now)
-              .putString("uiTemp",String.valueOf(Math.round(temp)))
-              .putString("uiFeels",String.valueOf(Math.round(feels)))
-              .putString("uiCond",conditionBn(code))
-              .putString("uiRain",String.valueOf(rainProbNext))
-              .putString("uiMin",String.valueOf(Math.round(tmin)))
-              .putString("uiMax",String.valueOf(Math.round(tmax)))
-              .putString("uiWind",String.valueOf(Math.round(wind)))
-              .putString("uiAqi",aqi>=0?String.valueOf(aqi):"—")
-              .putString("uiUpdated",updated)
-              .putString("uiHourly",hb.toString()).putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1))
+              .putString("uiData",ui.toString())
+              .putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1))
               .apply();
 
             if(!hasPrev){
@@ -353,8 +394,8 @@ public class WeatherEngine {
             if(!fresh.isEmpty()){
                 StringBuilder body=new StringBuilder();
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
-                body.append("\n📍 ").append(place).append(" • এখন ").append(Math.round(temp)).append("°C, ").append(conditionBn(code));
-                notifyAlert(ctx,"⚠️ আবহাওয়া হঠাৎ বদলেছে",body.toString(),1001);
+                body.append("\n").append(place).append(" - now ").append(Math.round(temp)).append("°C, ").append(conditionBn(code));
+                notifyAlert(ctx,"Weather suddenly changed",body.toString(),1001);
                 return "alert";
             }
             return "ok";

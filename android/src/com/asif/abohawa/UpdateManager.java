@@ -52,8 +52,8 @@ public class UpdateManager {
                     .putString("pendingNotes",j.optString("notes","")).apply();
                 if(pr.getInt("notifiedUpdateCode",0)!=code){
                     pr.edit().putInt("notifiedUpdateCode",code).apply();
-                    WeatherEngine.notifyAlert(ctx,"🔄 Instaweather নতুন আপডেট আছে",
-                        "নতুন version "+j.optString("versionName","")+" এসেছে। অ্যাপ খুলে \u201cআপডেট করো\u201d বাটনে চাপ দিলেই আপডেট হয়ে যাবে।",2001);
+                    WeatherEngine.notifyAlert(ctx,"Instaweather update available",
+                        "Version "+j.optString("versionName","")+" is here. Open the app and tap Update.",2001);
                 }
                 return "new";
             }
@@ -69,9 +69,9 @@ public class UpdateManager {
     public static void downloadAndInstall(final Activity act,final Status status){
         final SharedPreferences pr=p(act);
         final String url=pr.getString("pendingApkUrl","");
-        if(url==null||url.length()==0){ status.show("আপডেটের link পাওয়া যায়নি। আবার আপডেট চেক করো।"); return; }
+        if(url==null||url.length()==0){ status.show("Update link not found. Check for updates again."); return; }
         if(Build.VERSION.SDK_INT>=26 && !act.getPackageManager().canRequestPackageInstalls()){
-            status.show("আগে এই অ্যাপ থেকে install করার অনুমতি দাও। সেটিংস খুলছি, \u201cAllow\u201d ON করে ফিরে এসে আবার আপডেট বাটনে চাপ দাও।");
+            status.show("Allow installing from this app first. Opening settings - turn Allow ON, come back and tap Update again.");
             try{
                 Intent i=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+act.getPackageName()));
                 act.startActivity(i);
@@ -80,7 +80,7 @@ public class UpdateManager {
             }
             return;
         }
-        status.show("আপডেট ডাউনলোড হচ্ছে...");
+        status.show("Downloading update...");
         new Thread(new Runnable(){public void run(){
             try{
                 String body=httpGet(url);
@@ -98,15 +98,15 @@ public class UpdateManager {
                         i.setDataAndType(uri,"application/vnd.android.package-archive");
                         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
                         act.startActivity(i);
-                        status.show("Install-এর পর্দা খুলেছে। \u201cInstall/Update\u201d চাপ দিলেই হয়ে যাবে।");
+                        status.show("Installer opened. Tap Install / Update to finish.");
                     }catch(Exception e){
-                        status.show("Install খোলা গেল না। Browser-এ GitHub পেজ খুলছি, সেখান থেকে ডাউনলোড করো।");
+                        status.show("Could not open installer. Opening the GitHub page in your browser.");
                         try{ act.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(RELEASE_PAGE))); }catch(Exception e2){}
                     }
                 }});
             }catch(final Exception e){
                 act.runOnUiThread(new Runnable(){public void run(){
-                    status.show("ডাউনলোড হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করো।");
+                    status.show("Download failed. Check your internet and try again.");
                 }});
             }
         }}).start();
