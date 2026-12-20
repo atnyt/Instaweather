@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
+  "versionCode": 9,
+  "versionName": "1.8",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "Update system fixed: checks on every app open, purple update banner at top, Check for Updates in menu with clear result, fallback download servers."
+  "notes": "Background fixed: deep blue sky everywhere, readable hero text, place name no longer overlaps menu."
 }

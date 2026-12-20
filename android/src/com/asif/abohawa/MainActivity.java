@@ -41,6 +41,11 @@ public class MainActivity extends Activity{
         g.setColor(Color.parseColor(color)); g.setCornerRadius(dp(radius));
         return g;
     }
+    GradientDrawable skyGradient(){
+        GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF173E5C,0xFF2C5A7E});
+        return g;
+    }
     TextView tv(String text,int size,int color,boolean bold){
         TextView t=new TextView(this);
         t.setText(text); t.setTextSize(size); t.setTextColor(color);
@@ -124,16 +129,23 @@ public class MainActivity extends Activity{
         requestPerms();
         Scheduler.schedule(this);
 
+        getWindow().setBackgroundDrawable(skyGradient());
+        getWindow().setStatusBarColor(0xFF12304A);
+        getWindow().setNavigationBarColor(0xFF0B2547);
         frame=new FrameLayout(this);
+        frame.setBackground(skyGradient());
         sky=new PremiumViews.SkyView(this);
         frame.addView(sky,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
 
         ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true);
+        scroll.setBackground(skyGradient());
         root=new LinearLayout(this);
+        root.setBackground(skyGradient());
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(34),dp(18),dp(30));
         content=new LinearLayout(this);
+        content.setBackgroundColor(0x00000000);
         content.setOrientation(LinearLayout.VERTICAL);
         buildTopBanner();
         root.addView(content);
@@ -384,8 +396,11 @@ public class MainActivity extends Activity{
         sky.setCondition(code,isDay);
 
         // Hero
-        TextView placeTv=tv(ui.optString("place",place),32,Color.WHITE,false);
+        TextView placeTv=tv(ui.optString("place",place),ui.optString("place",place).length()>18?24:30,Color.WHITE,false);
         placeTv.setGravity(Gravity.CENTER);
+        placeTv.setPadding(dp(56),dp(6),dp(56),0);
+        placeTv.setSingleLine(true);
+        placeTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         placeTv.setShadowLayer(6,0,2,Color.argb(90,0,0,0));
         content.addView(placeTv);
         TextView tempTv=tv(Math.round(ui.optDouble("temp",0))+"°",112,Color.WHITE,false);
