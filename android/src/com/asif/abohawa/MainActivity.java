@@ -530,7 +530,7 @@ public class MainActivity extends Activity{
         boolean locOff=!locationOn();
         if(locOff) showPopup("Please turn your location on");
         statusTv.setText("Refreshing...");
-        pullPartsLeft=locOff?1:2;
+        pullPartsLeft=1; // spinner waits only for weather, location runs behind
         // Saved-place weather refreshes even with location OFF.
         new Thread(new Runnable(){public void run(){
             WeatherEngine.check(MainActivity.this);
@@ -540,7 +540,7 @@ public class MainActivity extends Activity{
         }}).start();
         if(!locOff){
             // updateLocation does its own weather check; no third fetch.
-            updateLocation(new Runnable(){public void run(){ pullPartDone(); }});
+            updateLocation(null); // background: does not block refresh
         }
     }
     void pullPartDone(){
@@ -1990,7 +1990,7 @@ public class MainActivity extends Activity{
                 if(best[0]==null||loc.getAccuracy()<best[0].getAccuracy()
                    ||(System.currentTimeMillis()-best[0].getTime()>2*60*1000&&loc.getAccuracy()<=500))
                     best[0]=loc;
-                if(loc.getAccuracy()<=350){ handler.removeCallbacks(finish); finish.run(); }
+                if(loc.getAccuracy()<=500){ handler.removeCallbacks(finish); finish.run(); }
             }
             public void onStatusChanged(String p,int st,Bundle e){}
             public void onProviderEnabled(String p){}
@@ -2011,6 +2011,6 @@ public class MainActivity extends Activity{
             return;
         }
         if(best[0]!=null&&best[0].getAccuracy()<=200) finish.run();
-        else handler.postDelayed(finish,6000);
+        else handler.postDelayed(finish,3500);
     }
 }

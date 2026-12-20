@@ -1,6 +1,6 @@
 {
-  "versionCode": 35,
-  "versionName": "3.15",
+  "versionCode": 36,
+  "versionName": "3.16",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.15 Auto refresh when net returns, retry 5/15/30s, location-on auto update, stale data refresh."
+  "notes": "v3.16 Fast refresh: weather first, location updates behind, shorter location wait."
 }
