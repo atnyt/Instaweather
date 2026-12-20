@@ -1,6 +1,6 @@
 {
-  "versionCode": 10,
-  "versionName": "2.0",
+  "versionCode": 11,
+  "versionName": "2.1",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.0 premium AMOLED redesign: big MinuteCast ring, 3D weather icons, clean small icons, no bottom nav."
+  "notes": "v2.1 Samsung pure black-white redesign: monochrome AMOLED, no card behind graph, pull down to refresh location."
 }

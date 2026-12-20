@@ -5,10 +5,10 @@ import android.graphics.*;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
-// Custom-drawn premium views for the v2.0 AMOLED design. No external libs.
-// Pure black background everywhere; cards are near-black #0A0A0C.
+// Custom-drawn premium views for v2.1 (approved preview v19): Samsung pure black-white.
+// Pure AMOLED #000000 everywhere, monochrome only, no colour anywhere.
 public class PremiumViews {
-    public static final int CARD_BG = 0xFF0A0A0C;
+    public static final int CARD_BG = 0xFF111111;
 
     // ---------- shared 3D drawing helpers ----------
     static Paint paint(){ return new Paint(Paint.ANTI_ALIAS_FLAG); }
@@ -34,9 +34,9 @@ public class PremiumViews {
 
     // Full-3D cloud: layered shaded spheres + soft base + drop shadow.
     static void cloud3D(Canvas cv, Paint p, float cx, float cy, float r, boolean dark){
-        int hi   = dark ? 0xFFF4F7FA : 0xFFFFFFFF;
-        int mid  = dark ? 0xFFC3CFDB : 0xFFE4EBF3;
-        int edge = dark ? 0xFF7E93A9 : 0xFFA9BCD2;
+        int hi   = dark ? 0xFFF2F2F2 : 0xFFFFFFFF;
+        int mid  = dark ? 0xFFCFCFCF : 0xFFE8E8E8;
+        int edge = dark ? 0xFF8A8A8A : 0xFFA8A8A8;
         // soft shadow under cloud
         p.setStyle(Paint.Style.FILL);
         p.setShader(new RadialGradient(cx, cy+r*0.72f, r*1.15f,
@@ -66,42 +66,44 @@ public class PremiumViews {
     // Glossy sun: glow, tapered rays, shaded sphere, specular.
     static void sun3D(Canvas cv, Paint p, float cx, float cy, float r, boolean rays){
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*2.6f,
-            new int[]{Color.argb(110,255,190,60), Color.argb(0,255,190,60)},
+        p.setShader(new RadialGradient(cx,cy,r*1.85f,
+            new int[]{Color.argb(42,255,255,255), Color.argb(0,255,255,255)},
             null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*2.6f,p); p.setShader(null);
+        cv.drawCircle(cx,cy,r*1.85f,p); p.setShader(null);
         if(rays){
-            p.setColor(0xFFFFB300); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(0xFFFFFFFF); p.setStrokeCap(Paint.Cap.ROUND);
             for(int i=0;i<12;i++){
                 double a=i*Math.PI/6 + 0.26;
                 float len=(i%2==0)?r*0.42f:r*0.28f;
-                p.setStrokeWidth(r*0.13f);
+                p.setStrokeWidth(r*0.075f);
                 p.setAlpha(i%2==0?235:170);
                 cv.drawLine(cx+(float)Math.cos(a)*r*1.18f, cy+(float)Math.sin(a)*r*1.18f,
                             cx+(float)Math.cos(a)*(r*1.18f+len), cy+(float)Math.sin(a)*(r*1.18f+len), p);
             }
             p.setAlpha(255);
         }
-        sphere(cv,p,cx,cy,r,0xFFFFF6C9,0xFFFFC93C,0xFFFF8F00);
+        sphere(cv,p,cx,cy,r,0xFFFFFFFF,0xFFEDEDED,0xFFBDBDBD);
         specular(cv,p,cx-r*0.34f,cy-r*0.40f,r*0.42f);
     }
 
     static void moon3D(Canvas cv, Paint p, float cx, float cy, float r){
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*2.4f,
-            new int[]{Color.argb(70,200,220,255), Color.argb(0,200,220,255)},
+        p.setShader(new RadialGradient(cx,cy,r*1.8f,
+            new int[]{Color.argb(40,255,255,255), Color.argb(0,255,255,255)},
             null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*2.4f,p); p.setShader(null);
-        sphere(cv,p,cx,cy,r,0xFFFFFFFF,0xFFE8EDF5,0xFFB9C6D8);
-        // craters
-        p.setColor(Color.argb(55,140,160,190));
+        cv.drawCircle(cx,cy,r*1.8f,p); p.setShader(null);
+        // crescent: clip out the shadow circle, correct on black and on cards
+        cv.save();
+        Path cut=new Path();
+        cut.addCircle(cx+r*0.52f,cy-r*0.34f,r*0.88f,Path.Direction.CW);
+        cv.clipOutPath(cut);
+        sphere(cv,p,cx,cy,r,0xFFFFFFFF,0xFFE8E8E8,0xFFB5B5B5);
+        p.setColor(Color.argb(55,120,120,120));
         cv.drawCircle(cx-r*0.25f,cy+r*0.28f,r*0.16f,p);
         cv.drawCircle(cx+r*0.05f,cy+r*0.52f,r*0.11f,p);
         cv.drawCircle(cx-r*0.48f,cy-r*0.05f,r*0.10f,p);
-        // crescent shadow (card colour, so it reads as a crescent on the card)
-        p.setColor(CARD_BG);
-        cv.drawCircle(cx+r*0.52f,cy-r*0.34f,r*0.88f,p);
         specular(cv,p,cx-r*0.45f,cy-r*0.45f,r*0.30f);
+        cv.restore();
     }
 
     static void drop(Canvas cv, Paint p, float cx, float cy, float r){
@@ -112,7 +114,7 @@ public class PremiumViews {
         path.close();
         p.setStyle(Paint.Style.FILL);
         p.setShader(new RadialGradient(cx-r*0.3f,cy-r*0.3f,r*1.9f,
-            new int[]{0xFFBDEBFF,0xFF3FA9F5,0xFF1565D8}, new float[]{0f,0.55f,1f},
+            new int[]{0xFFFFFFFF,0xFFD9D9D9,0xFF9E9E9E}, new float[]{0f,0.55f,1f},
             Shader.TileMode.CLAMP));
         cv.drawPath(path,p); p.setShader(null);
         specular(cv,p,cx-r*0.28f,cy+r*0.05f,r*0.34f);
@@ -128,9 +130,9 @@ public class PremiumViews {
         b.lineTo(cx+r*0.10f,cy-r*0.05f);
         b.close();
         p.setStyle(Paint.Style.FILL);
-        p.setShadowLayer(r*0.35f,0,0,Color.argb(200,255,190,0));
+        p.setShadowLayer(r*0.35f,0,0,Color.argb(160,255,255,255));
         p.setShader(new LinearGradient(0,cy-r*1.15f,0,cy+r*1.35f,
-            new int[]{0xFFFFF59D,0xFFFFC400,0xFFFF8F00},null,Shader.TileMode.CLAMP));
+            new int[]{0xFFFFFFFF,0xFFE8E8E8,0xFFBDBDBD},null,Shader.TileMode.CLAMP));
         cv.drawPath(b,p);
         p.setShader(null); p.clearShadowLayer();
     }
@@ -149,7 +151,7 @@ public class PremiumViews {
             if(sunset){
                 // Golden sphere sinking, with the small marker triangle below (v7).
                 sun3D(cv,p,cx,cy-u*0.10f,u*0.30f,false);
-                p.setStyle(Paint.Style.FILL); p.setColor(0xFFFFA000);
+                p.setStyle(Paint.Style.FILL); p.setColor(0xFFFFFFFF);
                 Path tri=new Path();
                 tri.moveTo(cx-u*0.10f,cy+u*0.26f);
                 tri.lineTo(cx+u*0.10f,cy+u*0.26f);
@@ -180,7 +182,7 @@ public class PremiumViews {
                     float y=cy+u*(0.16f+i*0.16f);
                     float half=u*(0.40f-i*0.07f);
                     p.setShader(new LinearGradient(cx-half,0,cx+half,0,
-                        new int[]{Color.argb(0,207,216,220),0xFFCFD8DC,Color.argb(0,207,216,220)},
+                        new int[]{Color.argb(0,230,230,230),0xFFE6E6E6,Color.argb(0,230,230,230)},
                         null,Shader.TileMode.CLAMP));
                     p.setStrokeWidth(u*0.07f);
                     cv.drawLine(cx-half,y,cx+half,y,p);
@@ -193,7 +195,7 @@ public class PremiumViews {
                 drop(cv,p,cx+u*0.36f,cy+u*0.30f,u*0.09f);
             }else if(snow){
                 cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,false);
-                p.setColor(0xFFDFF3FF); p.setStrokeCap(Paint.Cap.ROUND);
+                p.setColor(0xFFFFFFFF); p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(u*0.045f);
                 for(int i=-1;i<=1;i++){
                     float fx=cx+i*u*0.30f, fy=cy+u*0.30f, fr=u*0.11f;
@@ -255,20 +257,21 @@ public class PremiumViews {
             return buckets[i]*(1-f)+buckets[i+1]*f;
         }
         static int tickColor(double mm15){
-            if(mm15<0.05) return 0xFF33523F; // dim grey-green: no rain
-            if(mm15<0.30) return 0xFF2EE66B; // green: light
-            if(mm15<1.00) return 0xFFFFD60A; // yellow: moderate
-            if(mm15<2.50) return 0xFFFF8A00; // orange: heavy
-            return 0xFFFF3B30;               // red: very heavy
+            // Monochrome intensity scale (v19): brighter white = heavier rain.
+            if(mm15<0.05) return 0xFF3A3A3A; // dim grey: no rain
+            if(mm15<0.30) return 0xFF8A8A8A; // grey: light
+            if(mm15<1.00) return 0xFFC4C4C4; // light grey: moderate
+            if(mm15<2.50) return 0xFFE8E8E8; // near white: heavy
+            return 0xFFFFFFFF;               // pure white: very heavy
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float cx=w/2f, cy=h/2f;
             float rOut=Math.min(w,h)/2f-4f;
-            float tickLen=rOut*0.14f;
+            float tickLen=rOut*0.16f;
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeWidth(Math.max(2.5f, rOut*0.028f));
+            p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             int shown=(int)Math.ceil(progress*60);
             for(int i=0;i<60;i++){
                 double a=Math.toRadians(-90+i*6.0); // NOW at top, clockwise
@@ -276,11 +279,19 @@ public class PremiumViews {
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
-                if(i==0){ col=0xFF2EE66B; len=tickLen*1.3f; } // NOW marker
+                if(i==0){ col=0xFFFFFFFF; len=tickLen*1.35f; } // NOW marker, pure white
+                // 3D depth: soft dark shadow tick behind, white glow on bright ticks
+                p.setColor(Color.BLACK); p.setAlpha(i<shown?160:0);
+                p.clearShadowLayer();
+                cv.drawLine(cx+cos*(rOut-len)+1.5f, cy+sin*(rOut-len)+2f,
+                            cx+cos*rOut+1.5f, cy+sin*rOut+2f, p);
                 p.setColor(col);
                 p.setAlpha(i<shown?255:28);
+                if(mm>=0.30&&i<shown) p.setShadowLayer(rOut*0.05f,0,0,Color.argb(170,255,255,255));
+                else p.clearShadowLayer();
                 cv.drawLine(cx+cos*(rOut-len), cy+sin*(rOut-len),
                             cx+cos*rOut, cy+sin*rOut, p);
+                p.clearShadowLayer();
             }
             p.setAlpha(255);
         }
@@ -299,8 +310,8 @@ public class PremiumViews {
             if(type==MENU){
                 // three lines, middle one ending in a small arrowhead (v7)
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
-                p.setStrokeWidth(u*0.09f);
-                float x0=cx-u*0.30f, x1=cx+u*0.16f;
+                p.setStrokeWidth(u*0.075f);
+                float x0=cx-u*0.28f, x1=cx+u*0.14f;
                 cv.drawLine(x0,cy-u*0.24f,x1,cy-u*0.24f,p);
                 cv.drawLine(x0,cy+u*0.24f,x1,cy+u*0.24f,p);
                 cv.drawLine(x0,cy,cx+u*0.30f,cy,p);
@@ -311,21 +322,21 @@ public class PremiumViews {
                 p.setStyle(Paint.Style.FILL); cv.drawPath(ah,p);
             }else if(type==SEARCH){
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
-                p.setStrokeWidth(u*0.09f);
-                cv.drawCircle(cx-u*0.07f,cy-u*0.07f,u*0.26f,p);
-                cv.drawLine(cx+u*0.12f,cy+u*0.12f,cx+u*0.34f,cy+u*0.34f,p);
+                p.setStrokeWidth(u*0.075f);
+                cv.drawCircle(cx-u*0.05f,cy-u*0.05f,u*0.23f,p);
+                cv.drawLine(cx+u*0.11f,cy+u*0.11f,cx+u*0.24f,cy+u*0.24f,p); // short handle
             }else if(type==DOTS){
                 p.setStyle(Paint.Style.FILL);
-                float d=u*0.20f, dr=u*0.115f;
+                float d=u*0.17f, dr=u*0.095f;
                 cv.drawCircle(cx-d,cy-d,dr,p); cv.drawCircle(cx+d,cy-d,dr,p);
                 cv.drawCircle(cx-d,cy+d,dr,p); cv.drawCircle(cx+d,cy+d,dr,p);
             }else if(type==PIN){
                 p.setStyle(Paint.Style.FILL);
                 Path pin=new Path();
-                float r=u*0.30f, top=cy-u*0.38f;
-                pin.moveTo(cx,cy+u*0.44f);
+                float r=u*0.32f, top=cy-u*0.42f;
+                pin.moveTo(cx,cy+u*0.46f);
                 pin.cubicTo(cx-r*1.15f,cy+u*0.05f,cx-r,top,cx,top);
-                pin.cubicTo(cx+r,top,cx+r*1.15f,cy+u*0.05f,cx,cy+u*0.44f);
+                pin.cubicTo(cx+r,top,cx+r*1.15f,cy+u*0.05f,cx,cy+u*0.46f);
                 pin.close();
                 cv.drawPath(pin,p);
                 p.setColor(Color.BLACK);
@@ -350,13 +361,60 @@ public class PremiumViews {
             p.setColor(Color.argb(70,255,255,255)); cv.drawPath(path,p);
             PathMeasure pm=new PathMeasure(path,false);
             Path seg=new Path(); pm.getSegment(0,pm.getLength()*frac,seg,true);
-            p.setColor(0xFFFFC93C); cv.drawPath(seg,p);
+            p.setColor(0xFFFFFFFF); cv.drawPath(seg,p);
             float[] pos=new float[2]; pm.getPosTan(pm.getLength()*frac,pos,null);
             if(day) sun3D(cv,p,pos[0],pos[1],Math.min(w,h)*0.09f,false);
             else moon3D(cv,p,pos[0],pos[1],Math.min(w,h)*0.09f);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2f);
             p.setColor(Color.argb(60,255,255,255));
             cv.drawLine(pad*0.4f,base,w-pad*0.4f,base,p);
+        }
+    }
+
+    // ---------- multi-day temperature range bar (monochrome) ----------
+    public static class RangeBarView extends View {
+        double lo, hi, wMin, wMax;
+        final Paint p=paint();
+        public RangeBarView(Context c){ super(c); }
+        public void set(double lo,double hi,double wMin,double wMax){
+            this.lo=lo; this.hi=hi; this.wMin=wMin; this.wMax=wMax; invalidate();
+        }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
+            float cy=h/2f, th=Math.max(3f,h*0.42f);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF2E2E2E);
+            cv.drawRoundRect(new RectF(0,cy-th/2,w,cy+th/2),th/2,th/2,p);
+            double span=Math.max(1.0,wMax-wMin);
+            float x0=(float)((lo-wMin)/span)*w, x1=(float)((hi-wMin)/span)*w;
+            if(x1-x0<th) x1=x0+th;
+            p.setShader(new LinearGradient(x0,0,x1,0,
+                new int[]{0xFF8A8A8A,0xFFFFFFFF},null,Shader.TileMode.CLAMP));
+            cv.drawRoundRect(new RectF(x0,cy-th/2,x1,cy+th/2),th/2,th/2,p);
+            p.setShader(null);
+        }
+    }
+
+    // ---------- pressure gauge arc (monochrome) ----------
+    public static class GaugeView extends View {
+        float frac=0.5f;
+        final Paint p=paint();
+        public GaugeView(Context c){ super(c); }
+        public void setPressure(double hpa){
+            frac=(float)Math.max(0,Math.min(1,(hpa-980.0)/60.0)); invalidate();
+        }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
+            float sw=Math.max(3f,w*0.055f);
+            RectF oval=new RectF(sw,sw,w-sw,(h-sw)*2f);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(sw);
+            p.setColor(0xFF333333);
+            cv.drawArc(oval,180,180,false,p);
+            p.setShader(new LinearGradient(0,0,w,0,
+                new int[]{0xFF8A8A8A,0xFFFFFFFF},null,Shader.TileMode.CLAMP));
+            cv.drawArc(oval,180,180*frac,false,p);
+            p.setShader(null);
         }
     }
 }

@@ -20,13 +20,13 @@ import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-// Instaweather v2.0 - pure AMOLED black UI (approved v7 design).
+// Instaweather v2.1 - Samsung pure black-white UI (approved preview v19).
 public class MainActivity extends Activity{
     static final int BLACK=0xFF000000;
-    static final int CARD=0xFF0A0A0C;
-    static final int LABEL=0xFFA7C5EE;   // light blue labels (v7)
-    static final int MUTED=0xFFB9C6D6;
-    static final int SUB=0xFF9AA7B8;
+    static final int CARD=0xFF111111;
+    static final int LABEL=0xFFCFCFCF;   // monochrome labels (v19)
+    static final int MUTED=0xFFBDBDBD;
+    static final int SUB=0xFF9A9A9A;
 
     SharedPreferences pr;
     LinearLayout root, content;
@@ -44,14 +44,19 @@ public class MainActivity extends Activity{
     PremiumViews.IconView heroIcon;
     ObjectAnimator floatAnim;
     boolean firstBuild=true, ringSwept=false, resumed=false;
+    ScrollView mainScroll;
+    ProgressBar pullSpinner;
+    float pullDownX, pullDownY, pullOffset;
+    boolean pulling=false, pullRefreshing=false;
 
     int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
     int hairline(){ return Math.max(1,Math.round(getResources().getDisplayMetrics().density*0.8f)); }
     GradientDrawable cardBg(){
-        GradientDrawable g=new GradientDrawable();
-        g.setColor(CARD);
-        g.setCornerRadius(dp(24));
-        g.setStroke(hairline(),Color.argb(31,255,255,255)); // rgba white 0.12
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF171717,0xFF0D0D0D});
+        g.setCornerRadius(dp(20));
+        g.setStroke(hairline(),Color.argb(36,255,255,255)); // hairline white
         return g;
     }
     GradientDrawable solid(String color,int radius){
@@ -61,7 +66,7 @@ public class MainActivity extends Activity{
     }
     GradientDrawable darkBtnBg(){
         GradientDrawable g=new GradientDrawable();
-        g.setColor(0xFF141418); g.setCornerRadius(dp(16));
+        g.setColor(0xFF161616); g.setCornerRadius(dp(16));
         g.setStroke(hairline(),Color.argb(38,255,255,255));
         return g;
     }
@@ -181,6 +186,7 @@ public class MainActivity extends Activity{
         frame.setBackgroundColor(BLACK);
 
         ScrollView scroll=new ScrollView(this);
+        mainScroll=scroll;
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BLACK);
         scroll.setVerticalScrollBarEnabled(false);
@@ -199,6 +205,16 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(scroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        pullSpinner=new ProgressBar(this);
+        pullSpinner.setIndeterminate(true);
+        pullSpinner.setIndeterminateTintList(
+            android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        pullSpinner.setVisibility(View.GONE);
+        pullSpinner.setAlpha(0f);
+        FrameLayout.LayoutParams splp=new FrameLayout.LayoutParams(dp(36),dp(36));
+        splp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
+        splp.setMargins(0,statusBarH()+dp(14),0,0);
+        frame.addView(pullSpinner,splp);
         setContentView(frame);
         buildMenu();
         buildSearch();
@@ -222,6 +238,77 @@ public class MainActivity extends Activity{
         if(ringView!=null) ringView.cancelAnim();
         for(int i=0;i<content.getChildCount();i++) content.getChildAt(i).animate().cancel();
     }
+    // Pull down anywhere from the top: refresh + location update, only on pull.
+    // Nothing visible before the pull (no icon, no text).
+    public boolean dispatchTouchEvent(MotionEvent e){
+        boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
+        if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
+        switch(e.getActionMasked()){
+            case MotionEvent.ACTION_DOWN:
+                pullDownX=e.getX(); pullDownY=e.getY(); pulling=false; pullOffset=0;
+                break;
+            case MotionEvent.ACTION_MOVE:{
+                float dy=e.getY()-pullDownY, dx=e.getX()-pullDownX;
+                if(!pulling&&!pullRefreshing&&mainScroll.getScrollY()==0
+                        &&dy>dp(14)&&dy>Math.abs(dx)*1.4f) pulling=true;
+                if(pulling){
+                    pullOffset=Math.min(dp(96),Math.max(0,(dy-dp(14))*0.55f));
+                    root.setTranslationY(pullOffset);
+                    if(pullOffset>dp(8)){
+                        pullSpinner.setVisibility(View.VISIBLE);
+                        pullSpinner.setAlpha(Math.min(1f,pullOffset/dp(56)));
+                    }else{
+                        pullSpinner.setVisibility(View.GONE);
+                        pullSpinner.setAlpha(0f);
+                    }
+                    return true;
+                }
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if(pulling){
+                    boolean go=pullOffset>dp(64)&&!pullRefreshing
+                        &&e.getActionMasked()==MotionEvent.ACTION_UP;
+                    pulling=false; pullOffset=0;
+                    if(go) startPullRefresh();
+                    else{
+                        root.animate().translationY(0).setDuration(220)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                        pullSpinner.setVisibility(View.GONE);
+                        pullSpinner.setAlpha(0f);
+                    }
+                    return true;
+                }
+                break;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+    void startPullRefresh(){
+        pullRefreshing=true;
+        pullSpinner.setVisibility(View.VISIBLE);
+        pullSpinner.setAlpha(1f);
+        root.animate().translationY(dp(52)).setDuration(200)
+            .setInterpolator(new DecelerateInterpolator()).start();
+        statusTv.setText("Refreshing location and weather...");
+        updateLocation(new Runnable(){public void run(){
+            new Thread(new Runnable(){public void run(){
+                WeatherEngine.check(MainActivity.this);
+                runOnUiThread(new Runnable(){public void run(){
+                    refreshUi();
+                    endPullRefresh();
+                }});
+            }}).start();
+        }});
+    }
+    void endPullRefresh(){
+        pullRefreshing=false;
+        pullSpinner.setVisibility(View.GONE);
+        pullSpinner.setAlpha(0f);
+        root.animate().translationY(0).setDuration(260)
+            .setInterpolator(new DecelerateInterpolator()).start();
+    }
     void startFloat(){
         if(!resumed||heroIcon==null) return;
         if(floatAnim!=null) floatAnim.cancel();
@@ -233,12 +320,12 @@ public class MainActivity extends Activity{
         floatAnim.start();
     }
 
-    // Top bar: clean white icons, no circle/blur behind (v7).
+    // Top bar: clean white icons, no circle/blur behind. 44dp touch, 20dp visual.
     View topIcon(int type,String desc,View.OnClickListener click){
         PremiumViews.TopIconView v=new PremiumViews.TopIconView(this,type);
         v.setContentDescription(desc);
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
-        v.setPadding(dp(11),dp(11),dp(11),dp(11));
+        v.setPadding(dp(12),dp(12),dp(12),dp(12)); // 20dp visual icon
         v.setOnClickListener(click);
         return v;
     }
@@ -272,8 +359,8 @@ public class MainActivity extends Activity{
         updateBtn.setTextSize(16); updateBtn.setTextColor(Color.WHITE);
         updateBtn.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         GradientDrawable g=new GradientDrawable();
-        g.setColor(0xFF101018); g.setCornerRadius(dp(18));
-        g.setStroke(hairline(),0xFF7B1FA2);
+        g.setColor(0xFF141414); g.setCornerRadius(dp(18));
+        g.setStroke(hairline(),Color.argb(90,255,255,255));
         updateBtn.setBackground(g); updateBtn.setAllCaps(false);
         updateBtn.setStateListAnimator(null);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
@@ -474,7 +561,7 @@ public class MainActivity extends Activity{
         searchInput.setTextSize(16);
         searchInput.setSingleLine(true);
         GradientDrawable ig=new GradientDrawable();
-        ig.setColor(0xFF141418); ig.setCornerRadius(dp(14));
+        ig.setColor(0xFF161616); ig.setCornerRadius(dp(14));
         ig.setStroke(hairline(),Color.argb(38,255,255,255));
         searchInput.setBackground(ig);
         searchInput.setPadding(dp(14),dp(12),dp(14),dp(12));
@@ -575,8 +662,8 @@ public class MainActivity extends Activity{
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
         lp.setMargins(dp(3),dp(3),dp(3),dp(3));
         c.setLayoutParams(lp);
-        TextView lab=label(title);
-        if(compact){ lab.setTextSize(11); lab.setLetterSpacing(0.02f); }
+        TextView lab=label("\u2022 "+title);
+        if(compact){ lab.setTextSize(10); lab.setLetterSpacing(0.01f); }
         lab.setSingleLine(true); lab.setEllipsize(TextUtils.TruncateAt.END);
         c.addView(lab);
         int size=compact?(big.length()>=7?16:big.length()==6?18:big.length()>=4?20:22):26;
@@ -608,7 +695,7 @@ public class MainActivity extends Activity{
         String place=pr.getString("place","Dhaka");
         if(place.matches(".*[\\u0980-\\u09FF].*")) place="Dhaka";
         if(ui==null){
-            addHeader(place,"--°/--°","Loading weather...","Feels like --°");
+            addAddress(place);
             TextView t=tv("Loading weather. Check your internet if this stays.",15,MUTED,1);
             t.setGravity(Gravity.CENTER); t.setPadding(dp(20),dp(30),dp(20),dp(30));
             content.addView(t);
@@ -620,14 +707,9 @@ public class MainActivity extends Activity{
         JSONArray daily=ui.optJSONArray("daily");
         JSONObject today=(daily!=null&&daily.length()>0)?daily.optJSONObject(0):null;
 
-        // Header (v7): pin + place, high/low + condition, feels like. No hero temp.
-        addHeader(ui.optString("place",place),
-            Math.round(ui.optDouble("tmax",temp))+"°/"+Math.round(ui.optDouble("tmin",temp))+"°",
-            shortCond(code),
-            "Feels like "+Math.round(feels)+"°");
-
-        // MinuteCast ring card
-        content.addView(minuteCastCard(ui,code,isDay,temp,feels));
+        // Address pure white above the ring (v19). No card behind the graph.
+        addAddress(ui.optString("place",place));
+        content.addView(ringSection(ui,code,isDay,temp));
 
         // 24-hour forecast
         JSONArray hourly=ui.optJSONArray("hourly");
@@ -642,40 +724,28 @@ public class MainActivity extends Activity{
         int aqi=ui.optInt("aqi",-1);
         LinearLayout top4=new LinearLayout(this);
         top4.setOrientation(LinearLayout.HORIZONTAL);
-        top4.addView(detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqiShort(aqi),true));
-        top4.addView(detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",
-            uv>=0?uvLevel(uv):"",true));
+        top4.addView(detailCard("AQI",aqi>=0?String.valueOf(aqi):"--","",true));
+        top4.addView(detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--","",true));
         top4.addView(detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
             windDir(ui.optDouble("windDir",0)),true));
         top4.addView(detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
             ui.has("dew")?"Dew "+Math.round(ui.optDouble("dew",0))+"°":"",true));
         content.addView(top4);
 
-        // Below: Feels Like, Pressure, Visibility, Rain Today, Dew Point, Gusts
+        // Pressure wide card with gauge (v19), then Visibility/Rain, Dew/Gusts.
+        // Real data only, no suggestion text.
         double vis=ui.optDouble("visibility",-1);
         double pressure=ui.optDouble("pressure",0);
         double rainToday=today!=null?today.optDouble("rainSum",0):0;
+        content.addView(pressureCard(pressure));
         content.addView(rowOf(
-            detailCard("Feels Like",Math.round(feels)+"°",
-                feels>temp+1?"Humidity is making it feel warmer.":
-                feels<temp-1?"Wind is making it feel cooler.":
-                "Similar to the actual temperature.",false),
-            detailCard("Pressure",pressure>0?Math.round(pressure)+" hPa":"--",
-                pressure>=1015?"High pressure. Settled weather likely.":
-                pressure>0&&pressure<=1005?"Low pressure. Unsettled weather possible.":
-                "Normal pressure.",false)));
-        content.addView(rowOf(
-            detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--",
-                vis>=0?(vis<2000?"Poor visibility. Drive carefully.":
-                        vis<8000?"Moderate visibility.":"Clear view."):"",false),
+            detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--","",false),
             detailCard("Rain Today",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
-                "Chance of rain in next 2 hours: "+ui.optInt("rainProb",0)+"%.",false)));
+                "Next 2h "+ui.optInt("rainProb",0)+"%",false)));
         content.addView(rowOf(
-            detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"°":"--",
-                ui.has("dew")?(ui.optDouble("dew",0)>=20?"Humid, sticky air.":
-                        ui.optDouble("dew",0)>=16?"Comfortable air.":"Dry, pleasant air."):"",false),
+            detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false),
             detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
-                windDir(ui.optDouble("windDir",0))+" wind right now.",false)));
+                windDir(ui.optDouble("windDir",0)),false)));
 
         // Sunrise / sunset arc
         if(today!=null) content.addView(sunCard(today,isDay));
@@ -700,58 +770,60 @@ public class MainActivity extends Activity{
                 .setInterpolator(new DecelerateInterpolator()).start();
         }
     }
-    void addHeader(String place,String hiLo,String cond,String feelsLine){
-        LinearLayout head=new LinearLayout(this);
-        head.setOrientation(LinearLayout.VERTICAL);
-        head.setGravity(Gravity.CENTER_HORIZONTAL);
-        head.setPadding(dp(8),dp(10),dp(8),dp(8));
+    View pressureCard(double pressure){
+        LinearLayout c=card();
+        c.setOrientation(LinearLayout.HORIZONTAL);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout left=new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        left.addView(label("Pressure"));
+        TextView big=tv(pressure>0?Math.round(pressure)+" hPa":"--",26,Color.WHITE,3);
+        big.setPadding(0,dp(4),0,0);
+        left.addView(big);
+        c.addView(left);
+        PremiumViews.GaugeView gauge=new PremiumViews.GaugeView(this);
+        gauge.setPressure(pressure);
+        gauge.setLayoutParams(new LinearLayout.LayoutParams(dp(76),dp(42)));
+        c.addView(gauge);
+        return c;
+    }
+    void addAddress(String place){
         LinearLayout placeRow=new LinearLayout(this);
         placeRow.setOrientation(LinearLayout.HORIZONTAL);
         placeRow.setGravity(Gravity.CENTER);
+        placeRow.setPadding(dp(8),dp(30),dp(8),dp(6));
         PremiumViews.TopIconView pin=new PremiumViews.TopIconView(this,PremiumViews.TopIconView.PIN);
-        pin.setLayoutParams(new LinearLayout.LayoutParams(dp(24),dp(24)));
-        pin.setPadding(dp(2),dp(2),dp(2),dp(2));
+        LinearLayout.LayoutParams pinLp=new LinearLayout.LayoutParams(dp(20),dp(20));
+        pinLp.setMargins(0,0,dp(6),0); // normal white pin 20dp, 6dp gap to text
+        pin.setLayoutParams(pinLp);
         placeRow.addView(pin);
-        int ps=place.length()>26?19:place.length()>19?22:26;
-        TextView placeTv=tv(place,ps,Color.WHITE,3);
+        int ps=place.length()>26?17:place.length()>19?19:21;
+        TextView placeTv=tv(place,ps,Color.WHITE,3); // pure white, clear
         placeTv.setSingleLine(true);
         placeTv.setEllipsize(TextUtils.TruncateAt.END);
         placeRow.addView(placeTv);
-        head.addView(placeRow);
-        TextView line=tv(hiLo+"   "+cond,20,Color.WHITE,1);
-        line.setGravity(Gravity.CENTER);
-        line.setPadding(0,dp(4),0,0);
-        line.setSingleLine(true); line.setEllipsize(TextUtils.TruncateAt.END);
-        head.addView(line);
-        TextView fl=tv(feelsLine,16,MUTED,0);
-        fl.setGravity(Gravity.CENTER);
-        fl.setPadding(0,dp(2),0,0);
-        head.addView(fl);
-        content.addView(head);
+        content.addView(placeRow);
     }
-    View minuteCastCard(JSONObject ui,int code,int isDay,double temp,double feels){
-        LinearLayout c=card();
-        c.setPadding(dp(14),dp(14),dp(14),dp(14));
-        TextView lab=tv("MINUTECAST   NEXT 60 MIN",13,LABEL,3);
-        lab.setLetterSpacing(0.10f);
-        lab.setGravity(Gravity.CENTER);
-        c.addView(lab);
-        TextView now=tv("NOW",13,Color.WHITE,3);
-        now.setLetterSpacing(0.08f);
-        now.setGravity(Gravity.CENTER);
-        now.setPadding(0,dp(4),0,0);
-        c.addView(now);
-
+    View ringSection(JSONObject ui,int code,int isDay,double temp){
+        // No card behind the graph: pure AMOLED black (v19).
+        LinearLayout sec=new LinearLayout(this);
+        sec.setOrientation(LinearLayout.VERTICAL);
+        sec.setBackgroundColor(BLACK);
+        sec.setPadding(dp(6),dp(8),dp(6),dp(10));
+        float screenDp=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int ringDp=(int)Math.max(196,Math.min(244,screenDp*0.60f));
         FrameLayout ringBox=new FrameLayout(this);
         ringBox.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(228)));
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(ringDp+8)));
         ringView=new PremiumViews.MinuteRingView(this);
         JSONArray buckets=ui.optJSONArray("rainBuckets");
         double[] vals=new double[4];
         if(buckets!=null) for(int i=0;i<Math.min(4,buckets.length());i++)
             vals[i]=buckets.optDouble(i,0);
         ringView.setBuckets(vals);
-        FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(dp(220),dp(220));
+        FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(dp(ringDp),dp(ringDp));
         rlp.gravity=Gravity.CENTER;
         ringBox.addView(ringView,rlp);
 
@@ -763,46 +835,58 @@ public class MainActivity extends Activity{
         iconTemp.setGravity(Gravity.CENTER_VERTICAL);
         heroIcon=new PremiumViews.IconView(this);
         heroIcon.set(code,isDay);
-        heroIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(112),dp(100)));
+        heroIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(56),dp(56))); // ring icon 56dp
         iconTemp.addView(heroIcon);
-        TextView bigTemp=tv(Math.round(temp)+"°",54,Color.WHITE,2);
-        bigTemp.setPadding(dp(2),0,0,0);
+        TextView bigTemp=tv(Math.round(temp)+"\u00B0",46,Color.WHITE,2);
+        bigTemp.setPadding(dp(6),0,0,0);
         iconTemp.addView(bigTemp);
         center.addView(iconTemp);
-        TextView rf=tv("RealFeel "+Math.round(feels)+"°",17,MUTED,0);
-        rf.setGravity(Gravity.CENTER);
-        center.addView(rf);
+        TextView detail=tv(Math.round(ui.optDouble("tmax",temp))+"\u00B0/"
+            +Math.round(ui.optDouble("tmin",temp))+"\u00B0   "+shortCond(code),15,0xFFE8E8E8,1);
+        detail.setGravity(Gravity.CENTER);
+        detail.setSingleLine(true);
+        center.addView(detail);
         FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.gravity=Gravity.CENTER;
         ringBox.addView(center,clp);
-        c.addView(ringBox);
+        sec.addView(ringBox);
 
-        // RAIN legend: green / yellow / orange / red pills (v7)
+        // Situation pill (CLEAR / RAIN / STORM / FOG / SNOW) + monochrome legend
         LinearLayout legend=new LinearLayout(this);
         legend.setOrientation(LinearLayout.HORIZONTAL);
         legend.setGravity(Gravity.CENTER);
-        legend.setPadding(0,dp(4),0,dp(2));
-        TextView rainLab=tv("RAIN",13,LABEL,3);
-        rainLab.setLetterSpacing(0.08f);
-        legend.addView(rainLab);
-        String[] cols={"#2EE66B","#FFD60A","#FF8A00","#FF3B30"};
+        legend.setPadding(0,dp(6),0,dp(2));
+        double maxBucket=0; for(double v:vals) maxBucket=Math.max(maxBucket,v);
+        String situation=code>=95?"STORM"
+            :(maxBucket>=0.05||(code>=51&&code<=67)||(code>=80&&code<=82))?"RAIN"
+            :(code==45||code==48)?"FOG"
+            :((code>=71&&code<=77)||code==85||code==86)?"SNOW":"CLEAR";
+        TextView pill=tv("\u25CF "+situation,12,Color.WHITE,3);
+        pill.setLetterSpacing(0.08f);
+        GradientDrawable pg=new GradientDrawable();
+        pg.setColor(BLACK); pg.setCornerRadius(dp(999));
+        pg.setStroke(hairline(),Color.argb(200,255,255,255));
+        pill.setBackground(pg);
+        pill.setPadding(dp(12),dp(5),dp(12),dp(5));
+        legend.addView(pill);
+        String[] cols={"#3A3A3A","#7A7A7A","#BDBDBD","#FFFFFF"};
         for(String col:cols){
-            View pill=new View(this);
-            pill.setBackground(solid(col,5));
-            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(30),dp(9));
+            View p=new View(this);
+            p.setBackground(solid(col,5));
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(26),dp(9));
             plp.setMargins(dp(8),0,0,0);
-            pill.setLayoutParams(plp);
-            legend.addView(pill);
+            p.setLayoutParams(plp);
+            legend.addView(p);
         }
-        c.addView(legend);
-        return c;
+        sec.addView(legend);
+        return sec;
     }
     LinearLayout forecastCol(String top,String bottom,boolean boldBottom){
         LinearLayout col=new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView t=tv(top,12,Color.WHITE,1);
+        TextView t=tv(top,12,MUTED,1);
         t.setGravity(Gravity.CENTER); t.setSingleLine(true);
         col.addView(t);
         return col;
@@ -833,20 +917,17 @@ public class MainActivity extends Activity{
                 sunsetPlaced=true;
             }
             LinearLayout col=forecastCol(fmtTime(o.optString("time","")),null,false);
-            col.setLayoutParams(new LinearLayout.LayoutParams(dp(68),ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.setLayoutParams(new LinearLayout.LayoutParams(dp(60),ViewGroup.LayoutParams.WRAP_CONTENT));
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             iv.set(o.optInt("code",1),o.optInt("isDay",1));
-            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));
+            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // hourly icon 28dp
             col.addView(iv);
-            int prob=o.optInt("prob",0);
-            if(prob>=20){
-                TextView pt=tv(prob+"%",11,0xFF7FD4FF,3);
-                pt.setGravity(Gravity.CENTER);
-                col.addView(pt);
-            }
-            TextView tt=tv(Math.round(o.optDouble("temp",0))+"°",16,Color.WHITE,3);
+            TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,Color.WHITE,3);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
+            TextView pt=tv(o.optInt("prob",0)+"%",11,SUB,1);
+            pt.setGravity(Gravity.CENTER);
+            col.addView(pt);
             strip.addView(col);
         }
         if(!sunsetPlaced) strip.addView(sunsetCol(sunsetIso));
@@ -856,10 +937,10 @@ public class MainActivity extends Activity{
     }
     View sunsetCol(String iso){
         LinearLayout col=forecastCol(fmtTime(iso),null,false);
-        col.setLayoutParams(new LinearLayout.LayoutParams(dp(68),ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.setLayoutParams(new LinearLayout.LayoutParams(dp(60),ViewGroup.LayoutParams.WRAP_CONTENT));
         PremiumViews.IconView iv=new PremiumViews.IconView(this);
         iv.setSunset();
-        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // sunset icon 28dp
         col.addView(iv);
         TextView tt=tv("Sunset",15,Color.WHITE,3);
         tt.setGravity(Gravity.CENTER);
@@ -878,6 +959,12 @@ public class MainActivity extends Activity{
         float screenDp=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
         int colW=Math.max(dp(56),dp((int)((screenDp-28-32)/5)));
+        double wMin=Double.MAX_VALUE,wMax=-Double.MAX_VALUE;
+        for(int i=0;i<daily.length();i++){
+            JSONObject o=daily.optJSONObject(i); if(o==null) continue;
+            wMin=Math.min(wMin,o.optDouble("min",0));
+            wMax=Math.max(wMax,o.optDouble("max",0));
+        }
         for(int i=0;i<daily.length();i++){
             JSONObject o=daily.optJSONObject(i); if(o==null) continue;
             LinearLayout col=new LinearLayout(this);
@@ -893,7 +980,7 @@ public class MainActivity extends Activity{
             col.addView(date);
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             iv.set(o.optInt("code",1),1);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(50),dp(50)));
+            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // daily icon 28dp
             col.addView(iv);
             String dc=shortCond(o.optInt("code",1));
             if(dc.equals("Partly Cloudy"))dc="Partly";
@@ -904,9 +991,20 @@ public class MainActivity extends Activity{
             cond.setGravity(Gravity.CENTER); cond.setSingleLine(true);
             cond.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(cond);
-            TextView hi=tv(Math.round(o.optDouble("max",0))+"°",17,Color.WHITE,3);
-            hi.setGravity(Gravity.CENTER);
-            col.addView(hi);
+            PremiumViews.RangeBarView bar=new PremiumViews.RangeBarView(this);
+            bar.set(o.optDouble("min",0),o.optDouble("max",0),wMin,wMax);
+            LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(dp(44),dp(7));
+            blp.setMargins(0,dp(5),0,dp(4));
+            bar.setLayoutParams(blp);
+            col.addView(bar);
+            LinearLayout loHi=new LinearLayout(this);
+            loHi.setOrientation(LinearLayout.HORIZONTAL);
+            loHi.setGravity(Gravity.CENTER);
+            TextView lo=tv(Math.round(o.optDouble("min",0))+"\u00B0",13,SUB,1);
+            loHi.addView(lo);
+            TextView hi=tv("  "+Math.round(o.optDouble("max",0))+"\u00B0",14,Color.WHITE,3);
+            loHi.addView(hi);
+            col.addView(loHi);
             strip.addView(col);
         }
         hs.addView(strip);
@@ -954,18 +1052,23 @@ public class MainActivity extends Activity{
             }});
         }}).start();
     }
-    void updateLocation(){
+    void updateLocation(){ updateLocation(null); }
+    void updateLocation(final Runnable onDone){
         requestPerms();
         if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
            && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-            statusTv.setText("Allow location permission first."); return;
+            statusTv.setText("Allow location permission first.");
+            if(onDone!=null) onDone.run();
+            return;
         }
         final LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
         boolean gps=false,net=false;
         try{gps=lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception e){}
         try{net=lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);}catch(Exception e){}
         if(!gps&&!net){
-            statusTv.setText("Location is OFF. Turn Location ON and tap this button again."); return;
+            statusTv.setText("Location is OFF. Turn Location ON and try again.");
+            if(onDone!=null) onDone.run();
+            return;
         }
         statusTv.setText("Finding your location... please wait (up to 20 seconds).");
         final Location[] best=new Location[1];
@@ -986,6 +1089,7 @@ public class MainActivity extends Activity{
             final Location loc=best[0];
             if(loc==null||!loc.hasAccuracy()||loc.getAccuracy()>1000){
                 statusTv.setText("Location not found. Check Location is ON, go near a window or outside, and try again. Your previous location was kept.");
+                if(onDone!=null) onDone.run();
                 return;
             }
             statusTv.setText("Location found. Looking up the place name...");
@@ -995,6 +1099,7 @@ public class MainActivity extends Activity{
                 runOnUiThread(new Runnable(){public void run(){
                     refreshUi();
                     statusTv.setText("Main location set: "+pr.getString("place","")+". Location can stay OFF now, updates will still come for this place.");
+                    if(onDone!=null) onDone.run();
                 }});
             }}).start();
         }};
@@ -1011,7 +1116,11 @@ public class MainActivity extends Activity{
         try{
             if(net) lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,0,0,listener,Looper.getMainLooper());
             if(gps) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,0,0,listener,Looper.getMainLooper());
-        }catch(Exception e){ statusTv.setText("Location not found. Try again."); return; }
+        }catch(Exception e){
+            statusTv.setText("Location not found. Try again.");
+            if(onDone!=null) onDone.run();
+            return;
+        }
         handler.postDelayed(finish,20000);
     }
 }
