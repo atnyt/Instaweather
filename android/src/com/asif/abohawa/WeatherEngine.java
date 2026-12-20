@@ -417,7 +417,7 @@ public class WeatherEngine {
     // parallel. Median temperature, severe code only on 2-model agreement.
     static double[] modelBlend(final double lat,final double lon){
         final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless"};
-        final double[][] vals=new double[models.length][4]; // temp,code,precip,gust
+        final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
         final boolean[] ok=new boolean[models.length];
         Thread[] th=new Thread[models.length];
         for(int i=0;i<models.length;i++){
@@ -425,7 +425,7 @@ public class WeatherEngine {
             th[i]=new Thread(new Runnable(){public void run(){
                 try{
                     String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
-                        +"&current=temperature_2m,weather_code,precipitation,wind_gusts_10m"
+                        +"&current=temperature_2m,weather_code,cloud_cover,precipitation,wind_gusts_10m"
                         +"&models="+models[idx]+"&timezone=Asia%2FDhaka";
                     JSONObject cur=new JSONObject(httpGet(url)).optJSONObject("current");
                     if(cur==null||cur.isNull("temperature_2m")) return;
@@ -433,26 +433,40 @@ public class WeatherEngine {
                     vals[idx][1]=cur.isNull("weather_code")?-1:cur.optInt("weather_code",-1);
                     vals[idx][2]=cur.isNull("precipitation")?0:cur.optDouble("precipitation",0);
                     vals[idx][3]=cur.isNull("wind_gusts_10m")?0:cur.optDouble("wind_gusts_10m",0);
+                    vals[idx][4]=cur.isNull("cloud_cover")?-1:cur.optDouble("cloud_cover",-1);
                     ok[idx]=true;
                 }catch(Exception e){}
             }}); th[i].start();
         }
         for(Thread t:th){ try{ t.join(7000); }catch(Exception e){} }
         List<Double> temps=new ArrayList<>(), precs=new ArrayList<>(), gusts=new ArrayList<>();
-        int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0;
+        int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0, cloudyVotes=0;
+        double cloudSum=0; int cloudN=0;
         for(int i=0;i<models.length;i++) if(ok[i]){
             n++; temps.add(vals[i][0]); precs.add(vals[i][2]); gusts.add(vals[i][3]);
             int c=(int)vals[i][1];
             if(isThunder(c)) thunderVotes++;
             if(c==65||c==82) heavyVotes++;
             if(isRainCode(c)) rainVotes++;
+            if(c==3) cloudyVotes++;
+            if(vals[i][4]>=0){ cloudSum+=vals[i][4]; cloudN++; }
         }
         if(n<2) return null;
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
         double medT=temps.get(temps.size()/2);
         if(temps.get(temps.size()-1)-temps.get(0)>7) medT=Double.NaN; // models disagree: keep main
         double codeVote=thunderVotes>=2?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
-        return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n};
+        double cloudMean=cloudN>0?cloudSum/cloudN:-1;
+        return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n,cloudMean,cloudyVotes};
+    }
+    // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
+    // cloudy sky never shows CLEAR just because one model said code 0.
+    static int cloudCode(int code,double cover){
+        if(code>3||cover<0) return code;
+        if(cover<15) return 0;
+        if(cover<40) return 1;
+        if(cover<75) return 2;
+        return 3;
     }
     // Route weather (destination + midpoint if far). Same emergency rules
     // and same alert style as home. Cached for offline emergency use.
@@ -631,8 +645,8 @@ public class WeatherEngine {
         }}); aqiThread.start();
         try{
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
-                +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
-                +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,relative_humidity_2m,dew_point_2m,apparent_temperature,uv_index,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
+                +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
+                +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,cloud_cover,relative_humidity_2m,dew_point_2m,apparent_temperature,uv_index,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
@@ -649,13 +663,25 @@ public class WeatherEngine {
             double wind=cur.optDouble("wind_speed_10m",0);
             String curTime=cur.optString("time","");
             // Multi-model blend (ECMWF/GFS/ICON/JMA) for current values.
+            double cloudCover=cur.isNull("cloud_cover")?-1:cur.optDouble("cloud_cover",-1);
             double[] blend=modelBlend(lat,lon);
             if(blend!=null){
                 if(!Double.isNaN(blend[0])&&Math.abs(blend[0]-temp)<=3) temp=blend[0];
                 if(blend[1]>=0) code=(int)blend[1];
                 if(blend[2]>precip) precip=blend[2];
                 if(blend[3]>gust) gust=blend[3];
+                // Live sky from cloud cover: main + 4 models averaged.
+                // One model fully cloudy (code 3) while the average is
+                // already >=30% means at least Partly Cloudy, never Clear.
+                if(blend.length>6&&blend[5]>=0){
+                    cloudCover=cloudCover>=0?(cloudCover+blend[5])/2.0:blend[5];
+                    if(code<=3){
+                        code=cloudCode(code,cloudCover);
+                        if(code<2&&blend[6]>=1&&cloudCover>=30) code=2;
+                    }
+                }
             }
+            if(code<=3&&cloudCover>=0) code=cloudCode(code,cloudCover);
 
             JSONObject hourly=root.optJSONObject("hourly");
             if(hourly==null) hourly=new JSONObject();
@@ -821,7 +847,7 @@ public class WeatherEngine {
             ui.put("gust",gust); ui.put("windDir",cur.optDouble("wind_direction_10m",0));
             ui.put("humidity",cur.optDouble("relative_humidity_2m",0));
             ui.put("pressure",cur.optDouble("pressure_msl",0));
-            ui.put("precip",precip); ui.put("aqi",aqi); ui.put("pm25",pm25);
+            ui.put("precip",precip); ui.put("cloudCover",cloudCover); ui.put("aqi",aqi); ui.put("pm25",pm25);
             ui.put("updated",updated); ui.put("curTime",curTime);
             boolean emergNow=isThunder(code)||thunderNext||code==65||code==82
                 ||gustNext>=40||Math.abs(tempIn3h-temp)>=6.0;
@@ -843,7 +869,11 @@ public class WeatherEngine {
                 o.put("temp",(i<hTemp.length()&&!hTemp.isNull(i))?hTemp.optDouble(i,temp):temp);
                 o.put("prob",(i<hProb.length()&&!hProb.isNull(i))?hProb.optInt(i,0):0);
                 o.put("prec",(i<hPrec.length()&&!hPrec.isNull(i))?hPrec.optDouble(i,0):0);
-                o.put("code",(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,code):code);
+                int hCodeI=(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,code):code;
+                JSONArray hCloud=hourly.optJSONArray("cloud_cover");
+                if(hCloud!=null&&i<hCloud.length()&&!hCloud.isNull(i))
+                    hCodeI=cloudCode(hCodeI,hCloud.optDouble(i,-1));
+                o.put("code",hCodeI);
                 // Hourly icon by the MIDDLE of that hour vs sunrise/sunset:
                 // the 17:00 column with sunset 17:15 is mostly night, so it
                 // must show the moon, not the sun (API is_day is hour-start).

@@ -365,7 +365,7 @@ public class PremiumViews {
                 float tw=Math.max(3f,rOut*0.034f);
                 // tiny drop inside tick width
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
-                float dr=tw*0.30f, dx=mx, dy=my-len0*0.28f;
+                float dr=tw*0.42f, dx=mx, dy=my-len0*0.30f;
                 Path dp2=new Path();
                 dp2.moveTo(dx,dy-dr*1.5f);
                 dp2.cubicTo(dx+dr,dy,dx+dr*0.8f,dy+dr,dx,dy+dr);
@@ -373,10 +373,10 @@ public class PremiumViews {
                 dp2.close(); cv.drawPath(dp2,p);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                p.setTextSize(Math.max(5f,tw*0.95f));
+                p.setTextSize(Math.max(8f,len0*0.24f)); // biggest that fits tick length
                 // "Rain" written along the tick, beside/below the drop
                 cv.save(); cv.rotate(90,mx,my+len0*0.12f);
-                cv.drawText("Rain",mx,my+len0*0.12f+tw*0.34f,p);
+                cv.drawText("Rain",mx,my+len0*0.16f+len0*0.08f,p);
                 cv.restore();
                 cv.restore();
             }

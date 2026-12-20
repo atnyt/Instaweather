@@ -38,7 +38,7 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     LinearLayout salatBody;
     LinearLayout searchResults;
@@ -341,6 +341,15 @@ public class MainActivity extends Activity{
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
+        try{
+            String uiS=pr.getString("uiData","");
+            long fetched=uiS.length()>0?new JSONObject(uiS).optLong("fetchedAt",0):0;
+            if(System.currentTimeMillis()-fetched>10*60*1000L)
+                new Thread(new Runnable(){public void run(){
+                    WeatherEngine.check(MainActivity.this);
+                    runOnUiThread(new Runnable(){public void run(){refreshUi();}});
+                }}).start();
+        }catch(Exception e){}
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
@@ -352,6 +361,7 @@ public class MainActivity extends Activity{
     public void onBackPressed(){
         if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
            ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
+           ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
             closePanels(); return;
@@ -557,6 +567,7 @@ public class MainActivity extends Activity{
     void closePanels(){
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
         if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
+        if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
@@ -716,7 +727,7 @@ public class MainActivity extends Activity{
         salatBody.setPadding(0,0,0,0);
         salatBody.addView(tv("Loading...",13,MUTED,1));
         salatPanel.addView(salatBody);
-        salatScroll=panelShell(salatPanel,205,Gravity.RIGHT);
+        salatScroll=panelShell(salatPanel,192,Gravity.RIGHT);
 
     }
     // Separate Settings page: pure black, small premium rows, serial.
@@ -744,14 +755,8 @@ public class MainActivity extends Activity{
         selfTestTv.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(selfTestTv);
         cardBox.addView(menuDivider());
-        TextView safeLab=label("Safe"); safeLab.setPadding(dp(4),dp(10),0,0);
-        cardBox.addView(safeLab);
-        final TextView rb=tv(rainbowStatusText(),12,SUB,1);
-        rainbowStatusTv=rb;
-        cardBox.addView(menuRow("Rainbow key",new View.OnClickListener(){
-            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
-        rb.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(rb);
+        cardBox.addView(menuRow("Safe",new View.OnClickListener(){
+            public void onClick(View v){ openSafe(); }}));
         cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
             updLabel[0].setText("Checking...");
@@ -795,7 +800,49 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(settingsScroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        buildSafePage();
         refreshBgInfo();
+    }
+    void openSafe(){
+        showPanel(safeScroll);
+        if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
+    }
+    // Safe page: separate page, Rainbow API options live here only.
+    void buildSafePage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openSettings(); }});
+        head.addView(back);
+        head.addView(tv("Safe",22,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout cardBox=card();
+        final TextView rb=tv(rainbowStatusText(),12,SUB,1);
+        rainbowStatusTv=rb;
+        cardBox.addView(menuRow("Rainbow API key",new View.OnClickListener(){
+            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
+        rb.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(rb);
+        cardBox.addView(menuDivider());
+        TextView note=tv("Your key stays on this phone only. It is never uploaded or shared.",12,SUB,1);
+        note.setPadding(dp(4),dp(10),dp(4),dp(4));
+        cardBox.addView(note);
+        page.addView(cardBox);
+        safeScroll=new ScrollView(this);
+        safeScroll.setBackgroundColor(BLACK);
+        safeScroll.setVerticalScrollBarEnabled(false);
+        safeScroll.setVisibility(View.GONE);
+        safeScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(safeScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // Rainbow API key entry. The key is stored only in this phone's
     // private SharedPreferences ("rainbowKey", read by WeatherEngine).
@@ -942,14 +989,14 @@ public class MainActivity extends Activity{
             LinearLayout row=new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(1),dp(2),dp(1),dp(2));
+            row.setPadding(dp(1),dp(1),dp(1),dp(1));
             // small waqt icon: sunrise / sun / sun / sunset / moon
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             if(i==0) iv.setSunrise();
             else if(i==3) iv.setSunset();
             else if(i==4) iv.set(0,0);
             else iv.set(0,1);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(18),dp(18)));
+            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(16),dp(16)));
             row.addView(iv);
             TextView name=tv((next?"\u25CF ":"")+parts[0],13,next?Color.WHITE:MUTED,next?3:1);
             name.setPadding(dp(7),0,0,0);
@@ -976,8 +1023,30 @@ public class MainActivity extends Activity{
         }catch(Exception e){ return hm; }
     }
     void buildSearch(){
+        // Separate full page (not an overlay): nothing underneath can
+        // show through or overlap. Glassy card inside, small font.
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){closePanels();}});
+        head.addView(back);
+        head.addView(tv("Search / Route",22,Color.WHITE,3));
+        page.addView(head);
         LinearLayout panel=new LinearLayout(this);
-        panel.addView(tv("Search / Route",15,Color.WHITE,3));
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(glassBg());
+        panel.setPadding(dp(14),dp(12),dp(14),dp(14));
+        LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.setMargins(0,dp(8),0,0); panel.setLayoutParams(plp);
+        page.addView(panel);
         // Small premium mode toggle: Set route (default) or Search place.
         LinearLayout modes=new LinearLayout(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
@@ -1066,7 +1135,14 @@ public class MainActivity extends Activity{
         searchResults=new LinearLayout(this);
         searchResults.setOrientation(LinearLayout.VERTICAL);
         panel.addView(searchResults);
-        searchScroll=panelShell(panel,320); panel.setBackground(glassBg());
+        searchScroll=new ScrollView(this);
+        searchScroll.setBackgroundColor(BLACK);
+        searchScroll.setVerticalScrollBarEnabled(false);
+        searchScroll.setVisibility(View.GONE);
+        searchScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(searchScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     void refreshRouteLines(){
         if(routeInfoTv!=null){

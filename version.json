@@ -1,6 +1,6 @@
 {
-  "versionCode": 28,
-  "versionName": "3.8",
+  "versionCode": 29,
+  "versionName": "3.9",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.8 Salat panel shorter with no title. Settings: Safe section holds Rainbow key, Update at the very bottom. Route page Apple glassy blur, small font, Current location pin inside search. Pill shows live status. Graph dot tick unchanged in size, tiny rain icon and Rain inside it."
+  "notes": "v3.9 Pill live from cloud cover across models, never false CLEAR. Settings Safe is its own option opening a separate Safe page with Rainbow API key. Search/Route is a separate glassy page, no overlap. Salat panel shorter. Graph dot tick size unchanged, rain drop and Rain inside it."
 }
