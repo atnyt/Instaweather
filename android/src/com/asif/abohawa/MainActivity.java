@@ -135,6 +135,7 @@ public class MainActivity extends Activity{
         root.setPadding(dp(18),dp(34),dp(18),dp(30));
         content=new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        buildTopBanner();
         root.addView(content);
         buildBottom();
         scroll.addView(root,new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -148,7 +149,7 @@ public class MainActivity extends Activity{
         new Thread(new Runnable(){public void run(){
             WeatherEngine.maybeAutoUpdateLocation(MainActivity.this);
             WeatherEngine.check(MainActivity.this);
-            UpdateManager.check(MainActivity.this,false);
+            UpdateManager.check(MainActivity.this,true);
             runOnUiThread(new Runnable(){public void run(){refreshUi();}});
         }}).start();
     }
@@ -159,7 +160,15 @@ public class MainActivity extends Activity{
         statusTv.setPadding(0,dp(8),0,dp(4));
         root.addView(statusTv);
 
-        updateBtn=btn("Update available - tap to update","#7B1FA2");
+        refreshUpdateBtn();
+    }
+
+    void buildTopBanner(){
+        updateBtn=btn("Update available - Tap to update","#7B1FA2");
+        updateBtn.setTextSize(17);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(58));
+        lp.setMargins(0,dp(6),0,dp(12));
+        updateBtn.setLayoutParams(lp);
         updateBtn.setVisibility(View.GONE);
         updateBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
             UpdateManager.downloadAndInstall(MainActivity.this,new UpdateManager.Status(){
@@ -168,7 +177,6 @@ public class MainActivity extends Activity{
         }});
         root.addView(updateBtn);
     }
-
     void closeMenu(){ if(menuPanel!=null&&menuPanel.getTag() instanceof View){((View)menuPanel.getTag()).setVisibility(View.GONE);menuScrim.setVisibility(View.GONE);} }
     void buildMenu(){
         menuScrim=new View(this);
@@ -299,20 +307,21 @@ public class MainActivity extends Activity{
         }});
         setupBody.addView(exactBtn);
 
-        Button updCheckBtn=btn("Check for Updates (version "+UpdateManager.installedName(this)+")","#37474F");
+        final Button updCheckBtn=btn("Check for Updates (version "+UpdateManager.installedName(this)+")","#37474F");
         updCheckBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
             statusTv.setText("Checking for updates...");
+            updCheckBtn.setText("Checking...");
             new Thread(new Runnable(){public void run(){
                 final String r=UpdateManager.check(MainActivity.this,true);
                 runOnUiThread(new Runnable(){public void run(){
                     refreshUpdateBtn();
-                    if("new".equals(r)) statusTv.setText("A new update is available. Tap the purple button above.");
-                    else if("latest".equals(r)) statusTv.setText("You already have the newest version.");
-                    else statusTv.setText("Update check failed. Check internet and try again.");
+                    if("new".equals(r)){ statusTv.setText("Update available. Tap the purple Update banner at the top."); updCheckBtn.setText("Update available - see top banner"); }
+                    else if("latest".equals(r)){ statusTv.setText("You already have the newest version ("+UpdateManager.installedName(MainActivity.this)+")."); updCheckBtn.setText("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
+                    else { statusTv.setText("Update check failed: "+UpdateManager.lastError+". Check internet and try again."); updCheckBtn.setText("Check failed - tap to try again"); }
                 }});
             }}).start();
         }});
-        setupBody.addView(updCheckBtn);
+        menuPanel.addView(updCheckBtn);
         menuPanel.addView(setupBody);
 
         TextView note=tv("Alerts only when weather suddenly changes: rain starting or stopping, thunderstorm, temperature jump of 3°C or more, strong wind, dense fog, unhealthy air. No other notifications. Every alert has sound and popup, even at night.",13,Color.argb(240,255,255,255),false);
@@ -322,7 +331,7 @@ public class MainActivity extends Activity{
     void refreshUpdateBtn(){
         if(updateBtn==null) return;
         if(UpdateManager.hasPending(this)){
-            updateBtn.setText("Update available (version "+pr.getString("pendingName","")+") - tap to update");
+            updateBtn.setText("Update available v"+pr.getString("pendingName","")+" - Tap to update");
             updateBtn.setVisibility(View.VISIBLE);
         }else updateBtn.setVisibility(View.GONE);
     }

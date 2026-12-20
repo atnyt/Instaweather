@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
+  "versionCode": 8,
+  "versionName": "1.7",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "UI fixed: deep blue sky, readable dark glass cards, 4-dot menu for settings. No more washed-out white screen."
+  "notes": "Update system fixed: checks on every app open, purple update banner at top, Check for Updates in menu with clear result, fallback download servers."
 }

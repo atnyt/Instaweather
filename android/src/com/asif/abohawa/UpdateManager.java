@@ -11,7 +11,17 @@ import java.io.*;
 import java.net.*;
 
 public class UpdateManager {
-    static final String VERSION_URL="https://raw.githubusercontent.com/atnyt/Instaweather/main/version.json";
+    static final String[] VERSION_URLS={
+        "https://raw.githubusercontent.com/atnyt/Instaweather/main/version.json",
+        "https://github.com/atnyt/Instaweather/raw/main/version.json",
+        "https://cdn.jsdelivr.net/gh/atnyt/Instaweather@main/version.json"
+    };
+    static final String[] APK_URLS={
+        "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
+        "https://github.com/atnyt/Instaweather/raw/main/releases/instaweather.apk.b64",
+        "https://cdn.jsdelivr.net/gh/atnyt/Instaweather@main/releases/instaweather.apk.b64"
+    };
+    public static String lastError="";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -26,9 +36,13 @@ public class UpdateManager {
         catch(Exception e){return "?";}
     }
     static String httpGet(String url)throws Exception{
-        HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
+        String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
+        HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
+        con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
         con.setConnectTimeout(15000); con.setReadTimeout(20000);
-        con.setRequestProperty("User-Agent","Instaweather/1.4 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/1.7 (personal weather app)");
+        int rc=con.getResponseCode();
+        if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
         InputStream in=con.getInputStream();
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         byte[] buf=new byte[8192]; int n;
@@ -42,7 +56,9 @@ public class UpdateManager {
         long now=System.currentTimeMillis();
         if(!force && now-pr.getLong("lastUpdateCheck",0)<CHECK_INTERVAL) return "skip";
         try{
-            JSONObject j=new JSONObject(httpGet(VERSION_URL));
+            JSONObject j=null; Exception last=null;
+            for(String vu:VERSION_URLS){ try{ j=new JSONObject(httpGet(vu)); break; }catch(Exception e){ last=e; } }
+            if(j==null) throw last!=null?last:new Exception("no server answered");
             int code=j.getInt("versionCode");
             pr.edit().putLong("lastUpdateCheck",now).apply();
             if(code>installedCode(ctx)){
@@ -55,11 +71,13 @@ public class UpdateManager {
                     WeatherEngine.notifyAlert(ctx,"Instaweather update available",
                         "Version "+j.optString("versionName","")+" is here. Open the app and tap Update.",2001);
                 }
+                lastError="";
                 return "new";
             }
             pr.edit().remove("pendingCode").apply();
+            lastError="";
             return "latest";
-        }catch(Exception e){ return "error"; }
+        }catch(Exception e){ lastError=e.getClass().getSimpleName()+": "+e.getMessage(); return "error"; }
     }
     public static boolean hasPending(Context ctx){
         return p(ctx).getInt("pendingCode",0)>installedCode(ctx);
@@ -83,7 +101,11 @@ public class UpdateManager {
         status.show("Downloading update...");
         new Thread(new Runnable(){public void run(){
             try{
-                String body=httpGet(url);
+                String body=null; Exception last=null;
+                java.util.List<String> tries=new java.util.ArrayList<String>();
+                tries.add(url); for(String au:APK_URLS) if(!au.equals(url)) tries.add(au);
+                for(String tu:tries){ try{ body=httpGet(tu); break; }catch(Exception e){ last=e; } }
+                if(body==null) throw last!=null?last:new Exception("download failed");
                 byte[] apk;
                 if(url.endsWith(".b64")) apk=Base64.decode(body.replaceAll("\\s",""),Base64.DEFAULT);
                 else apk=body.getBytes("ISO-8859-1");
@@ -106,7 +128,7 @@ public class UpdateManager {
                 }});
             }catch(final Exception e){
                 act.runOnUiThread(new Runnable(){public void run(){
-                    status.show("Download failed. Check your internet and try again.");
+                    status.show("Download failed ("+e.getMessage()+"). Check your internet and tap Update again.");
                 }});
             }
         }}).start();
