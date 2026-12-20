@@ -438,7 +438,7 @@ public class WeatherEngine {
                 }catch(Exception e){}
             }}); th[i].start();
         }
-        for(Thread t:th){ try{ t.join(7000); }catch(Exception e){} }
+        for(Thread t:th){ try{ t.join(4000); }catch(Exception e){} }
         List<Double> temps=new ArrayList<>(), precs=new ArrayList<>(), gusts=new ArrayList<>();
         int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0, cloudyVotes=0;
         List<Double> clouds=new ArrayList<>();
@@ -499,10 +499,10 @@ public class WeatherEngine {
                 else if(cover.equals("BKN")||cover.equals("OVC")) out[0]=3;
                 String wx=bestO.optString("wxString","");
                 double visMi=bestO.optDouble("visib",99);
-                if((wx.contains("FG")||wx.contains("BR"))&&visMi<3.1) out[1]=1;
+                if(wx.contains("FG")&&visMi<0.62) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
             }catch(Exception e){}
         }}); t.start();
-        try{ t.join(6000); }catch(Exception e){}
+        try{ t.join(2500); }catch(Exception e){}
         return out;
     }
     // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
@@ -740,9 +740,22 @@ public class WeatherEngine {
             // Measured station sky wins over model sky (never over rain).
             if(code<=3){
                 double[] ms=metarSky(lat,lon);
-                if(ms[1]==1) code=45; // mist/fog observed nearby
+                if(ms[1]==1) code=45; // real fog observed nearby (vis < 1 km)
                 else if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
                 else if(ms[0]==3) code=3;
+            }
+            // Stable status: Fog<->Cloudy small flips hold 30 minutes so the
+            // pill does not jump back and forth. Big changes (rain/storm)
+            // are never held.
+            if(code==45||code<=3){
+                int stable=pr.getInt("stableCode",-999);
+                long stableAt=pr.getLong("stableAt",0);
+                boolean flip=(stable==45&&code<=3)||(stable<=3&&stable>=0&&code==45);
+                if(flip&&System.currentTimeMillis()-stableAt<30*60*1000L){
+                    code=stable;
+                }else if(code!=stable){
+                    pr.edit().putInt("stableCode",code).putLong("stableAt",System.currentTimeMillis()).apply();
+                }
             }
 
             JSONObject hourly=root.optJSONObject("hourly");

@@ -1,6 +1,6 @@
 {
-  "versionCode": 36,
-  "versionName": "3.16",
+  "versionCode": 37,
+  "versionName": "3.17",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.16 Fast refresh: weather first, location updates behind, shorter location wait."
+  "notes": "v3.17 Fog only under 1km visibility, stable status 30min, faster refresh."
 }
