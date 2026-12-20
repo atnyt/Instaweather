@@ -1,13 +1,28 @@
 package com.asif.abohawa;
 import android.content.*;
+import android.os.PowerManager;
 public class BootReceiver extends BroadcastReceiver{
     public void onReceive(Context ctx,Intent intent){
-        Scheduler.schedule(ctx);
+        String action=intent!=null?intent.getAction():null;
+        if(!Intent.ACTION_BOOT_COMPLETED.equals(action)
+           &&!"android.intent.action.MY_PACKAGE_REPLACED".equals(action)) return;
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
+        try{ UpdateManager.clearStalePending(app); }catch(Exception e){}
+        try{ Scheduler.schedule(app); }catch(Exception e){}
+        PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);
+        final PowerManager.WakeLock wl=pm!=null
+            ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:boot"):null;
+        if(wl!=null) try{ wl.acquire(90000); }catch(Exception e){}
         new Thread(new Runnable(){public void run(){
-            try{WeatherEngine.check(app,true);}catch(Exception e){}
-            pr.finish();
+            try{
+                try{WeatherEngine.check(app,true);}catch(Exception e){}
+                try{UpdateManager.check(app,true);}catch(Exception e){}
+            }finally{
+                try{ Scheduler.schedule(app); }catch(Exception e){}
+                try{if(wl!=null&&wl.isHeld())wl.release();}catch(Exception e){}
+                try{ pr.finish(); }catch(Exception e){}
+            }
         }}).start();
     }
 }

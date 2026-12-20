@@ -45,7 +45,7 @@ public class WeatherEngine {
     public static void ensureChannel(Context ctx){
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if(nm.getNotificationChannel(CHANNEL)==null){
+            if(nm!=null&&nm.getNotificationChannel(CHANNEL)==null){
                 NotificationChannel ch=new NotificationChannel(CHANNEL,"Instaweather Alerts",NotificationManager.IMPORTANCE_HIGH);
                 ch.setDescription("Sound + popup alerts when weather suddenly changes");
                 Uri sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -58,8 +58,18 @@ public class WeatherEngine {
             }
         }
     }
-    public static void notifyAlert(Context ctx,String title,String body,int id){
+    public static boolean notifyAlert(Context ctx,String title,String body,int id){
+        try{
+        if(Build.VERSION.SDK_INT>=33
+           && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+            return false;
         ensureChannel(ctx);
+        NotificationManager nm0=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(nm0==null||!nm0.areNotificationsEnabled()) return false;
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationChannel ch0=nm0.getNotificationChannel(CHANNEL);
+            if(ch0!=null&&ch0.getImportance()<NotificationManager.IMPORTANCE_DEFAULT) return false;
+        }
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -82,22 +92,38 @@ public class WeatherEngine {
          .setWhen(System.currentTimeMillis())
          .setShowWhen(true);
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        try{ nm.notify(id,b.build()); }catch(Exception e){}
+        if(nm==null) return false;
+        nm.notify(id,b.build());
+        return true;
+        }catch(Exception e){ return false; }
     }
 
     static String httpGet(String url) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/2.5 (personal weather app)");
-        InputStream in=con.getInputStream();
-        if("gzip".equalsIgnoreCase(con.getContentEncoding()))
-            in=new java.util.zip.GZIPInputStream(in);
-        BufferedReader r=new BufferedReader(new InputStreamReader(in,"UTF-8"));
-        StringBuilder sb=new StringBuilder(); String line;
-        while((line=r.readLine())!=null) sb.append(line);
-        r.close(); con.disconnect();
-        return sb.toString();
+        con.setRequestProperty("User-Agent","Instaweather/2.7 (personal weather app)");
+        InputStream in=null;
+        try{
+            int rc=con.getResponseCode();
+            if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
+            in=con.getInputStream();
+            String enc=con.getContentEncoding();
+            if(enc!=null&&enc.toLowerCase(Locale.US).contains("gzip"))
+                in=new java.util.zip.GZIPInputStream(in);
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[8192]; int n;
+            long deadline=System.currentTimeMillis()+25000;
+            while((n=in.read(buf))>0){
+                out.write(buf,0,n);
+                if(out.size()>4*1024*1024) throw new Exception("response too large");
+                if(System.currentTimeMillis()>deadline) throw new Exception("request timed out");
+            }
+            return out.toString("UTF-8");
+        }finally{
+            try{if(in!=null)in.close();}catch(Exception e){}
+            try{con.disconnect();}catch(Exception e){}
+        }
     }
 
     // If location permission + provider on and moved >2km, update main location.
@@ -114,13 +140,13 @@ public class WeatherEngine {
                     if(!lm.isProviderEnabled(prov)) continue;
                     Location l=lm.getLastKnownLocation(prov);
                     if(l==null) continue;
+                    long age=System.currentTimeMillis()-l.getTime();
+                    if(age<0||age>15*60*1000) continue; // stale/future: never switch
+                    if(!l.hasAccuracy()||l.getAccuracy()>200) continue;
                     if(best==null||l.getTime()>best.getTime()) best=l;
                 }catch(Exception e){}
             }
             if(best==null) return false;
-            long age=System.currentTimeMillis()-best.getTime();
-            if(age>15*60*1000) return false; // stale: never switch on old fix
-            if(!best.hasAccuracy()||best.getAccuracy()>200) return false; // need decent accuracy
             SharedPreferences pr=p(ctx);
             if(!pr.contains("lat")){ saveLocation(ctx,best); bgPlaceName(ctx,best); return true; }
             float[] d=new float[1];
@@ -137,7 +163,7 @@ public class WeatherEngine {
     // a sudden change at the old place.
     static void resetWeatherState(SharedPreferences pr,SharedPreferences.Editor ed){
         ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
-          .remove("lastPrecip").remove("lastAqi").remove("lastCheck");
+          .remove("lastPrecip").remove("lastAqi").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
         for(String k:pr.getAll().keySet())
             if(k.startsWith("alert_")||k.startsWith("alertsev_")) ed.remove(k);
     }
@@ -147,7 +173,12 @@ public class WeatherEngine {
         Location.distanceBetween(pr.getFloat("lat",23.8103f),pr.getFloat("lon",90.4125f),lat,lon,d);
         return d[0]>2000;
     }
+    static boolean validLatLon(double lat,double lon){
+        return !Double.isNaN(lat)&&!Double.isNaN(lon)
+            &&lat>=-90&&lat<=90&&lon>=-180&&lon<=180&&!(lat==0&&lon==0);
+    }
     public static void saveLocation(Context ctx,Location loc){
+        if(loc==null||!validLatLon(loc.getLatitude(),loc.getLongitude())) return;
         SharedPreferences pr=p(ctx);
         boolean far=movedFar(pr,loc.getLatitude(),loc.getLongitude());
         // Save coordinates FIRST (before the slow reverse geocode), so a
@@ -164,10 +195,20 @@ public class WeatherEngine {
     // Slow reverse-geocode, run AFTER weather is already shown.
     public static void updatePlaceName(Context ctx,double lat,double lon){
         String place=placeName(ctx,lat,lon);
-        p(ctx).edit().putString("place",place).apply();
+        SharedPreferences pr=p(ctx);
+        // A slow geocode for an old place must not rename the new place.
+        if(Math.abs(pr.getFloat("lat",0)-lat)>0.002||Math.abs(pr.getFloat("lon",0)-lon)>0.002) return;
+        pr.edit().putString("place",place).apply();
+        // Keep cached UI place in sync without a full refetch.
+        try{
+            String uiS=pr.getString("uiData",null);
+            if(uiS!=null){ JSONObject ui=new JSONObject(uiS); ui.put("place",place);
+                pr.edit().putString("uiData",ui.toString()).apply(); }
+        }catch(Exception e){}
     }
     // Place chosen in search: sticks (no auto-switch) until Update Location.
     public static void saveManualPlace(Context ctx,double lat,double lon,String place){
+        if(!validLatLon(lat,lon)||place==null||place.length()==0) return;
         SharedPreferences pr=p(ctx);
         boolean far=movedFar(pr,lat,lon);
         SharedPreferences.Editor ed=pr.edit()
@@ -255,7 +296,10 @@ public class WeatherEngine {
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if(background){
             String result="alert".equals(r)?"Alert sent"
-                :"ok".equals(r)?"OK, no sudden change":"Failed (internet?)";
+                :"ok".equals(r)?"OK, no sudden change"
+                :"noloc".equals(r)?"Location not set yet"
+                :"alert_failed".equals(r)?"Alert could not be shown (notification permission?)"
+                :"Failed (internet?)";
             p(ctx).edit().putLong("lastBgCheckAt",System.currentTimeMillis())
                 .putString("lastBgCheckResult",result).apply();
         }
@@ -264,9 +308,15 @@ public class WeatherEngine {
     private static String checkInner(Context ctx){
         maybeAutoUpdateLocation(ctx);
         SharedPreferences pr=p(ctx);
-        double lat=pr.getFloat("lat",23.8103f);
-        double lon=pr.getFloat("lon",90.4125f);
-        String place=pr.getString("place","Dhaka"); if(place.matches(".*[\u0980-\u09FF].*")) place="Dhaka";
+        if(!pr.contains("lat")||!pr.contains("lon")) return "noloc";
+        double lat=pr.getFloat("lat",0);
+        double lon=pr.getFloat("lon",0);
+        if(!validLatLon(lat,lon)) return "noloc";
+        String place=pr.getString("place","");
+        if(place==null||place.length()==0||place.matches(".*[\u0980-\u09FF].*")){
+            String dist=nearestDistrict(lat,lon);
+            place=dist!=null?dist:"Your place";
+        }
         final int[] aqiBox={-1}; final double[] pmBox={-1};
         Thread aqiThread=new Thread(new Runnable(){public void run(){
             try{
@@ -285,7 +335,9 @@ public class WeatherEngine {
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
             JSONObject root=new JSONObject(httpGet(url));
             JSONObject cur=root.optJSONObject("current");
-            if(cur==null||cur.isNull("temperature_2m")) return "error";
+            if(cur==null||cur.isNull("temperature_2m")||cur.isNull("weather_code")
+               ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")
+               ||cur.isNull("time")) return "error";
             double temp=cur.optDouble("temperature_2m",0);
             double feels=cur.isNull("apparent_temperature")?temp:cur.optDouble("apparent_temperature",temp);
             int code=cur.isNull("weather_code")?3:cur.optInt("weather_code",3);
@@ -302,12 +354,14 @@ public class WeatherEngine {
             JSONArray hPrec=hourly.optJSONArray("precipitation"); if(hPrec==null)hPrec=new JSONArray();
             JSONArray hCode=hourly.optJSONArray("weather_code"); if(hCode==null)hCode=new JSONArray();
             JSONArray hGust=hourly.optJSONArray("wind_gusts_10m"); if(hGust==null)hGust=new JSONArray();
-            int idx=0;
-            String hourPrefix=curTime.length()>=13?curTime.substring(0,13):"";
+            if(curTime.length()<13) return "error";
+            int idx=-1;
+            String hourPrefix=curTime.substring(0,13);
             for(int i=0;i<hTime.length();i++){ if(hTime.optString(i,"").startsWith(hourPrefix)){idx=i;break;} }
+            if(idx<0) return "error"; // never read forecast from midnight
             int rainProbNext=0; double rainAmtNext=0; boolean thunderNext=false; double gustNext=gust;
             double tempIn3h=temp;
-            for(int i=idx;i<Math.min(idx+3,hTime.length());i++){
+            for(int i=idx;i<Math.min(idx+2,hTime.length());i++){
                 if(i<hProb.length()&&!hProb.isNull(i)) rainProbNext=Math.max(rainProbNext,hProb.optInt(i,0));
                 if(i<hPrec.length()&&!hPrec.isNull(i)) rainAmtNext+=hPrec.optDouble(i,0);
                 if(i<hCode.length()&&!hCode.isNull(i)&&isThunder(hCode.optInt(i,-1))) thunderNext=true;
@@ -355,6 +409,9 @@ public class WeatherEngine {
 
             try{ aqiThread.join(4000); }catch(Exception e){}
             int aqi=aqiBox[0]; double pm25=pmBox[0];
+            // A failed AQI fetch must not erase the baseline (false alerts).
+            if(aqi<0) aqi=pr.getInt("lastAqi",-1);
+            if(pm25<0) pm25=pr.getFloat("lastPm25",-1);
 
             // Previous state
             boolean hasPrev=pr.contains("lastTemp");
@@ -376,7 +433,7 @@ public class WeatherEngine {
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
-            if(!nowRaining && (rainProbNext>=70||minutelyRain>=0.5||rainAmtNext>=1.0)){
+            if(!nowRaining && (rainProbNext>=70||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
                 int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
                 alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }
@@ -391,7 +448,7 @@ public class WeatherEngine {
             if(recent && Math.abs(temp-lastTemp)>=3.0){
                 String dir=temp>lastTemp?"risen":"dropped";
                 alerts.add(new Alert("temp_change",2,"Temperature suddenly "+dir+". Now "+Math.round(temp)+"°C, was "+Math.round(lastTemp)+"°C."));
-            } else if(Math.abs(tempIn3h-temp)>=5.0){
+            } else if(Math.abs(tempIn3h-temp)>=6.0){
                 String dir=tempIn3h>temp?"rise":"drop";
                 alerts.add(new Alert("temp_swing",1,"Temperature will suddenly "+dir+" in the next 3 hours. Now "+Math.round(temp)+"°C, later about "+Math.round(tempIn3h)+"°C."));
             }
@@ -405,18 +462,26 @@ public class WeatherEngine {
 
             if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
             else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
-            else if(aqi>150 && lastAqi==-1 && hasPrev) alerts.add(new Alert("aqi",2,"Air is unhealthy. AQI "+aqi+". A mask is a good idea outside."));
+            // No known previous AQI -> no crossing alert (avoid false alert).
 
-            // Dedupe: same key within 2h unless severity increased
+            // Long gap / first run: only current-danger (sev 3), not "sudden".
+            if(!hasPrev||!recent){
+                List<Alert> urgent=new ArrayList<>();
+                for(Alert a:alerts) if(a.sev>=3) urgent.add(a);
+                alerts=urgent;
+            }
+            // Dedupe: same key within window unless severity increased.
+            // Timestamps are written only after the notification is shown,
+            // so a blocked notification does not burn the alert.
             List<Alert> fresh=new ArrayList<>();
-            SharedPreferences.Editor ed=pr.edit();
             long now=System.currentTimeMillis();
             for(Alert a:alerts){
+                long window=("rain_start".equals(a.key)||"temp_swing".equals(a.key))
+                    ?6*3600*1000L:2*3600*1000L;
                 long lastT=pr.getLong("alert_"+a.key,0);
                 int lastSev=pr.getInt("alertsev_"+a.key,0);
-                if(now-lastT<2*3600*1000 && a.sev<=lastSev) continue;
+                if(now-lastT<window && a.sev<=lastSev) continue;
                 fresh.add(a);
-                ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
             }
 
             String updated=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date());
@@ -448,13 +513,13 @@ public class WeatherEngine {
                 o.put("prob",(i<hProb.length()&&!hProb.isNull(i))?hProb.optInt(i,0):0);
                 o.put("prec",(i<hPrec.length()&&!hPrec.isNull(i))?hPrec.optDouble(i,0):0);
                 o.put("code",(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,code):code);
-                o.put("isDay",hDay!=null&&!hDay.isNull(i)?hDay.getInt(i):1);
+                o.put("isDay",hDay!=null&&i<hDay.length()&&!hDay.isNull(i)?hDay.optInt(i,1):1);
                 uh.put(o);
             }
             ui.put("hourly",uh);
-            if(hUv!=null&&idx<hUv.length()&&!hUv.isNull(idx)) ui.put("uv",hUv.getDouble(idx));
-            if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)) ui.put("visibility",hVis.getDouble(idx));
-            if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.getDouble(idx));
+            if(hUv!=null&&idx<hUv.length()&&!hUv.isNull(idx)) ui.put("uv",hUv.optDouble(idx,-1));
+            if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)) ui.put("visibility",hVis.optDouble(idx,-1));
+            if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.optDouble(idx,0));
             // daily 7
             JSONArray ud=new JSONArray();
             JSONArray dTime=daily.optJSONArray("time"); if(dTime==null)dTime=new JSONArray();
@@ -479,25 +544,29 @@ public class WeatherEngine {
                 ud.put(o);
             }
             ui.put("daily",ud);
-            ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
-              .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
-              .putInt("lastAqi",aqi).putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now)
-              .putString("uiData",ui.toString())
-              .putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1))
-              .apply();
-
-            if(!hasPrev){
-                List<Alert> urgent=new ArrayList<>();
-                for(Alert a:fresh) if(a.sev>=3) urgent.add(a);
-                fresh=urgent;
-            }
+            // UI data always updates; baseline+dedupe only when any alert
+            // was actually delivered (else retry next check).
+            pr.edit().putString("uiData",ui.toString())
+              .putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1)).apply();
+            boolean delivered=true;
             if(!fresh.isEmpty()){
                 StringBuilder body=new StringBuilder();
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
                 body.append("\n").append(place).append(" - now ").append(Math.round(temp)).append("°C, ").append(conditionBn(code));
-                notifyAlert(ctx,"Weather suddenly changed",body.toString(),1001);
-                return "alert";
+                int nid=1001+Math.abs(fresh.get(0).key.hashCode()%100);
+                delivered=notifyAlert(ctx,"Weather suddenly changed",body.toString(),nid);
             }
+            if(delivered){
+                SharedPreferences.Editor ed=pr.edit();
+                ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
+                  .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
+                  .putInt("lastAqi",aqi).putFloat("lastPm25",(float)pm25)
+                  .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
+                for(Alert a:fresh)
+                    ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
+                ed.apply();
+            }
+            if(!fresh.isEmpty()) return delivered?"alert":"alert_failed";
             return "ok";
         }catch(Exception e){
             return "error";

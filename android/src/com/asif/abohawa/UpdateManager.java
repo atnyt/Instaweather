@@ -2,6 +2,10 @@ package com.asif.abohawa;
 import android.app.Activity;
 import android.content.*;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.ClipData;
+import java.security.MessageDigest;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -18,6 +22,7 @@ public class UpdateManager {
         "https://cdn.jsdelivr.net/gh/atnyt/Instaweather@main/version.json"
     };
     static final String[] APK_URLS={
+        "https://api.github.com/repos/atnyt/Instaweather/contents/releases/instaweather.apk.b64?ref=main",
         "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
         "https://github.com/atnyt/Instaweather/raw/main/releases/instaweather.apk.b64",
         "https://cdn.jsdelivr.net/gh/atnyt/Instaweather@main/releases/instaweather.apk.b64"
@@ -67,28 +72,55 @@ public class UpdateManager {
         p(ctx).edit().remove("pendingCode").remove("pendingName")
             .remove("pendingApkUrl").remove("pendingNotes").apply();
     }
-    static String httpGet(String url)throws Exception{
+    static byte[] httpGetBytes(String url)throws Exception{
         String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
         con.setConnectTimeout(5000); con.setReadTimeout(6000);
         con.setRequestProperty("User-Agent","Instaweather/2.7 (personal weather app)");
         con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
-        int rc=con.getResponseCode();
-        if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
-        InputStream in=con.getInputStream();
-        ByteArrayOutputStream out=new ByteArrayOutputStream();
-        byte[] buf=new byte[8192]; int n;
-        while((n=in.read(buf))>0) out.write(buf,0,n);
-        in.close(); con.disconnect();
-        return out.toString("UTF-8");
+        InputStream in=null;
+        try{
+            int rc=con.getResponseCode();
+            if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
+            in=con.getInputStream();
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[8192]; int n;
+            long deadline=System.currentTimeMillis()+45000;
+            while((n=in.read(buf))>0){
+                out.write(buf,0,n);
+                if(out.size()>20*1024*1024) throw new Exception("file too large");
+                if(System.currentTimeMillis()>deadline) throw new Exception("download timed out");
+            }
+            return out.toByteArray();
+        }finally{
+            try{if(in!=null)in.close();}catch(Exception e){}
+            try{con.disconnect();}catch(Exception e){}
+        }
+    }
+    static String httpGet(String url)throws Exception{
+        return new String(httpGetBytes(url),"UTF-8");
+    }
+    static boolean allowedApkUrl(String url){
+        if(url==null) return false;
+        return url.startsWith("https://raw.githubusercontent.com/atnyt/Instaweather/")
+            ||url.startsWith("https://github.com/atnyt/Instaweather/")
+            ||url.startsWith("https://api.github.com/repos/atnyt/Instaweather/")
+            ||url.startsWith("https://cdn.jsdelivr.net/gh/atnyt/Instaweather@");
     }
     // Returns: "new" update available, "latest" already latest, "skip" too soon, "error"
+    static final java.util.concurrent.atomic.AtomicBoolean CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
     public static String check(Context ctx,boolean force){
+        if(!CHECKING.compareAndSet(false,true)) return "skip";
+        try{ return checkInner(ctx,force); }
+        finally{ CHECKING.set(false); }
+    }
+    private static String checkInner(Context ctx,boolean force){
         clearStalePending(ctx);
         SharedPreferences pr=p(ctx);
         long now=System.currentTimeMillis();
         if(!force && now-pr.getLong("lastUpdateCheck",0)<CHECK_INTERVAL) return "skip";
+        pr.edit().putLong("lastUpdateAttempt",now).apply();
         try{
             // Take the HIGHEST versionCode across all sources: a stale
             // mirror (jsDelivr lagging behind) must not hide a newer release.
@@ -118,14 +150,18 @@ public class UpdateManager {
             int code=j.getInt("versionCode");
             pr.edit().putLong("lastUpdateCheck",now).apply();
             if(code>installedCode(ctx)){
+                String apkUrl=j.optString("apkUrl","");
+                String vName=j.optString("versionName","");
+                if(vName.length()==0||!allowedApkUrl(apkUrl))
+                    throw new Exception("bad update info from server");
                 pr.edit().putInt("pendingCode",code)
-                    .putString("pendingName",j.optString("versionName",""))
-                    .putString("pendingApkUrl",j.optString("apkUrl",""))
+                    .putString("pendingName",vName)
+                    .putString("pendingApkUrl",apkUrl)
                     .putString("pendingNotes",j.optString("notes","")).apply();
                 if(pr.getInt("notifiedUpdateCode",0)!=code){
-                    pr.edit().putInt("notifiedUpdateCode",code).apply();
-                    WeatherEngine.notifyAlert(ctx,"Instaweather update available",
-                        "Version "+j.optString("versionName","")+" is here. Open the app and tap Update.",2001);
+                    boolean sent=WeatherEngine.notifyAlert(ctx,"Instaweather update available",
+                        "Version "+vName+" is here. Open the app and tap Update.",2001);
+                    if(sent) pr.edit().putInt("notifiedUpdateCode",code).apply();
                 }
                 lastError="";
                 return "new";
@@ -143,20 +179,26 @@ public class UpdateManager {
     }
     // Recheck on resume (e.g. returning from the installer) without
     // hammering the network on every screen unlock.
-    static volatile boolean checking=false;
     public static void checkOnResume(final Context ctx,final Runnable done){
         clearStalePending(ctx);
+        SharedPreferences pr=p(ctx);
+        boolean fromInstaller=pr.getInt("installerLaunchedFor",0)>0;
+        if(fromInstaller) pr.edit().remove("installerLaunchedFor").apply();
         long now=System.currentTimeMillis();
-        if(checking||now-p(ctx).getLong("lastUpdateCheck",0)<20000){
+        // Backoff on attempts (not only successes) so offline resumes do not
+        // fire 4 requests every unlock; returning from installer bypasses.
+        if(!fromInstaller && now-pr.getLong("lastUpdateAttempt",0)<5*60*1000L){
             if(done!=null) done.run();
             return;
         }
-        checking=true;
         new Thread(new Runnable(){public void run(){
             try{ check(ctx,true); }catch(Exception e){}
-            checking=false;
             if(done!=null) done.run();
         }}).start();
+    }
+    public static boolean installerLaunched(Context ctx){
+        int f=p(ctx).getInt("installerLaunchedFor",0);
+        return f>0 && f==p(ctx).getInt("pendingCode",0);
     }
     public interface Status{ void show(String msg); }
     static volatile boolean downloading=false;
@@ -180,35 +222,51 @@ public class UpdateManager {
         }
         downloading=true;
         status.show("Downloading update...");
+        final int pendingCode=pr.getInt("pendingCode",0);
         new Thread(new Runnable(){public void run(){
             try{
-                String body=null; Exception last=null;
                 java.util.List<String> tries=new java.util.ArrayList<String>();
-                tries.add(url); for(String au:APK_URLS) if(!au.equals(url)) tries.add(au);
-                for(String tu:tries){ try{ body=httpGet(tu); break; }catch(Exception e){ last=e; } }
-                if(body==null) throw last!=null?last:new Exception("download failed");
-                byte[] apk;
-                if(url.endsWith(".b64")) apk=Base64.decode(body.replaceAll("\\s",""),Base64.DEFAULT);
-                else apk=body.getBytes("ISO-8859-1");
-                if(apk.length<10000) throw new Exception("too small");
-                // Validate ZIP/APK magic (PK\x03\x04) before writing/installing:
-                // a stale/error page decoded as base64 must never reach install.
-                if(apk[0]!='P'||apk[1]!='K'||apk[2]!=3||apk[3]!=4)
-                    throw new Exception("downloaded file is not a valid APK");
+                for(String au:APK_URLS) tries.add(au); // fresh API mirror first
+                if(allowedApkUrl(url)&&!tries.contains(url)) tries.add(url);
+                byte[] apk=null; Exception last=null;
+                for(String tu:tries){
+                    try{
+                        byte[] raw=httpGetBytes(tu);
+                        byte[] cand;
+                        if(tu.contains(".b64"))
+                            cand=Base64.decode(new String(raw,"UTF-8").replaceAll("\\s",""),Base64.DEFAULT);
+                        else cand=raw;
+                        validateApk(act,cand,pendingCode);
+                        apk=cand; break;
+                    }catch(Exception e){ last=e; }
+                }
+                if(apk==null) throw last!=null?last:new Exception("download failed");
+                File tmp=new File(act.getFilesDir(),"instaweather-update.tmp");
                 File f=new File(act.getCacheDir(),"instaweather-update.apk");
-                FileOutputStream fos=new FileOutputStream(f);
+                FileOutputStream fos=new FileOutputStream(tmp);
                 fos.write(apk); fos.close();
+                if(f.exists()) f.delete();
+                if(!tmp.renameTo(f)){
+                    // cross-filesystem fallback
+                    FileInputStream fis=new FileInputStream(tmp);
+                    FileOutputStream fos2=new FileOutputStream(f);
+                    byte[] buf=new byte[8192]; int n;
+                    while((n=fis.read(buf))>0) fos2.write(buf,0,n);
+                    fis.close(); fos2.close(); tmp.delete();
+                }
                 downloading=false;
                 final Uri uri=Uri.parse("content://com.asif.abohawa.apkprovider/instaweather-update.apk");
                 act.runOnUiThread(new Runnable(){public void run(){
+                    if(act.isFinishing()||act.isDestroyed()) return;
                     try{
                         Intent i=new Intent(Intent.ACTION_VIEW);
                         i.setDataAndType(uri,"application/vnd.android.package-archive");
+                        i.setClipData(ClipData.newRawUri("",uri));
                         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
                         act.startActivity(i);
-                        // Hide the banner now; if the user cancels the
-                        // install, the on-resume recheck brings it back.
-                        clearPending(act);
+                        // Keep pending (banner returns if install is cancelled);
+                        // flag only hides banner until we resume.
+                        p(act).edit().putInt("installerLaunchedFor",pendingCode).apply();
                         status.show("Installer opened. Tap Install / Update to finish.");
                     }catch(Exception e){
                         status.show("Could not open installer. Opening the GitHub page in your browser.");
@@ -218,9 +276,48 @@ public class UpdateManager {
             }catch(final Exception e){
                 downloading=false;
                 act.runOnUiThread(new Runnable(){public void run(){
+                    if(act.isFinishing()||act.isDestroyed()) return;
                     status.show("Download failed ("+e.getMessage()+"). Check your internet and tap Update again.");
                 }});
             }
         }}).start();
+    }
+
+    // A stale mirror must never install an old/other APK: verify package,
+    // versionCode (at least the pending one, above installed) and signer.
+    static void validateApk(Context ctx,byte[] apk,int pendingCode)throws Exception{
+        if(apk==null||apk.length<10000) throw new Exception("too small");
+        if(apk[0]!='P'||apk[1]!='K'||apk[2]!=3||apk[3]!=4)
+            throw new Exception("downloaded file is not a valid APK");
+        File t=new File(ctx.getCacheDir(),"validate-update.apk");
+        FileOutputStream fos=new FileOutputStream(t); fos.write(apk); fos.close();
+        try{
+            PackageManager pm=ctx.getPackageManager();
+            int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
+            PackageInfo pi=pm.getPackageArchiveInfo(t.getAbsolutePath(),flags);
+            if(pi==null) throw new Exception("APK cannot be read");
+            if(!ctx.getPackageName().equals(pi.packageName))
+                throw new Exception("wrong app package");
+            int vc=Build.VERSION.SDK_INT>=28?(int)pi.getLongVersionCode():pi.versionCode;
+            if(vc<=installedCode(ctx)||vc<pendingCode)
+                throw new Exception("server sent old version "+vc+", try again in a few minutes");
+            String mine=signerDigest(pm.getPackageInfo(ctx.getPackageName(),flags));
+            String theirs=signerDigest(pi);
+            if(mine!=null&&theirs!=null&&!mine.equals(theirs))
+                throw new Exception("APK signer does not match");
+        }finally{ t.delete(); }
+    }
+    static String signerDigest(PackageInfo pi){
+        try{
+            Signature[] sigs=null;
+            if(Build.VERSION.SDK_INT>=28&&pi.signingInfo!=null)
+                sigs=pi.signingInfo.getApkContentsSigners();
+            if((sigs==null||sigs.length==0)&&pi.signatures!=null) sigs=pi.signatures;
+            if(sigs==null||sigs.length==0) return null;
+            byte[] d=MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+            StringBuilder sb=new StringBuilder();
+            for(byte b:d) sb.append(String.format("%02x",b));
+            return sb.toString();
+        }catch(Exception e){ return null; }
     }
 }

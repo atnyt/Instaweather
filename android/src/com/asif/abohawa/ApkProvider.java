@@ -9,6 +9,9 @@ import java.io.FileNotFoundException;
 public class ApkProvider extends ContentProvider {
     public boolean onCreate(){return true;}
     public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
+        if(uri==null||!"/instaweather-update.apk".equals(uri.getPath())
+           ||(mode!=null&&!mode.startsWith("r")))
+            throw new FileNotFoundException("not found");
         File f=new File(getContext().getCacheDir(),"instaweather-update.apk");
         if(!f.exists()) throw new FileNotFoundException("apk not downloaded");
         return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY);

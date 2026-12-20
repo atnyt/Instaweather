@@ -66,10 +66,10 @@ public class PremiumViews {
     // Glossy sun: glow, tapered rays, shaded sphere, specular.
     static void sun3D(Canvas cv, Paint p, float cx, float cy, float r, boolean rays){
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*1.85f,
+        p.setShader(new RadialGradient(cx,cy,r*1.6f,
             new int[]{Color.argb(42,255,255,255), Color.argb(0,255,255,255)},
             null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*1.85f,p); p.setShader(null);
+        cv.drawCircle(cx,cy,r*1.6f,p); p.setShader(null);
         if(rays){
             p.setColor(0xFFFFFFFF); p.setStrokeCap(Paint.Cap.ROUND);
             for(int i=0;i<12;i++){
@@ -88,10 +88,10 @@ public class PremiumViews {
 
     static void moon3D(Canvas cv, Paint p, float cx, float cy, float r){
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(cx,cy,r*1.8f,
+        p.setShader(new RadialGradient(cx,cy,r*1.6f,
             new int[]{Color.argb(40,255,255,255), Color.argb(0,255,255,255)},
             null, Shader.TileMode.CLAMP));
-        cv.drawCircle(cx,cy,r*1.8f,p); p.setShader(null);
+        cv.drawCircle(cx,cy,r*1.6f,p); p.setShader(null);
         // crescent: clip out the shadow circle, correct on black and on cards
         cv.save();
         Path cut=new Path();
@@ -428,6 +428,7 @@ public class PremiumViews {
         public void startSpin(){ if(!spinning){ spinning=true; handler.post(tick); } }
         public void stopSpin(){ spinning=false; handler.removeCallbacks(tick); }
         public void setPull(float frac){ angle=frac*360f; invalidate(); }
+        protected void onDetachedFromWindow(){ stopSpin(); super.onDetachedFromWindow(); }
         protected void onDraw(Canvas cv){
             int w=getWidth(),h=getHeight(); if(w==0||h==0) return;
             float cx=w/2f, cy=h/2f, r=Math.min(w,h)*0.42f;

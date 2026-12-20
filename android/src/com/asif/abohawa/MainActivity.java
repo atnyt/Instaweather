@@ -49,6 +49,10 @@ public class MainActivity extends Activity{
     PremiumViews.GlobeView pullSpinner;
     float pullDownX, pullDownY, pullOffset;
     boolean pulling=false, pullRefreshing=false;
+    int pullPointerId=-1, pullPartsLeft=0;
+    boolean locating=false, pendingLocAfterPerm=false;
+    int searchGen=0; int lastUiHash=0;
+    static final java.util.Map<String,Typeface> TF_CACHE=new java.util.HashMap<>();
     TextView popupTv; final Handler popupHandler=new Handler(Looper.getMainLooper());
     Runnable popupHide;
     // Small readable popup, auto-hides after 2 seconds. B/W premium pill.
@@ -67,6 +71,7 @@ public class MainActivity extends Activity{
             lp.setMargins(dp(24),statusBarH()+dp(64),dp(24),0);
             frame.addView(popupTv,lp);
         }
+        popupTv.animate().cancel();
         popupTv.setText(msg);
         popupTv.setVisibility(View.VISIBLE); popupTv.setAlpha(0f);
         popupTv.animate().alpha(1f).setDuration(160).start();
@@ -76,7 +81,7 @@ public class MainActivity extends Activity{
                 .withEndAction(new Runnable(){public void run(){
                     if(popupTv!=null) popupTv.setVisibility(View.GONE);}}).start();
         }};
-        popupHandler.postDelayed(popupHide,2000);
+        popupHandler.postDelayed(popupHide,msg.length()>34?3200:2000);
     }
     boolean locationOn(){
         try{
@@ -112,7 +117,10 @@ public class MainActivity extends Activity{
         TextView t=new TextView(this);
         t.setText(text); t.setTextSize(size); t.setTextColor(color);
         String fam=weight==0?"sans-serif-light":weight==2?"sans-serif-medium":"sans-serif";
-        t.setTypeface(Typeface.create(fam,weight==3?Typeface.BOLD:Typeface.NORMAL));
+        String tk=fam+"|"+weight;
+        Typeface tf=TF_CACHE.get(tk);
+        if(tf==null){ tf=Typeface.create(fam,weight==3?Typeface.BOLD:Typeface.NORMAL); TF_CACHE.put(tk,tf); }
+        t.setTypeface(tf);
         t.setLineSpacing(dp(2),1.0f);
         return t;
     }
@@ -257,6 +265,7 @@ public class MainActivity extends Activity{
         ScrollView scroll=new ScrollView(this);
         mainScroll=scroll;
         scroll.setFillViewport(true);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setBackgroundColor(BLACK);
         scroll.setVerticalScrollBarEnabled(false);
         root=new LinearLayout(this);
@@ -306,15 +315,39 @@ public class MainActivity extends Activity{
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
+        if(content!=null) for(int i=0;i<content.getChildCount();i++){
+            View v=content.getChildAt(i); v.animate().cancel();
+            v.setAlpha(1f); v.setTranslationY(0);
+        }
         UpdateManager.checkOnResume(this,new Runnable(){public void run(){
             runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
         }});
+    }
+    public void onBackPressed(){
+        if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+           ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
+            closePanels(); return;
+        }
+        super.onBackPressed();
+    }
+    protected void onDestroy(){
+        if(listener!=null){
+            try{ LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+                 lm.removeUpdates(listener); }catch(Exception e){}
+            listener=null;
+        }
+        if(pullSpinner!=null) pullSpinner.stopSpin();
+        super.onDestroy();
     }
     protected void onPause(){
         super.onPause(); resumed=false;
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
         if(ringView!=null) ringView.cancelAnim();
-        for(int i=0;i<content.getChildCount();i++) content.getChildAt(i).animate().cancel();
+        if(pullSpinner!=null&&!pullRefreshing) pullSpinner.stopSpin();
+        if(content!=null) for(int i=0;i<content.getChildCount();i++){
+            View v=content.getChildAt(i); v.animate().cancel();
+            v.setAlpha(1f); v.setTranslationY(0);
+        }
     }
     // Pull down anywhere from the top: refresh + location update, only on pull.
     // Nothing visible before the pull (no icon, no text).
@@ -325,11 +358,33 @@ public class MainActivity extends Activity{
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
                 pullDownX=e.getX(); pullDownY=e.getY(); pulling=false; pullOffset=0;
+                pullPointerId=e.getPointerId(0);
+                if(root!=null) root.animate().cancel();
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                if(e.getPointerId(e.getActionIndex())==pullPointerId){
+                    pulling=false; pullOffset=0; pullPointerId=-1;
+                    if(root!=null) root.animate().translationY(0).setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                    if(pullSpinner!=null){ pullSpinner.setVisibility(View.GONE); pullSpinner.setAlpha(0f); }
+                }
                 break;
             case MotionEvent.ACTION_MOVE:{
-                float dy=e.getY()-pullDownY, dx=e.getX()-pullDownX;
+                int pi=pullPointerId>=0?e.findPointerIndex(pullPointerId):0;
+                if(pi<0) pi=0;
+                float dy=e.getY(pi)-pullDownY, dx=e.getX(pi)-pullDownX;
+                if(!pulling&&mainScroll.getScrollY()>0){
+                    pullDownX=e.getX(pi); pullDownY=e.getY(pi); dy=0; dx=0;
+                }
                 if(!pulling&&!pullRefreshing&&mainScroll.getScrollY()==0
-                        &&dy>dp(14)&&dy>Math.abs(dx)*1.4f) pulling=true;
+                        &&dy>dp(14)&&dy>Math.abs(dx)*1.4f){
+                    pulling=true;
+                    // Cancel children's pressed state cleanly.
+                    MotionEvent cancel=MotionEvent.obtain(e);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
                 if(pulling){
                     pullOffset=Math.min(dp(96),Math.max(0,(dy-dp(14))*0.55f));
                     root.setTranslationY(pullOffset);
@@ -348,7 +403,7 @@ public class MainActivity extends Activity{
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if(pulling){
-                    boolean go=pullOffset>dp(64)&&!pullRefreshing
+                    boolean go=pullOffset>dp(52)&&!pullRefreshing
                         &&e.getActionMasked()==MotionEvent.ACTION_UP;
                     pulling=false; pullOffset=0;
                     if(go) startPullRefresh();
@@ -365,36 +420,31 @@ public class MainActivity extends Activity{
         return super.dispatchTouchEvent(e);
     }
     void startPullRefresh(){
-        if(!locationOn()){
-            // Location OFF: nothing to update, say it clearly for 2 seconds
-            // instead of a silent refresh. No bottom text.
-            root.animate().translationY(0).setDuration(240)
-                .setInterpolator(new DecelerateInterpolator()).start();
-            pullSpinner.stopSpin(); pullSpinner.setVisibility(View.GONE); pullSpinner.setAlpha(0f);
-            statusTv.setText("");
-            showPopup("Please turn your location on");
-            return;
-        }
         pullRefreshing=true;
         pullSpinner.setVisibility(View.VISIBLE);
         pullSpinner.setAlpha(1f);
         pullSpinner.startSpin();
+        root.animate().cancel();
         root.animate().translationY(dp(52)).setDuration(200)
             .setInterpolator(new DecelerateInterpolator()).start();
+        boolean locOff=!locationOn();
+        if(locOff) showPopup("Please turn your location on");
         statusTv.setText("Refreshing...");
-        // Weather from saved place immediately (parallel), location async.
+        pullPartsLeft=locOff?1:2;
+        // Saved-place weather refreshes even with location OFF.
         new Thread(new Runnable(){public void run(){
             WeatherEngine.check(MainActivity.this);
             runOnUiThread(new Runnable(){public void run(){
-                refreshUi(); endPullRefresh();
+                refreshUi(); pullPartDone();
             }});
         }}).start();
-        updateLocation(new Runnable(){public void run(){
-            new Thread(new Runnable(){public void run(){
-                WeatherEngine.check(MainActivity.this);
-                runOnUiThread(new Runnable(){public void run(){refreshUi();}});
-            }}).start();
-        }});
+        if(!locOff){
+            // updateLocation does its own weather check; no third fetch.
+            updateLocation(new Runnable(){public void run(){ pullPartDone(); }});
+        }
+    }
+    void pullPartDone(){
+        if(--pullPartsLeft<=0) endPullRefresh();
     }
     void endPullRefresh(){
         pullRefreshing=false;
@@ -411,8 +461,11 @@ public class MainActivity extends Activity{
     View topIcon(int type,String desc,View.OnClickListener click){
         PremiumViews.TopIconView v=new PremiumViews.TopIconView(this,type);
         v.setContentDescription(desc);
-        v.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
-        v.setPadding(dp(13),dp(13),dp(13),dp(13)); // 18dp visual icon in 44dp touch
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
+        v.setPadding(dp(15),dp(15),dp(15),dp(15)); // 18dp visual icon in 48dp touch
+        android.util.TypedValue rip=new android.util.TypedValue();
+        if(getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,rip,true))
+            v.setBackgroundResource(rip.resourceId);
         v.setOnClickListener(click);
         return v;
     }
@@ -465,7 +518,7 @@ public class MainActivity extends Activity{
     }
     void refreshUpdateBtn(){
         if(updateBtn==null) return;
-        if(UpdateManager.hasPending(this)){
+        if(UpdateManager.hasPending(this)&&!UpdateManager.installerLaunched(this)){
             updateBtn.setText("Update available v"+pr.getString("pendingName","")+" - Tap to update");
             updateBtn.setVisibility(View.VISIBLE);
         }else updateBtn.setVisibility(View.GONE);
@@ -476,6 +529,12 @@ public class MainActivity extends Activity{
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
+        try{
+            android.view.inputmethod.InputMethodManager imm=
+                (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+            if(imm!=null&&getCurrentFocus()!=null)
+                imm.hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
+        }catch(Exception e){}
     }
     void showPanel(ScrollView panel){
         boolean show=panel.getVisibility()!=View.VISIBLE;
@@ -483,6 +542,7 @@ public class MainActivity extends Activity{
         if(show){
             panel.setVisibility(View.VISIBLE);
             menuScrim.setVisibility(View.VISIBLE);
+            panel.animate().cancel();
             panel.setAlpha(0f); panel.setTranslationY(-dp(10));
             panel.animate().alpha(1f).translationY(0).setDuration(220)
                 .setInterpolator(new DecelerateInterpolator()).start();
@@ -504,7 +564,21 @@ public class MainActivity extends Activity{
             sb.append("\nBackground test at ").append(f.format(new Date(testAt)));
         bgInfoTv.setText(sb.toString());
     }
-    void toggleSearch(){ showPanel(searchScroll); }
+    void toggleSearch(){
+        boolean opening=searchScroll.getVisibility()!=View.VISIBLE;
+        showPanel(searchScroll);
+        if(opening&&searchInput!=null){
+            searchInput.requestFocus();
+            searchInput.postDelayed(new Runnable(){public void run(){
+                try{
+                    android.view.inputmethod.InputMethodManager imm=
+                        (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                    if(imm!=null) imm.showSoftInput(searchInput,
+                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }catch(Exception e){}
+            }},180);
+        }
+    }
     ScrollView panelShell(LinearLayout panel,int widthDp){
         ScrollView sv=new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
@@ -513,8 +587,11 @@ public class MainActivity extends Activity{
         panel.setPadding(dp(16),dp(14),dp(16),dp(16));
         sv.addView(panel);
         sv.setVisibility(View.GONE);
+        float screenDp=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int w=Math.min(widthDp,Math.max(240,(int)screenDp-28));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
-            dp(widthDp),ViewGroup.LayoutParams.WRAP_CONTENT);
+            dp(w),ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity=Gravity.TOP|Gravity.RIGHT;
         lp.setMargins(dp(14),statusBarH()+dp(56),dp(14),dp(20));
         frame.addView(sv,lp);
@@ -542,18 +619,22 @@ public class MainActivity extends Activity{
         menuPanel.addView(menuDivider());
         menuPanel.addView(menuRow("Test Alert",new View.OnClickListener(){
             public void onClick(View v){
-                WeatherEngine.notifyAlert(MainActivity.this,"Test Alert",
+                closePanels();
+                boolean sent=WeatherEngine.notifyAlert(MainActivity.this,"Test Alert",
                     "This is a test. Sudden weather changes will arrive exactly like this, with sound and popup.",9001);
-                statusTv.setText("Test notification sent.");
+                showPopup(sent?"Test notification sent":"Allow notifications first");
+                if(!sent) requestPerms();
             }}));
         menuPanel.addView(menuDivider());
         menuPanel.addView(menuRow("Background Test (10 sec)",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(at));
                 closePanels();
+                if(at<0){ showPopup("Could not set the test alarm"); return; }
+                String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(at));
+                showPopup("Background test in 10 seconds");
                 statusTv.setText("Background test in 10 seconds. Wait here, or close the app and turn the screen off. A sound + popup alert will come at "+time+"."
-                    +(Scheduler.canExact(MainActivity.this)?"":" Exact alarm is off, so it may come a little late."));
+                    +(Scheduler.canExact(MainActivity.this)?"":" Exact alarm is off, so it may come late."));
             }}));
         menuPanel.addView(menuDivider());
 
@@ -643,6 +724,7 @@ public class MainActivity extends Activity{
                     refreshUpdateBtn();
                     if("new".equals(r)){ statusTv.setText("Update available. Tap the Update banner at the top."); updLabel[0].setText("Update available - see top banner"); }
                     else if("latest".equals(r)){ statusTv.setText("You already have the newest version ("+UpdateManager.installedName(MainActivity.this)+")."); updLabel[0].setText("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
+                    else if("skip".equals(r)){ statusTv.setText("Update check already running..."); updLabel[0].setText("Checking..."); }
                     else { statusTv.setText("Update check failed: "+UpdateManager.lastError+". Check internet and try again."); updLabel[0].setText("Check failed - tap to try again"); }
                 }});
             }}).start();
@@ -659,6 +741,11 @@ public class MainActivity extends Activity{
         searchInput.setTextColor(Color.WHITE);
         searchInput.setTextSize(16);
         searchInput.setSingleLine(true);
+        searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener(){
+            public boolean onEditorAction(TextView v,int actionId,KeyEvent event){
+                searchPlace(); return true;
+            }});
         GradientDrawable ig=new GradientDrawable();
         ig.setColor(0xFF161616); ig.setCornerRadius(dp(14));
         ig.setStroke(hairline(),Color.argb(38,255,255,255));
@@ -684,7 +771,8 @@ public class MainActivity extends Activity{
     }
     void searchPlace(){
         final String q=searchInput.getText().toString().trim();
-        if(q.length()==0){ statusTv.setText("Type a place name first."); return; }
+        if(q.length()==0){ showPopup("Type a place name first"); return; }
+        final int gen=++searchGen;
         searchResults.removeAllViews();
         searchResults.addView(tv("Searching...",14,MUTED,1));
         new Thread(new Runnable(){public void run(){
@@ -698,6 +786,7 @@ public class MainActivity extends Activity{
             }catch(Exception e){ err=e.getMessage(); }
             final String ferr=err;
             runOnUiThread(new Runnable(){public void run(){
+                if(gen!=searchGen) return; // newer search wins
                 searchResults.removeAllViews();
                 if(ferr!=null||results.length()==0){
                     searchResults.addView(tv("No place found. Check the name and internet.",14,MUTED,1));
@@ -706,7 +795,8 @@ public class MainActivity extends Activity{
                 for(int i=0;i<results.length();i++){
                     final JSONObject o=results.optJSONObject(i); if(o==null) continue;
                     final String display=o.optString("display_name","");
-                    final double la=o.optDouble("lat",0), lo=o.optDouble("lon",0);
+                    final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
+                    if(display.length()==0||la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0)) continue;
                     Button b=btn(display);
                     b.setTextSize(13);
                     b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
@@ -750,6 +840,19 @@ public class MainActivity extends Activity{
             need.add(Manifest.permission.POST_NOTIFICATIONS);
         if(!need.isEmpty()) requestPermissions(need.toArray(new String[0]),101);
     }
+    public void onRequestPermissionsResult(int code,String[] perms,int[] results){
+        super.onRequestPermissionsResult(code,perms,results);
+        if(code!=101) return;
+        boolean locGranted=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
+            ||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+        if(locGranted&&pendingLocAfterPerm){
+            pendingLocAfterPerm=false;
+            updateLocation();
+        }else if(!locGranted&&pendingLocAfterPerm){
+            pendingLocAfterPerm=false;
+            showPopup("Location permission is off. Turn it on in Settings");
+        }
+    }
 
     // ---------- detail cards ----------
     LinearLayout detailCard(String title,String big,String sub,boolean compact){
@@ -786,6 +889,10 @@ public class MainActivity extends Activity{
 
     void refreshUi(){
         refreshUpdateBtn();
+        int hash=(pr.getString("uiData","")+"|"+pr.getBoolean("offline",false)
+            +"|"+pr.getString("place","")).hashCode();
+        if(hash==lastUiHash&&content.getChildCount()>0) return;
+        lastUiHash=hash;
         content.removeAllViews();
         ringView=null; heroIcon=null;
         JSONObject ui=null;
@@ -795,7 +902,9 @@ public class MainActivity extends Activity{
         if(place.matches(".*[\\u0980-\\u09FF].*")) place="Dhaka";
         if(ui==null){
             addAddress(place);
-            TextView t=tv("Loading weather. Check your internet if this stays.",15,MUTED,1);
+            boolean noLoc=!pr.contains("lat");
+            TextView t=tv(noLoc?"Turn Location ON, then tap Update Location in the menu."
+                :"Loading weather. Check your internet if this stays.",15,MUTED,1);
             t.setGravity(Gravity.CENTER); t.setPadding(dp(20),dp(30),dp(20),dp(30));
             content.addView(t);
             animateIn();
@@ -807,7 +916,9 @@ public class MainActivity extends Activity{
         JSONObject today=(daily!=null&&daily.length()>0)?daily.optJSONObject(0):null;
 
         // Address pure white above the ring (v19). No card behind the graph.
-        addAddress(ui.optString("place",place));
+        String uiPlace=ui.optString("place",place);
+        if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
+        addAddress(uiPlace);
         if(pr.getBoolean("offline",false)){
             TextView off=tv("Offline",12,MUTED,2);
             off.setGravity(Gravity.CENTER);
@@ -835,15 +946,25 @@ public class MainActivity extends Activity{
         double uv=ui.optDouble("uv",-1);
         if(uv<0&&today!=null) uv=today.optDouble("uvMax",-1);
         int aqi=ui.optInt("aqi",-1);
-        LinearLayout top4=new LinearLayout(this);
-        top4.setOrientation(LinearLayout.HORIZONTAL);
-        top4.addView(detailCard("AQI",aqi>=0?String.valueOf(aqi):"--","",true));
-        top4.addView(detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--","",true));
-        top4.addView(detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
-            windDir(ui.optDouble("windDir",0)),true));
-        top4.addView(detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
-            ui.has("dew")?"Dew "+Math.round(ui.optDouble("dew",0))+"°":"",true));
-        content.addView(top4);
+        float screenDp2=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--","",true);
+        View cUv=detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--","",true);
+        View cWind=detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
+            windDir(ui.optDouble("windDir",0)),true);
+        View cHum=detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
+            ui.has("dew")?"Dew "+Math.round(ui.optDouble("dew",0))+"°":"",true);
+        if(screenDp2<340){
+            LinearLayout r1=new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
+            r1.addView(cAqi); r1.addView(cUv); content.addView(r1);
+            LinearLayout r2=new LinearLayout(this); r2.setOrientation(LinearLayout.HORIZONTAL);
+            r2.addView(cWind); r2.addView(cHum); content.addView(r2);
+        }else{
+            LinearLayout top4=new LinearLayout(this);
+            top4.setOrientation(LinearLayout.HORIZONTAL);
+            top4.addView(cAqi); top4.addView(cUv); top4.addView(cWind); top4.addView(cHum);
+            content.addView(top4);
+        }
 
         // Pressure wide card with gauge (v19), then Visibility/Rain, Dew/Gusts.
         // Real data only, no suggestion text.
@@ -910,6 +1031,9 @@ public class MainActivity extends Activity{
         TextView placeTv=tv(place,ps,Color.WHITE,3); // pure white, clear
         placeTv.setSingleLine(true);
         placeTv.setEllipsize(TextUtils.TruncateAt.END);
+        placeTv.setGravity(Gravity.CENTER);
+        placeTv.setLayoutParams(new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         placeRow.addView(placeTv);
         content.addView(placeRow);
     }
@@ -953,6 +1077,8 @@ public class MainActivity extends Activity{
             +Math.round(ui.optDouble("tmin",temp))+"\u00B0   "+shortCond(code),15,0xFFE8E8E8,1);
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        detail.setMaxWidth(dp(ringDp-24));
         center.addView(detail);
         FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1154,81 +1280,101 @@ public class MainActivity extends Activity{
             Scheduler.schedule(MainActivity.this);
             runOnUiThread(new Runnable(){public void run(){
                 refreshUi();
-                if("alert".equals(r)) statusTv.setText("Sudden change detected. Alert sent.");
-                else if("ok".equals(r)) statusTv.setText("Check done. No sudden change, so no notification was sent.");
-                else statusTv.setText("Internet problem. Showing the last data.");
+                if("alert".equals(r)){ statusTv.setText("Sudden change detected. Alert sent."); showPopup("Sudden change - alert sent"); }
+                else if("ok".equals(r)){ statusTv.setText("Check done. No sudden change, so no notification was sent."); showPopup("No sudden change"); }
+                else if("noloc".equals(r)){ statusTv.setText("Location not set yet."); showPopup("Please turn your location on"); }
+                else { statusTv.setText("Internet problem. Showing the last data."); showPopup("Offline - showing last data"); }
             }});
         }}).start();
     }
     void updateLocation(){ updateLocation(null); }
     void updateLocation(final Runnable onDone){
-        requestPerms();
-        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
-           && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+        if(locating){ if(onDone!=null) onDone.run(); return; }
+        boolean fine=checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+        boolean coarse=checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+        if(!fine&&!coarse){
+            pendingLocAfterPerm=true;
+            requestPerms();
             showPopup("Please allow location permission");
             if(onDone!=null) onDone.run();
             return;
         }
         final LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
         boolean gps=false,net=false;
-        try{gps=lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception e){}
+        try{gps=fine&&lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception e){}
         try{net=lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);}catch(Exception e){}
         if(!gps&&!net){
             showPopup("Please turn your location on");
+            statusTv.setText("");
             if(onDone!=null) onDone.run();
             return;
         }
+        locating=true;
         statusTv.setText("Finding your location...");
         final Location[] best=new Location[1];
         final boolean[] done=new boolean[1];
         final Handler handler=new Handler(Looper.getMainLooper());
-        try{
-            String[] provs={LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER};
-            for(String prov:provs){
+        String[] provs={LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER};
+        for(String prov:provs){
+            try{
+                if(LocationManager.GPS_PROVIDER.equals(prov)&&!fine) continue;
                 Location l=lm.getLastKnownLocation(prov);
-                if(l!=null && System.currentTimeMillis()-l.getTime()<5*60*1000
+                if(l!=null && System.currentTimeMillis()-l.getTime()>=0
+                   && System.currentTimeMillis()-l.getTime()<5*60*1000
                    && l.hasAccuracy() && l.getAccuracy()<=500
                    && (best[0]==null||l.getAccuracy()<best[0].getAccuracy())) best[0]=l;
-            }
-        }catch(Exception e){}
+            }catch(Exception e){}
+        }
+        final LocationListener[] lisBox=new LocationListener[1];
         final Runnable finish=new Runnable(){public void run(){
-            if(done[0]) return; done[0]=true;
-            try{lm.removeUpdates(listener);}catch(Exception e){}
+            if(done[0]) return; done[0]=true; locating=false;
+            try{lm.removeUpdates(lisBox[0]);}catch(Exception e){}
+            if(listener==lisBox[0]) listener=null;
             final Location loc=best[0];
             if(loc==null||!loc.hasAccuracy()||loc.getAccuracy()>1000){
+                statusTv.setText("");
                 showPopup("Location not found. Try outside.");
                 if(onDone!=null) onDone.run();
                 return;
             }
             new Thread(new Runnable(){public void run(){
-                WeatherEngine.saveLocation(MainActivity.this,loc); // coords only, fast
+                WeatherEngine.saveLocation(MainActivity.this,loc);
                 WeatherEngine.check(MainActivity.this);
                 runOnUiThread(new Runnable(){public void run(){
-                    refreshUi();
+                    lastUiHash=0; refreshUi();
                     if(onDone!=null) onDone.run();
                 }});
                 WeatherEngine.updatePlaceName(MainActivity.this,loc.getLatitude(),loc.getLongitude());
                 runOnUiThread(new Runnable(){public void run(){
-                    refreshUi();
+                    lastUiHash=0; refreshUi();
                     statusTv.setText("Main location set: "+pr.getString("place",""));
                 }});
             }}).start();
         }};
-        listener=new LocationListener(){
+        lisBox[0]=new LocationListener(){
             public void onLocationChanged(Location loc){
                 if(loc==null||!loc.hasAccuracy()) return;
-                if(best[0]==null||loc.getAccuracy()<best[0].getAccuracy()) best[0]=loc;
-                if(loc.getAccuracy()<=200){ handler.removeCallbacks(finish); finish.run(); }
+                // Fresh fix beats a stale accurate one.
+                if(best[0]==null||loc.getAccuracy()<best[0].getAccuracy()
+                   ||(System.currentTimeMillis()-best[0].getTime()>2*60*1000&&loc.getAccuracy()<=500))
+                    best[0]=loc;
+                if(loc.getAccuracy()<=350){ handler.removeCallbacks(finish); finish.run(); }
             }
-            public void onStatusChanged(String p,int s,Bundle e){}
+            public void onStatusChanged(String p,int st,Bundle e){}
             public void onProviderEnabled(String p){}
-            public void onProviderDisabled(String p){}
+            public void onProviderDisabled(String p){
+                if(best[0]==null){ handler.removeCallbacks(finish); finish.run(); }
+            }
         };
-        try{
-            if(net) lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,0,0,listener,Looper.getMainLooper());
-            if(gps) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,0,0,listener,Looper.getMainLooper());
-        }catch(Exception e){
-            statusTv.setText("Location not found. Try again.");
+        listener=lisBox[0];
+        boolean any=false;
+        if(net){ try{ lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,1000,0,lisBox[0],Looper.getMainLooper()); any=true; }catch(Exception e){} }
+        if(gps){ try{ lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,lisBox[0],Looper.getMainLooper()); any=true; }catch(Exception e){} }
+        if(!any&&best[0]==null){
+            locating=false;
+            try{lm.removeUpdates(lisBox[0]);}catch(Exception e){}
+            statusTv.setText("");
+            showPopup("Location not found. Try again.");
             if(onDone!=null) onDone.run();
             return;
         }

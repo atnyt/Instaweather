@@ -8,37 +8,40 @@ public class Scheduler{
     // there is no live alarm or its time has already passed (alarm fired,
     // boot, first run).
     public static void schedule(Context ctx){
+        try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return;
         Intent i=new Intent(ctx,AlarmReceiver.class);
-        PendingIntent existing=PendingIntent.getBroadcast(ctx,2001,i,
-            PendingIntent.FLAG_NO_CREATE|PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,2001,i,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         SharedPreferences pr=ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE);
         long next=pr.getLong("nextCheckAt",0);
         long now=System.currentTimeMillis();
-        if(existing!=null && next>now+30*1000) return; // cadence already running
-        PendingIntent pi=PendingIntent.getBroadcast(ctx,2001,i,
-            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        long trigger=now+15*60*1000;
-        pr.edit().putLong("nextCheckAt",trigger).apply();
+        // Never trust PendingIntent existence: alarms are cancelled on app
+        // update / permission change while the PI survives. Always re-arm,
+        // at the stored time if it is still ahead (cadence preserved).
+        long trigger=(next>now+30*1000)?next:now+15*60*1000;
+        boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }else if(Build.VERSION.SDK_INT>=23){
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }else{
-                am.set(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.set(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }
         }catch(Exception e){
-            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}catch(Exception e2){}
+            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
         }
-        // Backup repeating alarm: if the exact one-shot chain is killed by the
-        // container/system, this keeps checks going. Duplicate checks are safe
-        // because check() is synchronized and alerts are deduplicated for 2 hours.
+        pr.edit().putLong("nextCheckAt",ok?trigger:0).apply();
+        // Backup repeating watchdog, offset so it does not duplicate the
+        // exact alarm: if the one-shot chain is killed, this revives it.
         try{
             Intent i2=new Intent(ctx,AlarmReceiver.class);
             PendingIntent pi2=PendingIntent.getBroadcast(ctx,2002,i2,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger,15*60*1000,pi2);
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+7*60*1000,30*60*1000,pi2);
+        }catch(Exception e){}
         }catch(Exception e){}
     }
 
@@ -48,25 +51,28 @@ public class Scheduler{
     // Returns the trigger time (epoch millis).
     public static long scheduleBackgroundTest(Context ctx){
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return -1;
         Intent i=new Intent(ctx,AlarmReceiver.class);
         i.setAction("com.asif.abohawa.BACKGROUND_TEST");
         i.putExtra("bgtest",true);
         PendingIntent pi=PendingIntent.getBroadcast(ctx,2003,i,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         long trigger=System.currentTimeMillis()+10*1000;
-        ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
-            .edit().putLong("bgTestAt",trigger).apply();
+        boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }else if(Build.VERSION.SDK_INT>=23){
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }else{
-                am.set(AlarmManager.RTC_WAKEUP,trigger,pi);
+                am.set(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
             }
         }catch(Exception e){
-            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}catch(Exception e2){}
+            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
         }
+        if(!ok) return -1;
+        ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
+            .edit().putLong("bgTestAt",trigger).apply();
         return trigger;
     }
     public static boolean canExact(Context ctx){

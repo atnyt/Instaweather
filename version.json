@@ -2,5 +2,5 @@
   "versionCode": 17,
   "versionName": "2.7",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.7 update banner fix: banner hides after install, recheck on resume, stale pending cleared."
+  "notes": "v2.7 full bug-fix: update banner hides after install, stale-mirror APK rejected, background chain re-arms, false alerts stopped, location/permission/pull/search/menu fixes."
 }
