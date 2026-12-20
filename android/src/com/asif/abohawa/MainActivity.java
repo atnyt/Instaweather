@@ -326,7 +326,7 @@ public class MainActivity extends Activity{
         }}).start();
     }
     protected void onResume(){
-        super.onResume(); resumed=true; startFloat();
+        super.onResume(); resumed=true; startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -995,8 +995,8 @@ public class MainActivity extends Activity{
         content.addView(pressureCard(pressure));
         content.addView(rowOf(
             detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--","",false),
-            detailCard("Rain Today",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
-                "Next 2h "+ui.optInt("rainProb",0)+"%",false)));
+            detailCard("Precipitation",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
+                shortCond(code)+" \u00B7 Next 2h "+ui.optInt("rainProb",0)+"%",false)));
         content.addView(rowOf(
             detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false),
             detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
@@ -1006,7 +1006,7 @@ public class MainActivity extends Activity{
         if(today!=null) content.addView(sunCard(daily,isDay));
 
         animateIn();
-        if(ringView!=null&&!ringSwept){ ringSwept=true; ringView.sweepIn(); }
+        if(ringView!=null){ if(!ringSwept){ ringSwept=true; ringView.sweepIn(); } ringView.startRotation(); }
         startFloat();
     }
     void animateIn(){
@@ -1063,9 +1063,12 @@ public class MainActivity extends Activity{
         TextView placeTv=tv(place,ps,Color.WHITE,3); // pure white, clear
         placeTv.setSingleLine(true);
         placeTv.setEllipsize(TextUtils.TruncateAt.END);
-        placeTv.setGravity(Gravity.CENTER);
+        placeTv.setGravity(Gravity.CENTER_VERTICAL);
+        float sd=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        placeTv.setMaxWidth(dp((int)sd-64));
         placeTv.setLayoutParams(new LinearLayout.LayoutParams(
-            0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         placeRow.addView(placeTv);
         content.addView(placeRow);
     }
@@ -1211,7 +1214,7 @@ public class MainActivity extends Activity{
             TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,Color.WHITE,3);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
-            TextView pt=tv(o.optInt("prob",0)+"% rain",10,SUB,1);
+            TextView pt=tv(o.optInt("prob",0)+"%",10,SUB,1);
             pt.setGravity(Gravity.CENTER);
             col.addView(pt);
             strip.addView(col);

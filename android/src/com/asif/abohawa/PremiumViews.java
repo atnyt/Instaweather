@@ -249,7 +249,9 @@ public class PremiumViews {
     public static class MinuteRingView extends View {
         double[] buckets=new double[4];
         float progress=1f;
-        ValueAnimator anim;
+        float sheenDeg=0f; // rotating 3D light layer ONLY; tick data fixed
+        ValueAnimator anim, rotAnim;
+        long lastRotDraw=0;
         final Paint p=paint();
         public MinuteRingView(Context c){ super(c); }
         public void setBuckets(double[] b){
@@ -270,7 +272,26 @@ public class PremiumViews {
             });
             anim.start();
         }
-        public void cancelAnim(){ if(anim!=null){ anim.cancel(); anim=null; } progress=1f; }
+        public void cancelAnim(){ if(anim!=null){ anim.cancel(); anim=null; } progress=1f; stopRotation(); }
+        // Very slow premium rotation of the light/shading layer (60s per
+        // turn). Ticks never move: NOW stays at top, minute mapping true.
+        public void startRotation(){
+            if(rotAnim!=null) return;
+            rotAnim=ValueAnimator.ofFloat(0f,360f);
+            rotAnim.setDuration(60000);
+            rotAnim.setRepeatCount(ValueAnimator.INFINITE);
+            rotAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+            rotAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
+                public void onAnimationUpdate(ValueAnimator a){
+                    sheenDeg=(Float)a.getAnimatedValue();
+                    long now=System.currentTimeMillis();
+                    if(now-lastRotDraw>=50){ lastRotDraw=now; invalidate(); } // ~20fps, no lag/battery drain
+                }
+            });
+            rotAnim.start();
+        }
+        public void stopRotation(){ if(rotAnim!=null){ rotAnim.cancel(); rotAnim=null; } }
+        protected void onDetachedFromWindow(){ stopRotation(); super.onDetachedFromWindow(); }
         double intensityAt(int minute){ // mm per 15 min, interpolated between bucket centres
             double pos=(minute+0.5)/15.0-0.5; // bucket index space, centres at 0,1,2,3
             if(pos<=0) return buckets[0];
@@ -295,6 +316,16 @@ public class PremiumViews {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             int shown=(int)Math.ceil(progress*60);
+            // 3D light layer behind ticks: soft rotating sheen arc.
+            float ringR=rOut-tickLen/2f;
+            android.graphics.RectF oval=new android.graphics.RectF(cx-ringR,cy-ringR,cx+ringR,cy+ringR);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(tickLen*1.5f);
+            p.setColor(Color.WHITE); p.setAlpha(14);
+            cv.drawArc(oval,sheenDeg-90f,110f,false,p);
+            p.setAlpha(26);
+            cv.drawArc(oval,sheenDeg-55f,45f,false,p);
+            p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             for(int i=0;i<60;i++){
                 double a=Math.toRadians(-90+i*6.0); // NOW at top, clockwise
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);

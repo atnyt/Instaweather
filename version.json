@@ -1,6 +1,6 @@
 {
-  "versionCode": 19,
-  "versionName": "2.9",
+  "versionCode": 20,
+  "versionName": "3.0",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.9 Rain legend text removed, premium black-white app icon."
+  "notes": "v3.0 Slow rotating 3D ring light, location pin close to address, status labels instead of rain text."
 }
