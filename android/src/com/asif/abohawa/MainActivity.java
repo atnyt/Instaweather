@@ -288,15 +288,27 @@ public class MainActivity extends Activity{
         refreshUi();
         if(!pr.contains("locAccuracy"))
             statusTv.setText("Your saved location may be wrong. Turn Location ON and tap \"Update Location\".");
+        UpdateManager.clearStalePending(this);
+        refreshUpdateBtn();
+        new Thread(new Runnable(){public void run(){
+            UpdateManager.check(MainActivity.this,true);
+            runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
+        }}).start();
         new Thread(new Runnable(){public void run(){
             WeatherEngine.maybeAutoUpdateLocation(MainActivity.this);
             WeatherEngine.check(MainActivity.this);
-            UpdateManager.check(MainActivity.this,true);
             runOnUiThread(new Runnable(){public void run(){refreshUi();}});
         }}).start();
     }
     protected void onResume(){
         super.onResume(); resumed=true; startFloat();
+        // Returning from the installer: the update may now be installed.
+        // Hide the banner at once if so, then recheck in the background.
+        UpdateManager.clearStalePending(this);
+        refreshUpdateBtn();
+        UpdateManager.checkOnResume(this,new Runnable(){public void run(){
+            runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
+        }});
     }
     protected void onPause(){
         super.onPause(); resumed=false;
@@ -446,7 +458,7 @@ public class MainActivity extends Activity{
         updateBtn.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
             UpdateManager.downloadAndInstall(MainActivity.this,new UpdateManager.Status(){
                 public void show(final String msg){ runOnUiThread(new Runnable(){
-                    public void run(){statusTv.setText(msg);}}); }
+                    public void run(){statusTv.setText(msg);refreshUpdateBtn();}}); }
             });
         }});
         root.addView(updateBtn);
