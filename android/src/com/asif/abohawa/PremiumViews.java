@@ -367,7 +367,7 @@ public class PremiumViews {
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                p.setTextSize(tw*0.82f); // fits inside tick width
+                p.setTextSize(tw*0.98f); // fits inside tick width
                 // Rotate so letters run along the tick (radial direction),
                 // centred on the tick: nothing spills outside the tick.
                 cv.save(); cv.rotate(90,mx,my);

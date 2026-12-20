@@ -662,7 +662,7 @@ public class WeatherEngine {
     }
     public static synchronized String check(Context ctx,boolean background){
         String r;
-        try{ r=checkInner(ctx); }catch(Exception e){ r="error"; }
+        try{ r=checkInner(ctx); }catch(Exception e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
         // Offline label in UI: true only when the last fetch really failed.
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if("error".equals(r)) offlineEmergency(ctx);
@@ -826,7 +826,7 @@ public class WeatherEngine {
             double tmax=(dMaxArr!=null&&dMaxArr.length()>0&&!dMaxArr.isNull(0))?dMaxArr.optDouble(0,temp):temp;
             double tmin=(dMinArr!=null&&dMinArr.length()>0&&!dMinArr.isNull(0))?dMinArr.optDouble(0,temp):temp;
 
-            try{ aqiThread.join(4000); }catch(Exception e){}
+            try{ aqiThread.join(1500); }catch(Exception e){}
             int aqi=aqiBox[0]; double pm25=pmBox[0];
             // A failed AQI fetch must not erase the baseline (false alerts).
             if(aqi<0) aqi=pr.getInt("lastAqi",-1);
