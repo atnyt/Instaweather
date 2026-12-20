@@ -124,7 +124,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.3 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.5 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -332,9 +332,8 @@ public class WeatherEngine {
     static String httpGetKey(String url,String key) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
-        con.setRequestProperty("User-Agent","Instaweather/3.3 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.5 (personal weather app)");
         con.setRequestProperty("Ocp-Apim-Subscription-Key",key);
-        con.setRequestProperty("Authorization","Bearer "+key);
         try{
             int rc=con.getResponseCode();
             if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
@@ -348,23 +347,71 @@ public class WeatherEngine {
     }
     // Rainbow nowcast (1km, 1-min) when an API key is saved; any failure
     // silently falls back to Open-Meteo buckets. Returns 4x15min mm or null.
+    // Official endpoint: /nowcast/v1/precip-global/{lon}/{lat} with the
+    // Ocp-Apim-Subscription-Key header; response "forecast" rows carry
+    // timestampBegin (epoch seconds) and precipRate (mm/h). Results and
+    // failures are cached 10 minutes (Rainbow updates every 10 minutes),
+    // so the 5-minute check chain uses about 4,320 calls a month, well
+    // under the 10,000 free-plan limit. Last result is kept in
+    // rainbowStatus so Settings can show whether Rainbow really answers.
     static double[] rainbowBuckets(Context ctx,double lat,double lon){
-        String key=p(ctx).getString("rainbowKey","");
+        android.content.SharedPreferences pr=p(ctx);
+        String key=pr.getString("rainbowKey","");
         if(key==null||key.length()<8) return null;
+        long now=System.currentTimeMillis();
+        long cacheAt=pr.getLong("rainbowCacheAt",0);
+        if(cacheAt>0&&now-cacheAt<10*60*1000L
+                &&Math.abs(lat-pr.getFloat("rainbowCacheLat",0))<0.02
+                &&Math.abs(lon-pr.getFloat("rainbowCacheLon",0))<0.02){
+            String cached=pr.getString("rainbowCache","");
+            if(cached==null||cached.length()==0) return null;
+            try{
+                String[] parts=cached.split(",");
+                if(parts.length!=4) return null;
+                double[] b=new double[4];
+                for(int i=0;i<4;i++) b[i]=Double.parseDouble(parts[i]);
+                return b;
+            }catch(Exception e){ return null; }
+        }
         try{
-            String url="https://api.rainbow.ai/nowcast/v1/precip-global?lat="+lat+"&lon="+lon;
+            String url="https://api.rainbow.ai/nowcast/v1/precip-global/"+lon+"/"+lat;
             JSONObject root=new JSONObject(httpGetKey(url,key));
-            JSONArray data=root.optJSONArray("data");
-            if(data==null) data=root.optJSONArray("forecast");
-            if(data==null||data.length()<15) return null;
+            JSONArray data=root.optJSONArray("forecast");
+            if(data==null||data.length()==0) throw new Exception("nodata");
             double[] b=new double[4];
-            for(int i=0;i<Math.min(60,data.length());i++){
+            long nowSec=now/1000;
+            int used=0;
+            for(int i=0;i<data.length();i++){
                 JSONObject o=data.optJSONObject(i); if(o==null) continue;
-                double rate=o.optDouble("precipRate",o.optDouble("precipitation",o.optDouble("rate",0)));
-                b[i/15]+=rate/60.0; // mm/h for 1 minute -> mm
+                long ts=o.optLong("timestampBegin",0);
+                if(ts==0) continue;
+                long minute=(ts-nowSec)/60;
+                if(minute<-1||minute>=60) continue;
+                if(minute<0) minute=0;
+                double rate=o.optDouble("precipRate",0);
+                b[(int)minute/15]+=rate/60.0; // mm/h for 1 minute -> mm
+                used++;
             }
+            if(used==0) throw new Exception("nodata");
+            pr.edit().putLong("rainbowCacheAt",now)
+                .putFloat("rainbowCacheLat",(float)lat)
+                .putFloat("rainbowCacheLon",(float)lon)
+                .putString("rainbowCache",b[0]+","+b[1]+","+b[2]+","+b[3])
+                .putString("rainbowStatus","ok")
+                .putLong("rainbowStatusAt",now).apply();
             return b;
-        }catch(Exception e){ return null; }
+        }catch(Exception e){
+            String msg=e.getMessage()==null?"":e.getMessage();
+            String status=msg.startsWith("HTTP ")?msg.substring(5)
+                :("nodata".equals(msg)?"nodata":"error");
+            pr.edit().putLong("rainbowCacheAt",now)
+                .putFloat("rainbowCacheLat",(float)lat)
+                .putFloat("rainbowCacheLon",(float)lon)
+                .putString("rainbowCache","")
+                .putString("rainbowStatus",status)
+                .putLong("rainbowStatusAt",now).apply();
+            return null;
+        }
     }
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.

@@ -657,8 +657,7 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
-        final TextView rb=tv(pr.getString("rainbowKey","").length()>0
-            ?"Rainbow nowcast: on":"Rainbow nowcast: key needed",11,SUB,1);
+        final TextView rb=tv(rainbowStatusText(),11,SUB,1);
         rb.setPadding(dp(4),dp(6),0,0);
         settingsBody.addView(menuRow("Rainbow key",new View.OnClickListener(){
             public void onClick(View v){ showRainbowKeyDialog(rb); }}));
@@ -682,6 +681,18 @@ public class MainActivity extends Activity{
     // Rainbow API key entry. The key is stored only in this phone's
     // private SharedPreferences ("rainbowKey", read by WeatherEngine).
     // It is never put in the source code or uploaded anywhere.
+    // Settings line showing whether Rainbow really answered last time,
+    // not just that a key is saved.
+    String rainbowStatusText(){
+        if(pr.getString("rainbowKey","").length()==0) return "Rainbow: key needed";
+        String st=pr.getString("rainbowStatus","");
+        if("ok".equals(st)) return "Rainbow: working";
+        if("401".equals(st)) return "Rainbow: key not accepted";
+        if("404".equals(st)||"nodata".equals(st)) return "Rainbow: no data here";
+        if("429".equals(st)) return "Rainbow: monthly limit used";
+        if(st!=null&&st.length()>0) return "Rainbow: not answering";
+        return "Rainbow: on, not checked yet";
+    }
     void showRainbowKeyDialog(final TextView status){
         final EditText input=new EditText(this);
         input.setHint(pr.getString("rainbowKey","").length()>0
@@ -701,17 +712,25 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                pr.edit().putString("rainbowKey",key).apply();
-                status.setText("Rainbow nowcast: on");
-                showPopup("Rainbow nowcast on");
+                pr.edit().putString("rainbowKey",key)
+                    .remove("rainbowCacheAt").remove("rainbowCache")
+                    .remove("rainbowStatus").remove("rainbowStatusAt").apply();
+                status.setText("Rainbow: checking...");
+                showPopup("Rainbow key saved");
                 closePanels();
                 runCheck();
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(new Runnable(){public void run(){
+                        status.setText(rainbowStatusText());
+                    }},12000);
             }});
         if(pr.getString("rainbowKey","").length()>0){
             b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
                 public void onClick(DialogInterface d,int w){
-                    pr.edit().remove("rainbowKey").apply();
-                    status.setText("Rainbow nowcast: key needed");
+                    pr.edit().remove("rainbowKey")
+                        .remove("rainbowCacheAt").remove("rainbowCache")
+                        .remove("rainbowStatus").remove("rainbowStatusAt").apply();
+                    status.setText(rainbowStatusText());
                     showPopup("Rainbow key removed");
                 }});
         }

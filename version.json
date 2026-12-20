@@ -1,6 +1,6 @@
 {
-  "versionCode": 24,
-  "versionName": "3.4",
+  "versionCode": 25,
+  "versionName": "3.5",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.4 Rainbow API key entry in Settings (key stays on phone only), rain nowcast when key is saved."
+  "notes": "v3.5 Rainbow official endpoint fix, 10-min cache (about 4320 calls/month), Settings shows whether Rainbow really answers."
 }
