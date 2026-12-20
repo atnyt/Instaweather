@@ -49,6 +49,42 @@ public class MainActivity extends Activity{
     PremiumViews.GlobeView pullSpinner;
     float pullDownX, pullDownY, pullOffset;
     boolean pulling=false, pullRefreshing=false;
+    TextView popupTv; final Handler popupHandler=new Handler(Looper.getMainLooper());
+    Runnable popupHide;
+    // Small readable popup, auto-hides after 2 seconds. B/W premium pill.
+    void showPopup(String msg){
+        if(popupTv==null){
+            popupTv=tv("",15,Color.WHITE,2);
+            popupTv.setGravity(Gravity.CENTER);
+            popupTv.setPadding(dp(20),dp(12),dp(20),dp(12));
+            GradientDrawable g=new GradientDrawable();
+            g.setColor(0xFF1C1C1C); g.setCornerRadius(dp(24));
+            g.setStroke(hairline(),Color.argb(110,255,255,255));
+            popupTv.setBackground(g); popupTv.setElevation(dp(8));
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
+            lp.setMargins(dp(24),statusBarH()+dp(64),dp(24),0);
+            frame.addView(popupTv,lp);
+        }
+        popupTv.setText(msg);
+        popupTv.setVisibility(View.VISIBLE); popupTv.setAlpha(0f);
+        popupTv.animate().alpha(1f).setDuration(160).start();
+        if(popupHide!=null) popupHandler.removeCallbacks(popupHide);
+        popupHide=new Runnable(){public void run(){
+            if(popupTv!=null) popupTv.animate().alpha(0f).setDuration(220)
+                .withEndAction(new Runnable(){public void run(){
+                    if(popupTv!=null) popupTv.setVisibility(View.GONE);}}).start();
+        }};
+        popupHandler.postDelayed(popupHide,2000);
+    }
+    boolean locationOn(){
+        try{
+            LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                ||lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        }catch(Exception e){ return false; }
+    }
 
     int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
     int hairline(){ return Math.max(1,Math.round(getResources().getDisplayMetrics().density*0.8f)); }
@@ -317,6 +353,16 @@ public class MainActivity extends Activity{
         return super.dispatchTouchEvent(e);
     }
     void startPullRefresh(){
+        if(!locationOn()){
+            // Location OFF: nothing to update, say it clearly for 2 seconds
+            // instead of a silent refresh. No bottom text.
+            root.animate().translationY(0).setDuration(240)
+                .setInterpolator(new DecelerateInterpolator()).start();
+            pullSpinner.stopSpin(); pullSpinner.setVisibility(View.GONE); pullSpinner.setAlpha(0f);
+            statusTv.setText("");
+            showPopup("Please turn your location on");
+            return;
+        }
         pullRefreshing=true;
         pullSpinner.setVisibility(View.VISIBLE);
         pullSpinner.setAlpha(1f);
@@ -340,6 +386,7 @@ public class MainActivity extends Activity{
     }
     void endPullRefresh(){
         pullRefreshing=false;
+        if("Refreshing...".equals(statusTv.getText().toString())) statusTv.setText("");
         pullSpinner.stopSpin();
         pullSpinner.setVisibility(View.GONE);
         pullSpinner.setAlpha(0f);
@@ -749,6 +796,20 @@ public class MainActivity extends Activity{
 
         // Address pure white above the ring (v19). No card behind the graph.
         addAddress(ui.optString("place",place));
+        if(pr.getBoolean("offline",false)){
+            TextView off=tv("Offline",12,MUTED,2);
+            off.setGravity(Gravity.CENTER);
+            off.setPadding(dp(12),dp(3),dp(12),dp(3));
+            GradientDrawable og=new GradientDrawable();
+            og.setColor(0xFF161616); og.setCornerRadius(dp(12));
+            og.setStroke(hairline(),Color.argb(70,255,255,255));
+            off.setBackground(og);
+            LinearLayout.LayoutParams olp=new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+            olp.gravity=Gravity.CENTER_HORIZONTAL; olp.setMargins(0,dp(2),0,dp(4));
+            off.setLayoutParams(olp);
+            content.addView(off);
+        }
         content.addView(ringSection(ui,code,isDay,temp));
 
         // 24-hour forecast
@@ -1092,7 +1153,7 @@ public class MainActivity extends Activity{
         requestPerms();
         if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
            && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-            statusTv.setText("Allow location permission first.");
+            showPopup("Please allow location permission");
             if(onDone!=null) onDone.run();
             return;
         }
@@ -1101,7 +1162,7 @@ public class MainActivity extends Activity{
         try{gps=lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception e){}
         try{net=lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);}catch(Exception e){}
         if(!gps&&!net){
-            statusTv.setText("Location is OFF. Turn Location ON and try again.");
+            showPopup("Please turn your location on");
             if(onDone!=null) onDone.run();
             return;
         }
@@ -1123,7 +1184,7 @@ public class MainActivity extends Activity{
             try{lm.removeUpdates(listener);}catch(Exception e){}
             final Location loc=best[0];
             if(loc==null||!loc.hasAccuracy()||loc.getAccuracy()>1000){
-                statusTv.setText("Location not found. Check Location is ON, go near a window or outside, and try again. Your previous location was kept.");
+                showPopup("Location not found. Try outside.");
                 if(onDone!=null) onDone.run();
                 return;
             }

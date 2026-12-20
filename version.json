@@ -1,6 +1,6 @@
 {
-  "versionCode": 15,
-  "versionName": "2.5",
+  "versionCode": 16,
+  "versionName": "2.6",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.5 background alert test now 10 seconds + last background check proof in menu."
+  "notes": "v2.6 false alerts stopped (45-min sudden window), location-off popup on pull refresh, offline label."
 }

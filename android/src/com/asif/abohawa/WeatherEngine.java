@@ -251,6 +251,8 @@ public class WeatherEngine {
     public static synchronized String check(Context ctx,boolean background){
         String r;
         try{ r=checkInner(ctx); }catch(Exception e){ r="error"; }
+        // Offline label in UI: true only when the last fetch really failed.
+        p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if(background){
             String result="alert".equals(r)?"Alert sent"
                 :"ok".equals(r)?"OK, no sudden change":"Failed (internet?)";
@@ -361,6 +363,12 @@ public class WeatherEngine {
             double lastPrecip=pr.getFloat("lastPrecip",0);
             long lastCheck=pr.getLong("lastCheck",0);
             int lastAqi=pr.getInt("lastAqi",-1);
+            // Sudden = compared with a RECENT check (<=45 min). After a long
+            // gap (app killed / phone off) the change is not proven sudden:
+            // update the baseline silently, never alert on stale comparison.
+            boolean recent=hasPrev&&lastCheck>0
+                &&System.currentTimeMillis()-lastCheck<=45*60*1000L;
+            double lastGustNext=pr.getFloat("lastGustNext",-1);
             boolean wasRaining=isRainCode(lastCode)||lastPrecip>=0.1;
             boolean nowRaining=isRainCode(code)||precip>=0.1;
 
@@ -368,30 +376,30 @@ public class WeatherEngine {
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
-            if(!nowRaining && (rainProbNext>=60||minutelyRain>=0.5||rainAmtNext>=1.0)){
+            if(!nowRaining && (rainProbNext>=70||minutelyRain>=0.5||rainAmtNext>=1.0)){
                 int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
                 alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }
-            if(nowRaining && !wasRaining && hasPrev){
+            if(nowRaining && !wasRaining && recent){
                 alerts.add(new Alert("rain_now",2,"Rain has started. Now: "+conditionBn(code)+"."));
             }
-            if(wasRaining && !nowRaining && rainProbNext<30 && hasPrev){
+            if(wasRaining && !nowRaining && rainProbNext<30 && recent){
                 alerts.add(new Alert("rain_stop",1,"Rain has stopped. Sky now: "+conditionBn(code)+"."));
             }
             if(code==65||code==82) alerts.add(new Alert("heavy_rain",3,"Heavy rain falling. Roads may flood, move carefully."));
 
-            if(hasPrev && System.currentTimeMillis()-lastCheck<6*3600*1000 && Math.abs(temp-lastTemp)>=3.0){
+            if(recent && Math.abs(temp-lastTemp)>=3.0){
                 String dir=temp>lastTemp?"risen":"dropped";
                 alerts.add(new Alert("temp_change",2,"Temperature suddenly "+dir+". Now "+Math.round(temp)+"°C, was "+Math.round(lastTemp)+"°C."));
-            } else if(Math.abs(tempIn3h-temp)>=4.0){
+            } else if(Math.abs(tempIn3h-temp)>=5.0){
                 String dir=tempIn3h>temp?"rise":"drop";
                 alerts.add(new Alert("temp_swing",1,"Temperature will suddenly "+dir+" in the next 3 hours. Now "+Math.round(temp)+"°C, later about "+Math.round(tempIn3h)+"°C."));
             }
-            if(feels>=40) alerts.add(new Alert("heat",3,"Extreme heat. Feels like "+Math.round(feels)+"°C. Drink water, avoid the sun."));
+            if(feels>=40 && (!hasPrev||pr.getFloat("lastFeels",0)<40)) alerts.add(new Alert("heat",3,"Extreme heat. Feels like "+Math.round(feels)+"°C. Drink water, avoid the sun."));
             else if(feels>=38 && (!hasPrev||pr.getFloat("lastFeels",0)<38)) alerts.add(new Alert("heat",2,"Heat suddenly increased. Feels like "+Math.round(feels)+"°C."));
 
-            if(gustNext>=50) alerts.add(new Alert("wind",3,"Stormy wind coming. Gusts about "+Math.round(gustNext)+" km/h."));
-            else if(gustNext>=40) alerts.add(new Alert("wind",2,"Strong wind suddenly. Gusts about "+Math.round(gustNext)+" km/h."));
+            if(gustNext>=50 && lastGustNext<50) alerts.add(new Alert("wind",3,"Stormy wind coming. Gusts about "+Math.round(gustNext)+" km/h."));
+            else if(gustNext>=40 && lastGustNext<40) alerts.add(new Alert("wind",2,"Strong wind suddenly. Gusts about "+Math.round(gustNext)+" km/h."));
 
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
 
@@ -473,7 +481,7 @@ public class WeatherEngine {
             ui.put("daily",ud);
             ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
               .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
-              .putInt("lastAqi",aqi).putLong("lastCheck",now)
+              .putInt("lastAqi",aqi).putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now)
               .putString("uiData",ui.toString())
               .putInt("uiCode",code).putInt("uiIsDay",cur.optInt("is_day",1))
               .apply();
