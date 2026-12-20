@@ -36,6 +36,7 @@ public class MainActivity extends Activity{
     boolean setupOpen=false;
     FrameLayout frame;
     LinearLayout menuPanel;
+    TextView bgInfoTv;
     View menuScrim;
     ScrollView menuScroll, searchScroll;
     LinearLayout searchResults;
@@ -428,7 +429,22 @@ public class MainActivity extends Activity{
                 .setInterpolator(new DecelerateInterpolator()).start();
         }
     }
-    void toggleMenu(){ showPanel(menuScroll); }
+    void toggleMenu(){ refreshBgInfo(); showPanel(menuScroll); }
+    // Small proof line in the menu: last background (15-min) check + test state.
+    void refreshBgInfo(){
+        if(bgInfoTv==null) return;
+        SharedPreferences pr2=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
+        SimpleDateFormat f=new SimpleDateFormat("hh:mm a",Locale.ENGLISH);
+        long last=pr2.getLong("lastBgCheckAt",0);
+        StringBuilder sb=new StringBuilder();
+        if(last>0) sb.append("Last background check: ").append(f.format(new Date(last)))
+            .append(" - ").append(pr2.getString("lastBgCheckResult",""));
+        else sb.append("Last background check: not yet");
+        long testAt=pr2.getLong("bgTestAt",0);
+        if(testAt>System.currentTimeMillis())
+            sb.append("\nBackground test at ").append(f.format(new Date(testAt)));
+        bgInfoTv.setText(sb.toString());
+    }
     void toggleSearch(){ showPanel(searchScroll); }
     ScrollView panelShell(LinearLayout panel,int widthDp){
         ScrollView sv=new ScrollView(this);
@@ -470,6 +486,16 @@ public class MainActivity extends Activity{
                 WeatherEngine.notifyAlert(MainActivity.this,"Test Alert",
                     "This is a test. Sudden weather changes will arrive exactly like this, with sound and popup.",9001);
                 statusTv.setText("Test notification sent.");
+            }}));
+        menuPanel.addView(menuDivider());
+        menuPanel.addView(menuRow("Background Test (16 min)",new View.OnClickListener(){
+            public void onClick(View v){
+                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
+                String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(at));
+                closePanels();
+                statusTv.setText("Background test set for "+time
+                    +". Close the app and turn the screen off. A sound + popup alert will come at "+time+"."
+                    +(Scheduler.canExact(MainActivity.this)?"":" Exact alarm is off, so it may come a little late."));
             }}));
         menuPanel.addView(menuDivider());
 
@@ -543,6 +569,11 @@ public class MainActivity extends Activity{
             }catch(Exception e){statusTv.setText("Allow Alarms & reminders in Settings.");}
         }}));
         setupBody.addView(menuDivider());
+
+        bgInfoTv=tv("",12,SUB,1);
+        bgInfoTv.setPadding(dp(23),dp(10),dp(4),dp(2));
+        menuPanel.addView(bgInfoTv);
+        refreshBgInfo();
 
         final TextView[] updLabel=new TextView[1];
         menuPanel.addView(menuRow("Check for Updates (version "+UpdateManager.installedName(this)+")",new View.OnClickListener(){public void onClick(View v){

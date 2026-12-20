@@ -89,7 +89,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/2.1 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.4 (personal weather app)");
         InputStream in=con.getInputStream();
         if("gzip".equalsIgnoreCase(con.getContentEncoding()))
             in=new java.util.zip.GZIPInputStream(in);
@@ -245,7 +245,21 @@ public class WeatherEngine {
     static class Alert{String key;int sev;String text;Alert(String k,int s,String t){key=k;sev=s;text=t;}}
 
     // Returns status string for UI. Notifies ONLY on sudden change.
-    public static synchronized String check(Context ctx){ // dual alarms must not double-notify
+    public static synchronized String check(Context ctx){ return check(ctx,false); }
+    // background=true for alarm/boot checks: log time+result so the menu can
+    // show proof the 15-minute background checks are really running.
+    public static synchronized String check(Context ctx,boolean background){
+        String r;
+        try{ r=checkInner(ctx); }catch(Exception e){ r="error"; }
+        if(background){
+            String result="alert".equals(r)?"Alert sent"
+                :"ok".equals(r)?"OK, no sudden change":"Failed (internet?)";
+            p(ctx).edit().putLong("lastBgCheckAt",System.currentTimeMillis())
+                .putString("lastBgCheckResult",result).apply();
+        }
+        return r;
+    }
+    private static String checkInner(Context ctx){
         maybeAutoUpdateLocation(ctx);
         SharedPreferences pr=p(ctx);
         double lat=pr.getFloat("lat",23.8103f);

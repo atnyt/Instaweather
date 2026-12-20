@@ -6,7 +6,7 @@ public class BootReceiver extends BroadcastReceiver{
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
         new Thread(new Runnable(){public void run(){
-            try{WeatherEngine.check(app);}catch(Exception e){}
+            try{WeatherEngine.check(app,true);}catch(Exception e){}
             pr.finish();
         }}).start();
     }
