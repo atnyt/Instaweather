@@ -42,7 +42,7 @@ public class Scheduler{
         }catch(Exception e){}
     }
 
-    // Background alert test: one exact alarm 16 minutes from now that fires
+    // Background alert test: one exact alarm 10 seconds from now that fires
     // the same sound+popup path as a real sudden-change alert. Separate
     // request code + action so it never disturbs the 15-minute check chain.
     // Returns the trigger time (epoch millis).
@@ -53,7 +53,7 @@ public class Scheduler{
         i.putExtra("bgtest",true);
         PendingIntent pi=PendingIntent.getBroadcast(ctx,2003,i,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        long trigger=System.currentTimeMillis()+16*60*1000;
+        long trigger=System.currentTimeMillis()+10*1000;
         ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
             .edit().putLong("bgTestAt",trigger).apply();
         try{

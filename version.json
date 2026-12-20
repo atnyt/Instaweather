@@ -1,6 +1,6 @@
 {
-  "versionCode": 14,
-  "versionName": "2.4",
+  "versionCode": 15,
+  "versionName": "2.5",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v2.4 background alert test (16 min) + last background check proof in menu."
+  "notes": "v2.5 background alert test now 10 seconds + last background check proof in menu."
 }

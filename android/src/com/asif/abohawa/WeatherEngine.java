@@ -89,7 +89,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/2.4 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/2.5 (personal weather app)");
         InputStream in=con.getInputStream();
         if("gzip".equalsIgnoreCase(con.getContentEncoding()))
             in=new java.util.zip.GZIPInputStream(in);

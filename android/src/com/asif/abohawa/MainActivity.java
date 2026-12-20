@@ -488,13 +488,12 @@ public class MainActivity extends Activity{
                 statusTv.setText("Test notification sent.");
             }}));
         menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Background Test (16 min)",new View.OnClickListener(){
+        menuPanel.addView(menuRow("Background Test (10 sec)",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
                 String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(at));
                 closePanels();
-                statusTv.setText("Background test set for "+time
-                    +". Close the app and turn the screen off. A sound + popup alert will come at "+time+"."
+                statusTv.setText("Background test in 10 seconds. Wait here, or close the app and turn the screen off. A sound + popup alert will come at "+time+"."
                     +(Scheduler.canExact(MainActivity.this)?"":" Exact alarm is off, so it may come a little late."));
             }}));
         menuPanel.addView(menuDivider());
