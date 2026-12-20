@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.1.0",
+  "description": "Instaweather entry module",
+  "main": "",
+  "author": "Asif",
+  "license": "",
+  "dependencies": {}
+}

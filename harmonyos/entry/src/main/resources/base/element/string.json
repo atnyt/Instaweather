@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "হঠাৎ আবহাওয়া বদলালে সাউন্ডসহ অ্যালার্ট"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Instaweather"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Instaweather"
+    },
+    {
+      "name": "location_reason",
+      "value": "তোমার এলাকার আবহাওয়া জানার জন্য একবার লোকেশন নেওয়া হবে"
+    }
+  ]
+}

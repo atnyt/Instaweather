@@ -1,0 +1,6 @@
+{
+  "versionCode": 5,
+  "versionName": "1.4",
+  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
+  "notes": "In-app auto-update যোগ হয়েছে। এরপর থেকে নতুন version অ্যাপের ভিতর থেকেই আপডেট হবে।"
+}

@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.asif.abohawa",
+    "vendor": "Asif",
+    "versionCode": 3,
+    "versionName": "1.2",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}
