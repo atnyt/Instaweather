@@ -102,6 +102,14 @@ public class MainActivity extends Activity{
         g.setStroke(hairline(),Color.argb(36,255,255,255)); // hairline white
         return g;
     }
+    GradientDrawable glassBg(){ // Apple glassy blur look: translucent, hairline edge
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(46,255,255,255),Color.argb(22,255,255,255)});
+        g.setCornerRadius(dp(22));
+        g.setStroke(hairline(),Color.argb(70,255,255,255));
+        return g;
+    }
     GradientDrawable solid(String color,int radius){
         GradientDrawable g=new GradientDrawable();
         g.setColor(Color.parseColor(color)); g.setCornerRadius(dp(radius));
@@ -703,13 +711,12 @@ public class MainActivity extends Activity{
 
         // 4-dot menu: only Salat.
         LinearLayout salatPanel=new LinearLayout(this);
-        salatPanel.addView(tv("Salat",16,Color.WHITE,3));
         salatBody=new LinearLayout(this);
         salatBody.setOrientation(LinearLayout.VERTICAL);
-        salatBody.setPadding(0,dp(6),0,0);
+        salatBody.setPadding(0,0,0,0);
         salatBody.addView(tv("Loading...",13,MUTED,1));
         salatPanel.addView(salatBody);
-        salatScroll=panelShell(salatPanel,222,Gravity.RIGHT);
+        salatScroll=panelShell(salatPanel,205,Gravity.RIGHT);
 
     }
     // Separate Settings page: pure black, small premium rows, serial.
@@ -731,6 +738,21 @@ public class MainActivity extends Activity{
         page.addView(head);
         LinearLayout cardBox=card();
         final TextView[] updLabel=new TextView[1];
+        cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
+            public void onClick(View v){ runSelfTest(); }}));
+        selfTestTv=tv("Tap Self-test to check location, internet, Rainbow, background check and notifications.",12,SUB,1);
+        selfTestTv.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(selfTestTv);
+        cardBox.addView(menuDivider());
+        TextView safeLab=label("Safe"); safeLab.setPadding(dp(4),dp(10),0,0);
+        cardBox.addView(safeLab);
+        final TextView rb=tv(rainbowStatusText(),12,SUB,1);
+        rainbowStatusTv=rb;
+        cardBox.addView(menuRow("Rainbow key",new View.OnClickListener(){
+            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
+        rb.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(rb);
+        cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
             updLabel[0].setText("Checking...");
             new Thread(new Runnable(){public void run(){
@@ -747,19 +769,6 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
-        cardBox.addView(menuDivider());
-        final TextView rb=tv(rainbowStatusText(),12,SUB,1);
-        rainbowStatusTv=rb;
-        cardBox.addView(menuRow("Rainbow key",new View.OnClickListener(){
-            public void onClick(View v){ showRainbowKeyDialog(rb); }}));
-        rb.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(rb);
-        cardBox.addView(menuDivider());
-        cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
-            public void onClick(View v){ runSelfTest(); }}));
-        selfTestTv=tv("Tap Self-test to check location, internet, Rainbow, background check and notifications.",12,SUB,1);
-        selfTestTv.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(selfTestTv);
         page.addView(cardBox);
         LinearLayout info=card();
         info.addView(label("Last alert"));
@@ -933,26 +942,26 @@ public class MainActivity extends Activity{
             LinearLayout row=new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(2),dp(3),dp(2),dp(3));
+            row.setPadding(dp(1),dp(2),dp(1),dp(2));
             // small waqt icon: sunrise / sun / sun / sunset / moon
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             if(i==0) iv.setSunrise();
             else if(i==3) iv.setSunset();
             else if(i==4) iv.set(0,0);
             else iv.set(0,1);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(22),dp(22)));
+            iv.setLayoutParams(new LinearLayout.LayoutParams(dp(18),dp(18)));
             row.addView(iv);
-            TextView name=tv((next?"\u25CF ":"")+parts[0],14,next?Color.WHITE:MUTED,next?3:1);
+            TextView name=tv((next?"\u25CF ":"")+parts[0],13,next?Color.WHITE:MUTED,next?3:1);
             name.setPadding(dp(7),0,0,0);
             name.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
             row.addView(name);
             LinearLayout times=new LinearLayout(this);
             times.setOrientation(LinearLayout.VERTICAL);
             times.setGravity(Gravity.RIGHT);
-            TextView st=tv(fmtHm(parts[1]),14,next?Color.WHITE:MUTED,next?3:1);
+            TextView st=tv(fmtHm(parts[1]),13,next?Color.WHITE:MUTED,next?3:1);
             st.setGravity(Gravity.RIGHT); times.addView(st);
             if(parts.length>=3){
-                TextView en=tv("ends "+fmtHm(parts[2]),13,MUTED,2);
+                TextView en=tv("ends "+fmtHm(parts[2]),12,MUTED,2);
                 en.setGravity(Gravity.RIGHT); times.addView(en);
             }
             row.addView(times);
@@ -968,16 +977,16 @@ public class MainActivity extends Activity{
     }
     void buildSearch(){
         LinearLayout panel=new LinearLayout(this);
-        panel.addView(tv("Search / Route",18,Color.WHITE,3));
+        panel.addView(tv("Search / Route",15,Color.WHITE,3));
         // Small premium mode toggle: Set route (default) or Search place.
         LinearLayout modes=new LinearLayout(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         modes.setPadding(0,dp(8),0,0);
-        modeRouteTv=tv("Set route",13,Color.WHITE,3);
-        modeSearchTv=tv("Search place",13,SUB,1);
+        modeRouteTv=tv("Set route",12,Color.WHITE,3);
+        modeSearchTv=tv("Search place",12,SUB,1);
         for(TextView mt:new TextView[]{modeRouteTv,modeSearchTv}){
             mt.setGravity(Gravity.CENTER);
-            mt.setPadding(dp(10),dp(7),dp(10),dp(7));
+            mt.setPadding(dp(8),dp(5),dp(8),dp(5));
             mt.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
             modes.addView(mt);
         }
@@ -1014,7 +1023,7 @@ public class MainActivity extends Activity{
         searchInput.setHint("Place name, e.g. Munshiganj");
         searchInput.setHintTextColor(SUB);
         searchInput.setTextColor(Color.WHITE);
-        searchInput.setTextSize(16);
+        searchInput.setTextSize(14);
         searchInput.setSingleLine(true);
         searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener(){
@@ -1022,27 +1031,42 @@ public class MainActivity extends Activity{
                 searchPlace(); return true;
             }});
         GradientDrawable ig=new GradientDrawable();
-        ig.setColor(0xFF161616); ig.setCornerRadius(dp(14));
+        ig.setColor(Color.argb(34,255,255,255)); ig.setCornerRadius(dp(16));
         ig.setStroke(hairline(),Color.argb(38,255,255,255));
         searchInput.setBackground(ig);
-        searchInput.setPadding(dp(14),dp(12),dp(14),dp(12));
+        searchInput.setPadding(dp(12),dp(9),dp(12),dp(9));
+        LinearLayout searchRow=new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchInput.setLayoutParams(new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        searchRow.addView(searchInput);
+        PremiumViews.TopIconView pinBtn=new PremiumViews.TopIconView(
+            this,PremiumViews.TopIconView.PIN);
+        pinBtn.setContentDescription("Current location");
+        pinBtn.setPadding(dp(9),dp(9),dp(9),dp(9));
+        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(38),dp(38)));
+        pinBtn.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){closePanels();updateLocation();}});
+        searchRow.addView(pinBtn);
         LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        ilp.setMargins(0,dp(10),0,dp(4));
-        searchInput.setLayoutParams(ilp);
-        panel.addView(searchInput);
+        ilp.setMargins(0,dp(8),0,dp(2));
+        searchRow.setLayoutParams(ilp);
+        panel.addView(searchRow);
+        TextView curLoc=tv("Current location",11,SUB,1);
+        curLoc.setGravity(Gravity.RIGHT); curLoc.setPadding(0,0,dp(2),0);
+        curLoc.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){closePanels();updateLocation();}});
+        panel.addView(curLoc);
         Button go=btn("Search");
         go.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){searchPlace();}});
         panel.addView(go);
-        Button mine=btn("Use My Current Location");
-        mine.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){closePanels();updateLocation();}});
-        panel.addView(mine);
         searchResults=new LinearLayout(this);
         searchResults.setOrientation(LinearLayout.VERTICAL);
         panel.addView(searchResults);
-        searchScroll=panelShell(panel,320);
+        searchScroll=panelShell(panel,320); panel.setBackground(glassBg());
     }
     void refreshRouteLines(){
         if(routeInfoTv!=null){
