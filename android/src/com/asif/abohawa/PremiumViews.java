@@ -249,7 +249,8 @@ public class PremiumViews {
     public static class MinuteRingView extends View {
         double[] buckets=new double[4];
         float progress=1f;
-        float sheenDeg=0f; // rotating 3D light layer ONLY; tick data fixed
+        float sheenDeg=0f; // rotating 3D light layer
+        float ringDeg=0f; // whole graph rotates very slowly, data rotates together
         ValueAnimator anim, rotAnim;
         long lastRotDraw=0;
         final Paint p=paint();
@@ -283,7 +284,7 @@ public class PremiumViews {
             rotAnim.setInterpolator(new android.view.animation.LinearInterpolator());
             rotAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
-                    sheenDeg=(Float)a.getAnimatedValue();
+                    sheenDeg=(Float)a.getAnimatedValue(); ringDeg=sheenDeg/3f; // 180s per full turn, premium slow
                     long now=System.currentTimeMillis();
                     if(now-lastRotDraw>=50){ lastRotDraw=now; invalidate(); } // ~20fps, no lag/battery drain
                 }
@@ -310,7 +311,7 @@ public class PremiumViews {
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float cx=w/2f, cy=h/2f;
-            float rOut=Math.min(w,h)/2f-4f;
+            float rOut=Math.min(w,h)/2f-10f; // room for NOW dot
             float tickLen=rOut*0.16f;
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
@@ -327,7 +328,7 @@ public class PremiumViews {
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             for(int i=0;i<60;i++){
-                double a=Math.toRadians(-90+i*6.0); // NOW at top, clockwise
+                double a=Math.toRadians(-90+ringDeg+i*6.0); // NOW tick + data rotate together, clockwise order true
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
@@ -344,6 +345,12 @@ public class PremiumViews {
                 cv.drawLine(cx+cos*(rOut-len), cy+sin*(rOut-len),
                             cx+cos*rOut, cy+sin*rOut, p);
             }
+            // NOW marker: small white dot outside the longer NOW tick, so
+            // the current minute stays identifiable while the ring turns.
+            double na=Math.toRadians(-90+ringDeg);
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
+            cv.drawCircle(cx+(float)Math.cos(na)*(rOut+6f),cy+(float)Math.sin(na)*(rOut+6f),
+                Math.max(2.5f,rOut*0.018f),p);
             p.setAlpha(255);
         }
     }

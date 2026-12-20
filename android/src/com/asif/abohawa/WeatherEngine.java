@@ -122,9 +122,9 @@ public class WeatherEngine {
 
     static String httpGet(String url) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
-        con.setConnectTimeout(6000); con.setReadTimeout(8000);
+        con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/2.8 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.1 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -146,6 +146,20 @@ public class WeatherEngine {
             try{if(in!=null)in.close();}catch(Exception e){}
             try{con.disconnect();}catch(Exception e){}
         }
+    }
+
+    // Retry once with a short pause: a single dropped connection in the
+    // background must not fail the whole 15-minute check.
+    static String httpGetRetry(String url) throws Exception{
+        Exception last=null;
+        for(int attempt=0;attempt<3;attempt++){
+            try{ return httpGet(url); }
+            catch(Exception e){
+                last=e;
+                if(attempt<2){ try{ Thread.sleep(1500L*(attempt+1)); }catch(Exception ie){} }
+            }
+        }
+        throw last;
     }
 
     // If location permission + provider on and moved >2km, update main location.
@@ -282,7 +296,7 @@ public class WeatherEngine {
         try{
             String url="https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat="+lat+"&lon="+lon
                 +"&zoom=14&addressdetails=1&accept-language=en";
-            JSONObject root=new JSONObject(httpGet(url));
+            JSONObject root=new JSONObject(httpGetRetry(url));
             JSONObject addr=root.optJSONObject("address");
             if(addr!=null){
                 String area=addr.optString("suburb","");
@@ -343,7 +357,7 @@ public class WeatherEngine {
         Thread aqiThread=new Thread(new Runnable(){public void run(){
             try{
                 String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+lat+"&longitude="+lon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
-                JSONObject acur=new JSONObject(httpGet(aurl)).optJSONObject("current");
+                JSONObject acur=new JSONObject(httpGetRetry(aurl)).optJSONObject("current");
                 if(acur!=null&&!acur.isNull("us_aqi")) aqiBox[0]=acur.optInt("us_aqi",-1);
                 if(acur!=null&&!acur.isNull("pm2_5")) pmBox[0]=acur.optDouble("pm2_5",-1);
             }catch(Exception e){}
@@ -355,7 +369,7 @@ public class WeatherEngine {
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
-            JSONObject root=new JSONObject(httpGet(url));
+            JSONObject root=new JSONObject(httpGetRetry(url));
             JSONObject cur=root.optJSONObject("current");
             if(cur==null||cur.isNull("temperature_2m")||cur.isNull("weather_code")
                ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")

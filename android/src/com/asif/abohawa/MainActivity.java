@@ -38,7 +38,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll;
+    ScrollView menuScroll, searchScroll, salatScroll;
+    LinearLayout salatBody;
     LinearLayout searchResults;
     EditText searchInput;
     PremiumViews.MinuteRingView ringView;
@@ -60,11 +61,9 @@ public class MainActivity extends Activity{
         if(popupTv==null){
             popupTv=tv("",15,Color.WHITE,2);
             popupTv.setGravity(Gravity.CENTER);
-            popupTv.setPadding(dp(20),dp(12),dp(20),dp(12));
-            GradientDrawable g=new GradientDrawable();
-            g.setColor(0xFF1C1C1C); g.setCornerRadius(dp(24));
-            g.setStroke(hairline(),Color.argb(110,255,255,255));
-            popupTv.setBackground(g); popupTv.setElevation(dp(8));
+            popupTv.setPadding(dp(8),dp(4),dp(8),dp(4));
+            popupTv.setBackground(null); // normal text only, no box
+            popupTv.setShadowLayer(dp(3),0,dp(1),Color.BLACK);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
@@ -312,7 +311,7 @@ public class MainActivity extends Activity{
 
         refreshUi();
         if(!pr.contains("locAccuracy"))
-            statusTv.setText("Your saved location may be wrong. Turn Location ON and tap \"Update Location\".");
+            statusTv.setText("Turn Location ON and pull down to refresh.");
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         new Thread(new Runnable(){public void run(){
@@ -342,6 +341,7 @@ public class MainActivity extends Activity{
     }
     public void onBackPressed(){
         if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+           ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
             closePanels(); return;
         }
@@ -370,6 +370,7 @@ public class MainActivity extends Activity{
     // Nothing visible before the pull (no icon, no text).
     public boolean dispatchTouchEvent(MotionEvent e){
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
+            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
         if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
         switch(e.getActionMasked()){
@@ -493,14 +494,14 @@ public class MainActivity extends Activity{
         bar.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(48)));
         bar.addView(topIcon(PremiumViews.TopIconView.MENU,"Menu",
-            new View.OnClickListener(){public void onClick(View v){toggleMenu();}}));
+            new View.OnClickListener(){public void onClick(View v){toggleSettings();}}));
         View spacer=new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0,1,1));
         bar.addView(spacer);
         bar.addView(topIcon(PremiumViews.TopIconView.SEARCH,"Search place",
             new View.OnClickListener(){public void onClick(View v){toggleSearch();}}));
-        bar.addView(topIcon(PremiumViews.TopIconView.DOTS,"Options",
-            new View.OnClickListener(){public void onClick(View v){toggleMenu();}}));
+        bar.addView(topIcon(PremiumViews.TopIconView.DOTS,"Salat",
+            new View.OnClickListener(){public void onClick(View v){toggleSalat();}}));
         root.addView(bar);
     }
     void buildBottom(){
@@ -544,6 +545,7 @@ public class MainActivity extends Activity{
     // ---------- panels (4-dot / menu / search) ----------
     void closePanels(){
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
+        if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
         try{
@@ -565,7 +567,8 @@ public class MainActivity extends Activity{
                 .setInterpolator(new DecelerateInterpolator()).start();
         }
     }
-    void toggleMenu(){ refreshBgInfo(); showPanel(menuScroll); }
+    void toggleSettings(){ showPanel(menuScroll); }
+    void toggleSalat(){ showPanel(salatScroll); loadSalat(); }
     // Small proof line in the menu: last background (15-min) check + test state.
     void refreshBgInfo(){
         if(bgInfoTv==null) return;
@@ -596,12 +599,13 @@ public class MainActivity extends Activity{
             }},180);
         }
     }
-    ScrollView panelShell(LinearLayout panel,int widthDp){
+    ScrollView panelShell(LinearLayout panel,int widthDp){ return panelShell(panel,widthDp,Gravity.RIGHT); }
+    ScrollView panelShell(LinearLayout panel,int widthDp,int side){
         ScrollView sv=new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(cardBg());
-        panel.setPadding(dp(16),dp(14),dp(16),dp(16));
+        panel.setPadding(dp(14),dp(10),dp(14),dp(12));
         sv.addView(panel);
         sv.setVisibility(View.GONE);
         float screenDp=getResources().getDisplayMetrics().widthPixels
@@ -609,145 +613,137 @@ public class MainActivity extends Activity{
         int w=Math.min(widthDp,Math.max(240,(int)screenDp-28));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
             dp(w),ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity=Gravity.TOP|Gravity.RIGHT;
+        lp.gravity=Gravity.TOP|side;
         lp.setMargins(dp(14),statusBarH()+dp(56),dp(14),dp(20));
         frame.addView(sv,lp);
         return sv;
     }
     void buildMenu(){
         menuScrim=new View(this);
-        menuScrim.setBackgroundColor(Color.argb(170,0,0,0));
+        menuScrim.setBackgroundColor(Color.argb(150,0,0,0));
         menuScrim.setVisibility(View.GONE);
         menuScrim.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();}});
         frame.addView(menuScrim,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 3-line menu: small compact panel, only Settings -> Update.
         menuPanel=new LinearLayout(this);
-        menuPanel.addView(tv("Instaweather",20,Color.WHITE,3));
-        menuPanel.addView(tv("Version "+UpdateManager.installedName(this),13,SUB,1));
-        menuScroll=panelShell(menuPanel,304);
-
-        menuPanel.addView(menuRow("Update Location",new View.OnClickListener(){
-            public void onClick(View v){closePanels();updateLocation();}}));
-        menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Check Now",new View.OnClickListener(){
-            public void onClick(View v){closePanels();runCheck();}}));
-        menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Test Alert",new View.OnClickListener(){
+        final LinearLayout settingsBody=new LinearLayout(this);
+        settingsBody.setOrientation(LinearLayout.VERTICAL);
+        settingsBody.setVisibility(View.GONE);
+        menuPanel.addView(menuRow("Settings",new View.OnClickListener(){
             public void onClick(View v){
-                closePanels();
-                boolean sent=WeatherEngine.notifyAlert(MainActivity.this,"Test Alert",
-                    "This is a test. Sudden weather changes will arrive exactly like this, with sound and popup.",9001);
-                showPopup(sent?"Test notification sent":"Allow notifications first");
-                if(!sent) requestPerms();
+                boolean open=settingsBody.getVisibility()!=View.VISIBLE;
+                settingsBody.setVisibility(open?View.VISIBLE:View.GONE);
             }}));
-        menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Background Test (10 sec)",new View.OnClickListener(){
-            public void onClick(View v){
-                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                closePanels();
-                if(at<0){ showPopup("Could not set the test alarm"); return; }
-                String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(at));
-                showPopup("Background test in 10 seconds");
-                statusTv.setText("Background test in 10 seconds. Wait here, or close the app and turn the screen off. A sound + popup alert will come at "+time+"."
-                    +(Scheduler.canExact(MainActivity.this)?"":" Exact alarm is off, so it may come late."));
-            }}));
-        menuPanel.addView(menuDivider());
-
-        final LinearLayout setupBody=new LinearLayout(this);
-        setupBody.setOrientation(LinearLayout.VERTICAL);
-        setupBody.setVisibility(View.GONE);
-        menuPanel.addView(menuRow("Huawei Setup",new View.OnClickListener(){
-            public void onClick(View v){
-                setupOpen=!setupOpen;
-                setupBody.setVisibility(setupOpen?View.VISIBLE:View.GONE);
-            }}));
-        menuPanel.addView(menuDivider());
-        menuPanel.addView(setupBody);
-
-        LinearLayout setup=card();
-        setup.addView(tv("So the phone never kills this app:\n\n"
-            +"1. Allow notifications. Keep Gentle notifications OFF.\n"
-            +"2. App launch: turn Manage automatically OFF, then Auto-launch, Secondary launch and Run in background all ON.\n"
-            +"3. Battery: Unrestricted.\n"
-            +"4. Allow Exact alarm so checks happen on time.\n"
-            +"5. Turn Location ON once and update it. After that Location can stay OFF. When you go somewhere new with Location ON, the place updates by itself.\n"
-            +"6. Do not swipe the app away from Recent apps.",
-            15,Color.WHITE,1));
-        setupBody.addView(setup);
-
-        setupBody.addView(menuRow("Notification Settings",new View.OnClickListener(){public void onClick(View v){
-            try{
-                Intent i=new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
-                i.putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());
-                startActivity(i);
-            }catch(Exception e){openAppInfo();}
-        }}));
-        setupBody.addView(menuDivider());
-
-        setupBody.addView(menuRow("App Launch Settings",new View.OnClickListener(){public void onClick(View v){
-            String[][] comps={
-                {"com.huawei.systemmanager","com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                {"com.huawei.systemmanager","com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"},
-                {"com.huawei.systemmanager","com.huawei.systemmanager.optimize.process.ProtectActivity"}
-            };
-            for(String[] c:comps){
-                try{
-                    Intent i=new Intent();
-                    i.setComponent(new ComponentName(c[0],c[1]));
-                    startActivity(i);
-                    statusTv.setText("Find Instaweather here. Manage automatically OFF, all three ON.");
-                    return;
-                }catch(Exception e){}
-            }
-            statusTv.setText("Could not open directly. Go to Settings > Battery > App launch.");
-            openAppInfo();
-        }}));
-        setupBody.addView(menuDivider());
-
-        setupBody.addView(menuRow("Battery Unrestricted",new View.OnClickListener(){public void onClick(View v){
-            try{
-                Intent i=new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:"+getPackageName()));
-                startActivity(i);
-            }catch(Exception e){openAppInfo();}
-        }}));
-        setupBody.addView(menuDivider());
-
-        setupBody.addView(menuRow("Exact Alarm Permission",new View.OnClickListener(){public void onClick(View v){
-            try{
-                if(Build.VERSION.SDK_INT>=31){
-                    Intent i=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:"+getPackageName()));
-                    startActivity(i);
-                }else statusTv.setText("No separate exact alarm permission needed on this phone.");
-            }catch(Exception e){statusTv.setText("Allow Alarms & reminders in Settings.");}
-        }}));
-        setupBody.addView(menuDivider());
-
-        bgInfoTv=tv("",12,SUB,1);
-        bgInfoTv.setPadding(dp(4),dp(10),dp(4),dp(2));
-        menuPanel.addView(bgInfoTv);
-        refreshBgInfo();
-
+        menuPanel.addView(settingsBody);
         final TextView[] updLabel=new TextView[1];
-        menuPanel.addView(menuRow("Check for Updates (version "+UpdateManager.installedName(this)+")",new View.OnClickListener(){public void onClick(View v){
-            statusTv.setText("Checking for updates...");
+        settingsBody.addView(menuDivider());
+        settingsBody.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
             updLabel[0].setText("Checking...");
             new Thread(new Runnable(){public void run(){
                 final String r=UpdateManager.check(MainActivity.this,true);
                 runOnUiThread(new Runnable(){public void run(){
                     refreshUpdateBtn();
-                    if("new".equals(r)){ statusTv.setText("Update available. Tap the Update banner at the top."); updLabel[0].setText("Update available - see top banner"); }
-                    else if("latest".equals(r)){ statusTv.setText("You already have the newest version ("+UpdateManager.installedName(MainActivity.this)+")."); updLabel[0].setText("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
-                    else if("skip".equals(r)){ statusTv.setText("Update check already running..."); updLabel[0].setText("Checking..."); }
-                    else { statusTv.setText("Update check failed: "+UpdateManager.lastError+". Check internet and try again."); updLabel[0].setText("Check failed - tap to try again"); }
+                    if("new".equals(r)){ updLabel[0].setText("Update available"); statusTv.setText("Update available. Tap the Update banner at the top."); }
+                    else if("latest".equals(r)){ updLabel[0].setText("Update"); showPopup("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
+                    else if("skip".equals(r)){ updLabel[0].setText("Checking..."); }
+                    else { updLabel[0].setText("Update"); showPopup("Update check failed. Check internet."); }
                 }});
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
+        TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
+        ver.setPadding(dp(4),dp(6),0,0);
+        settingsBody.addView(ver);
+        menuScroll=panelShell(menuPanel,210,Gravity.LEFT);
 
+        // 4-dot menu: only Salat.
+        LinearLayout salatPanel=new LinearLayout(this);
+        salatPanel.addView(tv("Salat",16,Color.WHITE,3));
+        salatBody=new LinearLayout(this);
+        salatBody.setOrientation(LinearLayout.VERTICAL);
+        salatBody.setPadding(0,dp(6),0,0);
+        salatBody.addView(tv("Loading...",13,MUTED,1));
+        salatPanel.addView(salatBody);
+        salatScroll=panelShell(salatPanel,230,Gravity.RIGHT);
+    }
+    // Prayer times for the saved location from Aladhan (Karachi method,
+    // Hanafi Asr - standard for Bangladesh). Cached per day + place.
+    void loadSalat(){
+        final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
+        final String place=pr.getString("place","Dhaka");
+        final String today=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH).format(new Date());
+        final String cacheKey=today+"|"+String.format(Locale.US,"%.3f,%.3f",lat,lon);
+        String cached=pr.getString("salatCache","");
+        if(cached.startsWith(cacheKey+"\n")){
+            showSalat(place,cached.substring(cacheKey.length()+1));
+            return;
+        }
+        salatBody.removeAllViews();
+        salatBody.addView(tv("Loading...",13,MUTED,1));
+        new Thread(new Runnable(){public void run(){
+            String out=null;
+            try{
+                String url="https://api.aladhan.com/v1/timings/"+today
+                    +"?latitude="+lat+"&longitude="+lon+"&method=1&school=1";
+                JSONObject t=new JSONObject(WeatherEngine.httpGetRetry(url))
+                    .getJSONObject("data").getJSONObject("timings");
+                String[] names={"Fajr","Dhuhr","Asr","Maghrib","Isha"};
+                StringBuilder sb=new StringBuilder();
+                for(String n:names){
+                    String v=t.optString(n,"");
+                    if(v.length()>5) v=v.substring(0,5);
+                    if(sb.length()>0) sb.append("\n");
+                    sb.append(n).append(" ").append(v);
+                }
+                out=sb.toString();
+                pr.edit().putString("salatCache",cacheKey+"\n"+out).apply();
+            }catch(Exception e){}
+            final String fout=out;
+            runOnUiThread(new Runnable(){public void run(){
+                if(fout!=null) showSalat(place,fout);
+                else{
+                    salatBody.removeAllViews();
+                    salatBody.addView(tv("Could not load. Check internet.",13,MUTED,1));
+                }
+            }});
+        }}).start();
+    }
+    void showSalat(String place,String data){
+        salatBody.removeAllViews();
+        TextView pl=tv(place,12,SUB,1);
+        pl.setPadding(0,0,0,dp(4)); pl.setSingleLine(true);
+        pl.setEllipsize(TextUtils.TruncateAt.END);
+        salatBody.addView(pl);
+        String nowHm=new SimpleDateFormat("HH:mm",Locale.ENGLISH).format(new Date());
+        String[] lines=data.split("\n");
+        int nextIdx=-1;
+        for(int i=0;i<lines.length;i++){
+            String[] parts=lines[i].split(" ");
+            if(parts.length==2&&parts[1].compareTo(nowHm)>0){ nextIdx=i; break; }
+        }
+        for(int i=0;i<lines.length;i++){
+            String[] parts=lines[i].split(" ");
+            if(parts.length!=2) continue;
+            LinearLayout row=new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(dp(2),dp(5),dp(2),dp(5));
+            boolean next=i==nextIdx;
+            TextView name=tv((next?"\u25CF ":"")+parts[0],14,next?Color.WHITE:MUTED,next?3:1);
+            name.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+            row.addView(name);
+            row.addView(tv(fmtHm(parts[1]),14,next?Color.WHITE:MUTED,next?3:1));
+            salatBody.addView(row);
+            if(i<lines.length-1) salatBody.addView(menuDivider());
+        }
+    }
+    String fmtHm(String hm){
+        try{
+            return new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                .format(new SimpleDateFormat("HH:mm",Locale.ENGLISH).parse(hm));
+        }catch(Exception e){ return hm; }
     }
     void buildSearch(){
         LinearLayout panel=new LinearLayout(this);
@@ -830,7 +826,7 @@ public class MainActivity extends Activity{
                             WeatherEngine.check(MainActivity.this);
                             runOnUiThread(new Runnable(){public void run(){
                                 refreshUi();
-                                statusTv.setText("Showing weather for "+place+". Tap Update Location to go back to your own place.");
+                                statusTv.setText("Showing weather for "+place+". Pull down to go back to your own place.");
                             }});
                         }}).start();
                     }});
@@ -924,7 +920,7 @@ public class MainActivity extends Activity{
         if(ui==null){
             addAddress(place);
             boolean noLoc=!pr.contains("lat");
-            TextView t=tv(noLoc?"Turn Location ON, then tap Update Location in the menu."
+            TextView t=tv(noLoc?"Turn Location ON, then pull down to refresh."
                 :"Loading weather. Check your internet if this stays.",15,MUTED,1);
             t.setGravity(Gravity.CENTER); t.setPadding(dp(20),dp(30),dp(20),dp(30));
             content.addView(t);
