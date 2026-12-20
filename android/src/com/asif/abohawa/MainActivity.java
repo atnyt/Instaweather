@@ -11,6 +11,7 @@ import android.location.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
+import android.text.*;
 import android.text.TextUtils;
 import android.view.*;
 import android.view.animation.DecelerateInterpolator;
@@ -54,7 +55,9 @@ public class MainActivity extends Activity{
     int pullPointerId=-1, pullPartsLeft=0;
     boolean locating=false, pendingLocAfterPerm=false;
     int searchGen=0; int lastUiHash=0;
-    boolean routeMode=true; TextView modeRouteTv, modeSearchTv;
+    boolean routeMode=true; TextView modeRouteTv, modeSearchTv, departPill;
+    LinearLayout recentBox; final Handler searchHandler=new Handler(Looper.getMainLooper());
+    Runnable liveRunnable;
     static final java.util.Map<String,Typeface> TF_CACHE=new java.util.HashMap<>();
     TextView popupTv; final Handler popupHandler=new Handler(Looper.getMainLooper());
     Runnable popupHide;
@@ -1022,119 +1025,123 @@ public class MainActivity extends Activity{
                 .format(new SimpleDateFormat("HH:mm",Locale.ENGLISH).parse(hm));
         }catch(Exception e){ return hm; }
     }
+    GradientDrawable pillBg(boolean selected){
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            selected?new int[]{Color.argb(92,255,255,255),Color.argb(58,255,255,255)}
+                    :new int[]{Color.argb(40,255,255,255),Color.argb(20,255,255,255)});
+        g.setCornerRadius(dp(18));
+        g.setStroke(hairline(),Color.argb(selected?110:55,255,255,255));
+        return g;
+    }
+    TextView modePill(String text){
+        TextView t=tv(text,12,Color.WHITE,2);
+        t.setGravity(Gravity.CENTER); t.setSingleLine(true);
+        t.setPadding(dp(4),dp(8),dp(4),dp(8));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
+        lp.setMargins(dp(3),0,dp(3),0); t.setLayoutParams(lp);
+        return t;
+    }
     void buildSearch(){
-        // Separate full page (not an overlay): nothing underneath can
-        // show through or overlap. Glassy card inside, small font.
+        // Separate full page. ONE full-width Apple-glass search bar:
+        // Search place | Route | Departure pills inside it, input and
+        // blue location icon (no text) inside it too. Balanced gaps.
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(BLACK);
-        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        page.setPadding(dp(12),statusBarH()+dp(10),dp(12),dp(28));
         LinearLayout head=new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back=tv("\u2039",30,Color.WHITE,1);
-        back.setPadding(0,0,dp(14),dp(4));
+        TextView back=tv("\u2039",28,Color.WHITE,1);
+        back.setPadding(dp(2),0,dp(12),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();}});
         head.addView(back);
-        head.addView(tv("Search / Route",22,Color.WHITE,3));
+        head.addView(tv("Search / Route",19,Color.WHITE,3));
         page.addView(head);
-        LinearLayout panel=new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(glassBg());
-        panel.setPadding(dp(14),dp(12),dp(14),dp(14));
-        LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(
+        LinearLayout bar=new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setBackground(glassBg());
+        bar.setPadding(dp(8),dp(10),dp(8),dp(10));
+        LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.setMargins(0,dp(8),0,0); panel.setLayoutParams(plp);
-        page.addView(panel);
-        // Small premium mode toggle: Set route (default) or Search place.
-        LinearLayout modes=new LinearLayout(this);
-        modes.setOrientation(LinearLayout.HORIZONTAL);
-        modes.setPadding(0,dp(8),0,0);
-        modeRouteTv=tv("Set route",12,Color.WHITE,3);
-        modeSearchTv=tv("Search place",12,SUB,1);
-        for(TextView mt:new TextView[]{modeRouteTv,modeSearchTv}){
-            mt.setGravity(Gravity.CENTER);
-            mt.setPadding(dp(8),dp(5),dp(8),dp(5));
-            mt.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-            modes.addView(mt);
-        }
-        modeRouteTv.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){setSearchMode(true);}});
+        blp.setMargins(0,dp(10),0,0); bar.setLayoutParams(blp);
+        page.addView(bar);
+        LinearLayout pills=new LinearLayout(this);
+        pills.setOrientation(LinearLayout.HORIZONTAL);
+        modeSearchTv=modePill("Search place");
+        modeRouteTv=modePill("Route");
+        departPill=modePill("Departure");
         modeSearchTv.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){setSearchMode(false);}});
-        panel.addView(modes);
-        routeInfoTv=tv("",12,MUTED,1);
-        routeInfoTv.setPadding(0,dp(6),0,0); routeInfoTv.setSingleLine(true);
-        routeInfoTv.setEllipsize(TextUtils.TruncateAt.END);
-        panel.addView(routeInfoTv);
-        LinearLayout depRow=new LinearLayout(this);
-        depRow.setOrientation(LinearLayout.HORIZONTAL);
-        depRow.setGravity(Gravity.CENTER_VERTICAL);
-        departTv=tv("",13,Color.WHITE,2);
-        departTv.setPadding(0,dp(8),0,dp(4));
-        departTv.setLayoutParams(new LinearLayout.LayoutParams(
-            0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        departTv.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ pickDeparture(); }});
-        depRow.addView(departTv);
-        TextView depClear=tv("Clear",12,SUB,1);
-        depClear.setPadding(dp(10),dp(8),0,dp(4));
-        depClear.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){
+        modeRouteTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){setSearchMode(true);}});
+        departPill.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){pickDeparture();}});
+        departPill.setOnLongClickListener(new View.OnLongClickListener(){
+            public boolean onLongClick(View v){
                 pr.edit().remove("routeDepartAt").remove("departAlertFor").apply();
-                refreshRouteLines(); showPopup("Departure time cleared");
+                refreshRouteLines(); showPopup("Departure time cleared"); return true;
             }});
-        depRow.addView(depClear);
-        panel.addView(depRow);
-        refreshRouteLines();
+        pills.addView(modeSearchTv); pills.addView(modeRouteTv); pills.addView(departPill);
+        bar.addView(pills);
+        LinearLayout inputRow=new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams irlp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        irlp.setMargins(dp(3),dp(10),dp(3),0); inputRow.setLayoutParams(irlp);
         searchInput=new EditText(this);
-        searchInput.setHint("Place name, e.g. Munshiganj");
+        searchInput.setHint("Search place");
         searchInput.setHintTextColor(SUB);
         searchInput.setTextColor(Color.WHITE);
-        searchInput.setTextSize(14);
+        searchInput.setTextSize(15);
         searchInput.setSingleLine(true);
+        searchInput.setBackground(null);
+        searchInput.setPadding(dp(8),dp(8),dp(4),dp(8));
         searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener(){
             public boolean onEditorAction(TextView v,int actionId,KeyEvent event){
-                searchPlace(); return true;
+                searchPlace(false); return true;
             }});
-        GradientDrawable ig=new GradientDrawable();
-        ig.setColor(Color.argb(34,255,255,255)); ig.setCornerRadius(dp(16));
-        ig.setStroke(hairline(),Color.argb(38,255,255,255));
-        searchInput.setBackground(ig);
-        searchInput.setPadding(dp(12),dp(9),dp(12),dp(9));
-        LinearLayout searchRow=new LinearLayout(this);
-        searchRow.setOrientation(LinearLayout.HORIZONTAL);
-        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchInput.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence c,int a,int b,int d){}
+            public void onTextChanged(CharSequence c,int a,int b,int d){}
+            public void afterTextChanged(Editable e){
+                if(liveRunnable!=null) searchHandler.removeCallbacks(liveRunnable);
+                final String q=e.toString().trim();
+                if(q.length()<2){ searchResults.removeAllViews(); refreshRecent(); return; }
+                liveRunnable=new Runnable(){public void run(){ searchPlace(true); }};
+                searchHandler.postDelayed(liveRunnable,450);
+            }});
         searchInput.setLayoutParams(new LinearLayout.LayoutParams(
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        searchRow.addView(searchInput);
+        inputRow.addView(searchInput);
         PremiumViews.TopIconView pinBtn=new PremiumViews.TopIconView(
             this,PremiumViews.TopIconView.PIN);
+        pinBtn.setTint(0xFF2F7CFF); // blue location icon, no text
         pinBtn.setContentDescription("Current location");
-        pinBtn.setPadding(dp(9),dp(9),dp(9),dp(9));
-        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(38),dp(38)));
+        pinBtn.setPadding(dp(7),dp(7),dp(7),dp(7));
+        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(42),dp(42)));
         pinBtn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();updateLocation();}});
-        searchRow.addView(pinBtn);
-        LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        ilp.setMargins(0,dp(8),0,dp(2));
-        searchRow.setLayoutParams(ilp);
-        panel.addView(searchRow);
-        TextView curLoc=tv("Current location",11,SUB,1);
-        curLoc.setGravity(Gravity.RIGHT); curLoc.setPadding(0,0,dp(2),0);
-        curLoc.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){closePanels();updateLocation();}});
-        panel.addView(curLoc);
-        Button go=btn("Search");
-        go.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){searchPlace();}});
-        panel.addView(go);
+        inputRow.addView(pinBtn);
+        bar.addView(inputRow);
+        routeInfoTv=tv("",12,MUTED,1);
+        routeInfoTv.setPadding(dp(6),dp(10),dp(6),0); routeInfoTv.setSingleLine(true);
+        routeInfoTv.setEllipsize(TextUtils.TruncateAt.END);
+        page.addView(routeInfoTv);
         searchResults=new LinearLayout(this);
         searchResults.setOrientation(LinearLayout.VERTICAL);
-        panel.addView(searchResults);
+        page.addView(searchResults);
+        recentBox=new LinearLayout(this);
+        recentBox.setOrientation(LinearLayout.VERTICAL);
+        page.addView(recentBox);
+        setSearchMode(true);
+        refreshRouteLines();
+        refreshRecent();
         searchScroll=new ScrollView(this);
         searchScroll.setBackgroundColor(BLACK);
         searchScroll.setVerticalScrollBarEnabled(false);
@@ -1144,6 +1151,95 @@ public class MainActivity extends Activity{
         frame.addView(searchScroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
+    void saveRecent(String place,double la,double lo){
+        try{
+            JSONArray old=new JSONArray(pr.getString("recentPlaces","[]"));
+            JSONArray out=new JSONArray();
+            JSONObject n=new JSONObject(); n.put("name",place); n.put("lat",la); n.put("lon",lo);
+            out.put(n);
+            for(int i=0;i<old.length()&&out.length()<6;i++){
+                JSONObject o=old.optJSONObject(i);
+                if(o!=null&&!place.equals(o.optString("name",""))) out.put(o);
+            }
+            pr.edit().putString("recentPlaces",out.toString()).apply();
+        }catch(Exception e){}
+    }
+    void refreshRecent(){
+        if(recentBox==null) return;
+        recentBox.removeAllViews();
+        try{
+            JSONArray arr=new JSONArray(pr.getString("recentPlaces","[]"));
+            if(arr.length()==0) return;
+            TextView h=tv("Recent",12,SUB,3);
+            h.setPadding(dp(6),dp(14),0,dp(4)); recentBox.addView(h);
+            for(int i=0;i<arr.length();i++){
+                final JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                final String name=o.optString("name","");
+                final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
+                if(name.length()==0) continue;
+                LinearLayout row=new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(glassBg());
+                row.setPadding(dp(14),dp(10),dp(6),dp(10));
+                LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.setMargins(0,dp(4),0,0); row.setLayoutParams(rlp);
+                TextView nm=tv(name,14,Color.WHITE,1);
+                nm.setSingleLine(true); nm.setEllipsize(TextUtils.TruncateAt.END);
+                nm.setLayoutParams(new LinearLayout.LayoutParams(
+                    0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                nm.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){selectPlace(name,la,lo);}});
+                row.addView(nm);
+                TextView del=tv("\u00D7",17,SUB,1); // small delete icon at the side
+                del.setGravity(Gravity.CENTER);
+                del.setLayoutParams(new LinearLayout.LayoutParams(dp(34),dp(34)));
+                del.setContentDescription("Delete "+name);
+                del.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){
+                        try{
+                            JSONArray cur=new JSONArray(pr.getString("recentPlaces","[]"));
+                            JSONArray out=new JSONArray();
+                            for(int j=0;j<cur.length();j++){
+                                JSONObject x=cur.optJSONObject(j);
+                                if(x!=null&&!name.equals(x.optString("name",""))) out.put(x);
+                            }
+                            pr.edit().putString("recentPlaces",out.toString()).apply();
+                        }catch(Exception e){}
+                        refreshRecent();
+                    }});
+                row.addView(del);
+                recentBox.addView(row);
+            }
+        }catch(Exception e){}
+    }
+    void selectPlace(final String place,final double la,final double lo){
+        saveRecent(place,la,lo);
+        if(routeMode){
+            WeatherEngine.saveRoute(MainActivity.this,la,lo,place);
+            closePanels();
+            statusTv.setText("Route set to "+place+". Checking route weather...");
+            new Thread(new Runnable(){public void run(){
+                WeatherEngine.check(MainActivity.this);
+                runOnUiThread(new Runnable(){public void run(){
+                    refreshUi();
+                    statusTv.setText("Route to "+place+" is on. Emergency updates will come first.");
+                }});
+            }}).start();
+            return;
+        }
+        WeatherEngine.saveManualPlace(MainActivity.this,la,lo,place);
+        closePanels();
+        statusTv.setText("Place set: "+place+". Loading weather...");
+        new Thread(new Runnable(){public void run(){
+            WeatherEngine.check(MainActivity.this);
+            runOnUiThread(new Runnable(){public void run(){
+                refreshUi();
+                statusTv.setText("Showing weather for "+place+". Pull down to go back to your own place.");
+            }});
+        }}).start();
+    }
     void refreshRouteLines(){
         if(routeInfoTv!=null){
             String rn=pr.getString("routeName","");
@@ -1151,12 +1247,11 @@ public class MainActivity extends Activity{
                 ?"Route: "+pr.getString("place","")+" \u2192 "+rn:"");
             routeInfoTv.setVisibility(rn.length()>0?View.VISIBLE:View.GONE);
         }
-        if(departTv!=null){
+        if(departPill!=null){
             long dep=pr.getLong("routeDepartAt",0);
             if(dep>System.currentTimeMillis())
-                departTv.setText("Departure: "+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
-                    .format(new Date(dep))+"  \u203A");
-            else departTv.setText("Set departure time  \u203A");
+                departPill.setText(new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(dep)));
+            else departPill.setText("Departure");
         }
     }
     // Departure time: emergency alert before leaving if the route
@@ -1191,15 +1286,19 @@ public class MainActivity extends Activity{
     }
     void setSearchMode(boolean route){
         routeMode=route;
-        if(modeRouteTv!=null){ modeRouteTv.setTextColor(route?Color.WHITE:SUB); }
-        if(modeSearchTv!=null){ modeSearchTv.setTextColor(route?SUB:Color.WHITE); }
+        if(modeRouteTv!=null){ modeRouteTv.setBackground(pillBg(route));
+            modeRouteTv.setTextColor(route?Color.WHITE:SUB); }
+        if(modeSearchTv!=null){ modeSearchTv.setBackground(pillBg(!route));
+            modeSearchTv.setTextColor(route?SUB:Color.WHITE); }
+        if(departPill!=null) departPill.setBackground(pillBg(false));
+        if(searchInput!=null) searchInput.setHint(route?"Route destination":"Search place");
     }
-    void searchPlace(){
+    void searchPlace(final boolean live){
         final String q=searchInput.getText().toString().trim();
-        if(q.length()==0){ showPopup("Type a place name first"); return; }
+        if(q.length()==0){ if(!live) showPopup("Type a place name first"); return; }
         final int gen=++searchGen;
         searchResults.removeAllViews();
-        searchResults.addView(tv("Searching...",14,MUTED,1));
+        if(!live) searchResults.addView(tv("Searching...",14,MUTED,1));
         new Thread(new Runnable(){public void run(){
             final JSONArray results=new JSONArray();
             String err=null;
@@ -1214,7 +1313,7 @@ public class MainActivity extends Activity{
                 if(gen!=searchGen) return; // newer search wins
                 searchResults.removeAllViews();
                 if(ferr!=null||results.length()==0){
-                    searchResults.addView(tv("No place found. Check the name and internet.",14,MUTED,1));
+                    if(!live) searchResults.addView(tv("No place found. Check the name and internet.",14,MUTED,1));
                     return;
                 }
                 for(int i=0;i<results.length();i++){
@@ -1231,29 +1330,7 @@ public class MainActivity extends Activity{
                     b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
                         String[] parts=display.split(",");
                         String place=parts.length>=2?parts[0].trim()+", "+parts[1].trim():display;
-                        if(routeMode){
-                            WeatherEngine.saveRoute(MainActivity.this,la,lo,place);
-                            closePanels();
-                            statusTv.setText("Route set to "+place+". Checking route weather...");
-                            new Thread(new Runnable(){public void run(){
-                                WeatherEngine.check(MainActivity.this);
-                                runOnUiThread(new Runnable(){public void run(){
-                                    refreshUi();
-                                    statusTv.setText("Route to "+place+" is on. Emergency updates will come first.");
-                                }});
-                            }}).start();
-                            return;
-                        }
-                        WeatherEngine.saveManualPlace(MainActivity.this,la,lo,place);
-                        closePanels();
-                        statusTv.setText("Place set: "+place+". Loading weather...");
-                        new Thread(new Runnable(){public void run(){
-                            WeatherEngine.check(MainActivity.this);
-                            runOnUiThread(new Runnable(){public void run(){
-                                refreshUi();
-                                statusTv.setText("Showing weather for "+place+". Pull down to go back to your own place.");
-                            }});
-                        }}).start();
+                        selectPlace(place,la,lo);
                     }});
                     searchResults.addView(b);
                 }

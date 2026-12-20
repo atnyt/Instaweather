@@ -1,6 +1,6 @@
 {
-  "versionCode": 30,
-  "versionName": "3.10",
+  "versionCode": 31,
+  "versionName": "3.11",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.10 Pill live from cloud cover across models, never false CLEAR. Settings Safe is its own option opening a separate Safe page with Rainbow API key. Search/Route is a separate glassy page, no overlap. Salat panel shorter. Graph dot tick size unchanged, rain drop and Rain inside it."
+  "notes": "v3.11 Full-width glass search bar: Search place, Route and Departure pills inside, blue location icon, live suggestions, Recent with delete. Sky status from 8-model trimmed cloud blend plus real METAR station observation, mist/cloudy no longer shows Mostly Clear."
 }

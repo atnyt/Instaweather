@@ -393,16 +393,17 @@ public class PremiumViews {
     // ---------- clean top-bar icons (no circle / blur behind) ----------
     public static class TopIconView extends View {
         public static final int MENU=0, SEARCH=1, DOTS=2, PIN=3, PLUS=4;
-        int type;
+        int type; int tint=Color.WHITE;
         final Paint p=paint();
         public TopIconView(Context c,int type){ super(c); this.type=type; }
+        public void setTint(int c){ tint=c; invalidate(); }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             // Respect padding: 44dp touch target, only ~18dp visual glyph.
             float cx=w/2f, cy=h/2f;
             float u=Math.min(w-getPaddingLeft()-getPaddingRight(),h-getPaddingTop()-getPaddingBottom());
             if(u<=0) u=Math.min(w,h);
-            p.setColor(Color.WHITE);
+            p.setColor(tint);
             if(type==MENU){
                 // three lines, middle one ending in a small arrowhead (v7)
                 p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);

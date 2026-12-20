@@ -416,7 +416,7 @@ public class WeatherEngine {
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.
     static double[] modelBlend(final double lat,final double lon){
-        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless"};
+        final String[] models={"ecmwf_ifs025","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global"};
         final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
         final boolean[] ok=new boolean[models.length];
         Thread[] th=new Thread[models.length];
@@ -441,7 +441,7 @@ public class WeatherEngine {
         for(Thread t:th){ try{ t.join(7000); }catch(Exception e){} }
         List<Double> temps=new ArrayList<>(), precs=new ArrayList<>(), gusts=new ArrayList<>();
         int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0, cloudyVotes=0;
-        double cloudSum=0; int cloudN=0;
+        List<Double> clouds=new ArrayList<>();
         for(int i=0;i<models.length;i++) if(ok[i]){
             n++; temps.add(vals[i][0]); precs.add(vals[i][2]); gusts.add(vals[i][3]);
             int c=(int)vals[i][1];
@@ -449,15 +449,61 @@ public class WeatherEngine {
             if(c==65||c==82) heavyVotes++;
             if(isRainCode(c)) rainVotes++;
             if(c==3) cloudyVotes++;
-            if(vals[i][4]>=0){ cloudSum+=vals[i][4]; cloudN++; }
+            if(vals[i][4]>=0) clouds.add(vals[i][4]);
         }
         if(n<2) return null;
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
         double medT=temps.get(temps.size()/2);
         if(temps.get(temps.size()-1)-temps.get(0)>7) medT=Double.NaN; // models disagree: keep main
         double codeVote=thunderVotes>=2?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
-        double cloudMean=cloudN>0?cloudSum/cloudN:-1;
+        // Trimmed mean: drop lowest+highest cloud outlier (one model
+        // saying 0% or 100% alone must not flip the sky status).
+        double cloudMean=-1;
+        if(!clouds.isEmpty()){
+            Collections.sort(clouds);
+            int lo=clouds.size()>=6?1:0, hi=clouds.size()>=6?clouds.size()-1:clouds.size();
+            double sum=0; for(int i=lo;i<hi;i++) sum+=clouds.get(i);
+            cloudMean=sum/(hi-lo);
+        }
         return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n,cloudMean,cloudyVotes};
+    }
+
+    // Real station observation (METAR, aviationweather.gov, no key):
+    // nearest airport within 90 km, obs under 90 min old. Returns
+    // {skyCode 0-3 or -1, fog 1/0}. This is measured sky, not a model,
+    // so mist/cloudy nights stop showing Mostly Clear.
+    static double[] metarSky(final double lat,final double lon){
+        final double[] out={-1,0};
+        Thread t=new Thread(new Runnable(){public void run(){
+            try{
+                String url="https://aviationweather.gov/api/data/metar?bbox="
+                    +String.format(Locale.ENGLISH,"%.2f,%.2f,%.2f,%.2f",
+                        lat-0.9,lon-0.9,lat+0.9,lon+0.9)+"&format=json";
+                JSONArray arr=new JSONArray(httpGet(url));
+                double best=1e9; JSONObject bestO=null;
+                for(int i=0;i<arr.length();i++){
+                    JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                    double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
+                    if(!validLatLon(la,lo)) continue;
+                    float[] d=new float[1];
+                    android.location.Location.distanceBetween(lat,lon,la,lo,d);
+                    long obs=o.optLong("obsTime",0)*1000L;
+                    if(obs>0&&System.currentTimeMillis()-obs>90L*60*1000) continue;
+                    if(d[0]<best){ best=d[0]; bestO=o; }
+                }
+                if(bestO==null||best>90000) return;
+                String cover=bestO.optString("cover","");
+                if(cover.equals("CLR")||cover.equals("SKC")||cover.equals("NSC")) out[0]=0;
+                else if(cover.equals("FEW")) out[0]=1;
+                else if(cover.equals("SCT")) out[0]=2;
+                else if(cover.equals("BKN")||cover.equals("OVC")) out[0]=3;
+                String wx=bestO.optString("wxString","");
+                double visMi=bestO.optDouble("visib",99);
+                if((wx.contains("FG")||wx.contains("BR"))&&visMi<3.1) out[1]=1;
+            }catch(Exception e){}
+        }}); t.start();
+        try{ t.join(6000); }catch(Exception e){}
+        return out;
     }
     // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
     // cloudy sky never shows CLEAR just because one model said code 0.
@@ -682,6 +728,13 @@ public class WeatherEngine {
                 }
             }
             if(code<=3&&cloudCover>=0) code=cloudCode(code,cloudCover);
+            // Measured station sky wins over model sky (never over rain).
+            if(code<=3){
+                double[] ms=metarSky(lat,lon);
+                if(ms[1]==1) code=45; // mist/fog observed nearby
+                else if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
+                else if(ms[0]==3) code=3;
+            }
 
             JSONObject hourly=root.optJSONObject("hourly");
             if(hourly==null) hourly=new JSONObject();
