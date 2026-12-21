@@ -519,6 +519,20 @@ public class SelfCheck{
            &&(Boolean)due.invoke(null,tNow,0L,23.56,90.53,0.0,0.0,false),
            "sync throttle 10min same place, moved/forced goes");
 
+        // v3.39 ServerWatch pure decision.
+        Class<?> sw=Class.forName("com.asif.abohawa.ServerWatch");
+        Method isDown=sw.getDeclaredMethod("isDown",boolean.class,long.class,long.class);
+        isDown.setAccessible(true);
+        ok(!(Boolean)isDown.invoke(null,true,30L,120L),"server healthy hb30 run120");
+        ok((Boolean)isDown.invoke(null,true,91L,120L),"server down hb91");
+        ok((Boolean)isDown.invoke(null,false,-1L,-1L),"server down unreachable");
+        ok((Boolean)isDown.invoke(null,true,-1L,721L),"server down no hb run721");
+        ok(!(Boolean)isDown.invoke(null,true,-1L,300L),"server ok rollout no hb run300");
+        Method jl=sw.getDeclaredMethod("jsonLong",String.class,String.class);
+        jl.setAccessible(true);
+        ok((Long)jl.invoke(null,"{\"heartbeatAgeSec\":42,\"x\":1}","heartbeatAgeSec")==42L,"jsonLong 42");
+        ok((Long)jl.invoke(null,"{\"heartbeatAgeSec\":null}","heartbeatAgeSec")==-1L,"jsonLong null -1");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

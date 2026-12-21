@@ -757,7 +757,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -790,8 +790,16 @@ public class WeatherEngine {
     // on screen, auto-refresh retries); background keeps 3 attempts
     // so a dropped connection does not fail the whole check.
     static String httpGetRetry(String url,int attempts) throws Exception{
+        return httpGetRetry(url,attempts,0);
+    }
+    // Total-time bound: attempts unchanged, but a slow drip cannot
+    // hold foreground pull / broadcast goAsync without limit.
+    static String httpGetRetry(String url,int attempts,long budgetMs) throws Exception{
         Exception last=null;
+        long start=System.currentTimeMillis();
         for(int attempt=0;attempt<attempts;attempt++){
+            if(budgetMs>0&&attempt>0
+                    &&System.currentTimeMillis()-start>budgetMs) break;
             try{ return httpGet(url); }
             catch(Exception e){
                 last=e;
@@ -821,7 +829,7 @@ public class WeatherEngine {
             try{ n=Integer.parseInt(c.substring(11)); }catch(Exception e){}
         }
         if(!googleUnderCap(n)) return false;
-        pr.edit().putString(pref,day+":"+(n+1)).apply();
+        pr.edit().putString(pref,day+":"+(n+1)).commit(); // counter: no recount after process death
         return true;
     }
     static int googleCallsToday(SharedPreferences pr,String pref){
@@ -856,7 +864,7 @@ public class WeatherEngine {
         String key=pr.getString("googleDemoKey","");
         if(key==null||key.length()<8) return false;
         long now=System.currentTimeMillis();
-        if(!force&&now-pr.getLong("googleVoteAt",0)<30*60*1000L
+        if(!force&&now>=pr.getLong("googleVoteAt",0)&&now-pr.getLong("googleVoteAt",0)<30*60*1000L
                 &&Math.abs(lat-pr.getFloat("googleVoteLat",0))<0.02
                 &&Math.abs(lon-pr.getFloat("googleVoteLon",0))<0.02){
             try{
@@ -911,7 +919,7 @@ public class WeatherEngine {
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(8000); con.setReadTimeout(10000);
         con.setRequestProperty("Accept-Encoding","gzip");
-        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
         con.setRequestProperty("X-Goog-Api-Key",key);
         if(fieldMask!=null) con.setRequestProperty("X-Goog-FieldMask",fieldMask);
         if(body!=null){
@@ -1014,7 +1022,17 @@ public class WeatherEngine {
             if(k.startsWith("alert_")||k.startsWith("alertsev_")
                ||k.startsWith("serverAlert_")) ed.remove(k);
         ed.remove("serverAlertId").remove("serverAlertType")
-          .remove("serverAlertAt").remove("serverAlertDelivered");
+          .remove("serverAlertAt").remove("serverAlertDelivered")
+          .remove("serverAlertIds");
+        // Old place UI must not look fresh at the new place.
+        try{
+            String uiS=pr.getString("uiData","");
+            if(uiS.length()>0){
+                JSONObject ui=new JSONObject(uiS);
+                ui.put("fetchedAt",0);
+                ed.putString("uiData",ui.toString());
+            }
+        }catch(Exception e){}
     }
     static boolean movedFar(SharedPreferences pr,double lat,double lon){
         if(!pr.contains("lat")) return true;
@@ -1169,7 +1187,7 @@ public class WeatherEngine {
     static String httpGetKey(String url,String key) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
-        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
+        con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
         con.setRequestProperty("Ocp-Apim-Subscription-Key",key);
         try{
             int rc=con.getResponseCode();
@@ -1219,7 +1237,7 @@ public class WeatherEngine {
         if(key==null||key.length()<8) return null;
         long now=System.currentTimeMillis();
         long cacheAt=pr.getLong("rainbowCacheAt",0);
-        if(cacheAt>0&&now-cacheAt<10*60*1000L
+        if(cacheAt>0&&now>=cacheAt&&now-cacheAt<10*60*1000L
                 &&Math.abs(lat-pr.getFloat("rainbowCacheLat",0))<0.02
                 &&Math.abs(lon-pr.getFloat("rainbowCacheLon",0))<0.02){
             String cached=pr.getString("rainbowCache","");
@@ -1314,11 +1332,18 @@ public class WeatherEngine {
                 }catch(Exception e){}
             }}); th[i].start();
         }
-        for(Thread t:th){ try{ t.join(4000); }catch(Exception e){} }
+        // One total deadline (not 4s per model = 36s worst case);
+        // only finished threads are read, never a half-written row.
+        long blendDeadline=System.currentTimeMillis()+4000;
+        for(Thread t:th){
+            long wait=blendDeadline-System.currentTimeMillis();
+            if(wait<=0) break;
+            try{ t.join(wait); }catch(Exception e){}
+        }
         List<Double> temps=new ArrayList<>(), precs=new ArrayList<>(), gusts=new ArrayList<>();
         int thunderVotes=0, heavyVotes=0, rainVotes=0, n=0, cloudyVotes=0;
         List<Double> clouds=new ArrayList<>();
-        for(int i=0;i<models.length;i++) if(ok[i]){
+        for(int i=0;i<models.length;i++) if(ok[i]&&!th[i].isAlive()){
             n++; temps.add(vals[i][0]); precs.add(vals[i][2]); gusts.add(vals[i][3]);
             int c=(int)vals[i][1];
             if(isThunder(c)) thunderVotes++;
@@ -1379,7 +1404,8 @@ public class WeatherEngine {
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
-        return out;
+        // Still running = no vote yet; never read a half-written out.
+        return t.isAlive()?new double[]{-1,0}:out;
     }
     // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
     // cloudy sky never shows CLEAR just because one model said code 0.
@@ -1404,7 +1430,7 @@ public class WeatherEngine {
     static double[] extraSkyVote(Context ctx,final double lat,final double lon){
         final SharedPreferences pr=p(ctx);
         long now=System.currentTimeMillis();
-        if(now-pr.getLong("extraVoteAt",0)<10*60*1000L
+        if(now>=pr.getLong("extraVoteAt",0)&&now-pr.getLong("extraVoteAt",0)<10*60*1000L
                 &&Math.abs(lat-pr.getFloat("extraVoteLat",0))<0.02
                 &&Math.abs(lon-pr.getFloat("extraVoteLon",0))<0.02){
             String c=pr.getString("extraVoteCache","");
@@ -1449,13 +1475,17 @@ public class WeatherEngine {
                     Location.distanceBetween(lat,lon,sla,slo,d);
                     if(d[0]>60000) continue;
                     String id=props.optString("wigos_station_identifier","");
+                    if(id.length()==0) id="geo:"+Math.round(sla*1000)+","+Math.round(slo*1000);
                     double[] st=stations.get(id);
-                    if(st==null||rep>st[1]){ st=new double[]{d[0],rep,-1,-1,0}; stations.put(id,st); }
-                    if(rep<st[1]) continue; // only the station's newest report
-                    if(name.equals("horizontal_visibility")&&!props.isNull("value"))
-                        st[2]=props.optDouble("value",-1);
-                    else if(name.equals("cloud_cover_total")&&!props.isNull("value"))
-                        st[3]=props.optDouble("value",-1);
+                    if(st==null){ st=new double[]{d[0],0,-1,-1,0,0,0}; stations.put(id,st); }
+                    // Per-field newest wins: a newer report carrying
+                    // only one field must not wipe the other field.
+                    if(name.equals("horizontal_visibility")&&!props.isNull("value")
+                            &&rep>=st[5]){ st[2]=props.optDouble("value",-1); st[5]=rep;
+                        st[1]=Math.max(st[1],rep); }
+                    else if(name.equals("cloud_cover_total")&&!props.isNull("value")
+                            &&rep>=st[6]){ st[3]=props.optDouble("value",-1); st[6]=rep;
+                        st[1]=Math.max(st[1],rep); }
                     else if(name.equals("present_weather")
                             &&props.optString("description","").toUpperCase(Locale.ENGLISH).contains("FOG"))
                         st[4]=1;
@@ -1466,7 +1496,7 @@ public class WeatherEngine {
                 if(best==null){ pr.edit().putString("bmdStatus","nodata").apply(); return; }
                 if(best[3]>=0) src[0][0]=cloudCode(0,best[3]);
                 src[0][1]=best[2];
-                if(best[2]>=0&&best[2]<1000) src[0][2]=1;
+                if((best[2]>=0&&best[2]<1000)||best[4]==1) src[0][2]=1;
                 bmdFreshNear[0]=best[0]<=40000
                     &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
                 pr.edit().putString("bmdStatus","ok").apply();
@@ -1520,6 +1550,14 @@ public class WeatherEngine {
             if(wait<=0) break;
             try{ t.join(wait); }catch(Exception e){}
         }
+        boolean anyPending=false;
+        for(Thread t:th) if(t.isAlive()) anyPending=true;
+        // Pending source = no vote this round (never read its row
+        // while its thread may still be writing it).
+        for(int i=0;i<th.length;i++) if(th[i].isAlive()){
+            src[i][0]=-1; src[i][1]=-1; src[i][2]=0;
+            if(i==0) bmdFreshNear[0]=false;
+        }
         int fogVotes=0;
         for(double[] v:src) if(v[2]==1) fogVotes++;
         double fog=(fogVotes>=2||(src[0][2]==1&&bmdFreshNear[0]))?1:0;
@@ -1530,9 +1568,12 @@ public class WeatherEngine {
         if(src[0][0]>=0) sky=src[0][0];
         double agreed=googleAgreedSky(new double[]{src[1][0],src[2][0],src[3][0]});
         if(agreed>=0) sky=Math.max(sky,agreed);
-        pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
-            .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
-            .putString("extraVoteCache",sky+","+fog).apply();
+        // Partial result (slow source still running) is used now
+        // but never cached, so its vote is not lost for 10 min.
+        if(!anyPending)
+            pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
+                .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
+                .putString("extraVoteCache",sky+","+fog).apply();
         return new double[]{sky,fog};
     }
     // Route weather (destination + midpoint if far). Same emergency rules
@@ -1553,6 +1594,7 @@ public class WeatherEngine {
         pts.add(new double[]{rLat,rLon});
         if(d[0]>15000) pts.add(new double[]{(homeLat+rLat)/2,(homeLon+rLon)/2});
         boolean emerg=false; String worst=""; boolean anyRouteOk=false;
+        int worstSev=0, departSev=0; boolean destDone=false;
         double lastRouteTemp=0; int lastRouteCode=3;
         // Departure-time check: only in the 3 hours before the set
         // departure, look at the forecast AT departure hour (+1h).
@@ -1609,21 +1651,24 @@ public class WeatherEngine {
                                 if(dpr2!=null&&i<dpr2.length()&&!dpr2.isNull(i)) dprec+=dpr2.optDouble(i,0);
                             }
                             String depTime=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(departAt));
-                            if(dth) departWhy="Thunderstorm on your route to "+rName+" around your "+depTime+" departure.";
-                            else if(dcode==65||dcode==82||dprec>=2) departWhy="Heavy rain on your route to "+rName+" around your "+depTime+" departure.";
-                            else if(dgust>=40) departWhy="Strong wind on your route to "+rName+" around your "+depTime+" departure. Gusts about "+Math.round(dgust)+" km/h.";
-                            else if(dprob>=80) departWhy="Rain is very likely on your route to "+rName+" around your "+depTime+" departure ("+dprob+"%).";
+                            String dw=null; int ds=0;
+                            if(dth){ dw="Thunderstorm on your route to "+rName+" around your "+depTime+" departure."; ds=4; }
+                            else if(dcode==65||dcode==82||dprec>=2){ dw="Heavy rain on your route to "+rName+" around your "+depTime+" departure."; ds=3; }
+                            else if(dgust>=40){ dw="Strong wind on your route to "+rName+" around your "+depTime+" departure. Gusts about "+Math.round(dgust)+" km/h."; ds=2; }
+                            else if(dprob>=80){ dw="Rain is very likely on your route to "+rName+" around your "+depTime+" departure ("+dprob+"%)."; ds=1; }
+                            if(dw!=null&&ds>departSev){ departWhy=dw; departSev=ds; }
                         }
                     }
                 }
-                String why=null;
-                if(isThunder(c)||thNext) why="Thunderstorm on your route to "+rName+".";
-                else if(c==65||c==82||prc>=2) why="Heavy rain on your route to "+rName+".";
-                else if(g>=40) why="Strong wind on your route to "+rName+". Gusts about "+Math.round(g)+" km/h.";
-                else if(prob>=80) why="Rain is very likely on your route to "+rName+" in the next 2 hours ("+prob+"%).";
-                if(why!=null){ emerg=true; worst=why+" Now "+Math.round(t)+"°C, "+conditionBn(c)+"."; }
+                String why=null; int wsev=0;
+                if(isThunder(c)||thNext){ why="Thunderstorm on your route to "+rName+"."; wsev=4; }
+                else if(c==65||c==82||prc>=2){ why="Heavy rain on your route to "+rName+"."; wsev=3; }
+                else if(g>=40){ why="Strong wind on your route to "+rName+". Gusts about "+Math.round(g)+" km/h."; wsev=2; }
+                else if(prob>=80){ why="Rain is very likely on your route to "+rName+" in the next 2 hours ("+prob+"%)."; wsev=1; }
+                if(why!=null&&wsev>worstSev){ emerg=true; worstSev=wsev;
+                    worst=why+" Now "+Math.round(t)+"°C, "+conditionBn(c)+"."; }
                 anyRouteOk=true;
-                lastRouteTemp=t; lastRouteCode=c;
+                if(!destDone){ lastRouteTemp=t; lastRouteCode=c; destDone=true; }
             }catch(Exception e){}
         }
         // Offline cache written AFTER destination + midpoint are both
@@ -1655,21 +1700,21 @@ public class WeatherEngine {
         try{
             SharedPreferences pr=p(ctx);
             long now=System.currentTimeMillis();
-            if(now-pr.getLong("lastOfflineAlert",0)<2*3600*1000L) return;
+            long loa=pr.getLong("lastOfflineAlert",0); if(loa>0&&now>=loa&&now-loa<2*3600*1000L) return;
             if(PushReceiver.serverSuppresses(
                     pr.getLong("serverAlertAt",0),now)) return;
             String body=null;
             String rc=routeExpired(pr,now)?"":pr.getString("routeCache","");
             if(rc.length()>0){
                 JSONObject c=new JSONObject(rc);
-                if(c.optBoolean("emergency",false)&&now-c.optLong("at",0)<6*3600*1000L)
+                if(c.optBoolean("emergency",false)&&now>=c.optLong("at",0)&&now-c.optLong("at",0)<6*3600*1000L)
                     body=c.optString("why","")+" (offline, last update)";
             }
             if(body==null){
                 String uiS=pr.getString("uiData","");
                 if(uiS.length()>0){
                     JSONObject ui=new JSONObject(uiS);
-                    if(ui.optBoolean("emergency",false)&&now-ui.optLong("fetchedAt",0)<6*3600*1000L)
+                    if(ui.optBoolean("emergency",false)&&now>=ui.optLong("fetchedAt",0)&&now-ui.optLong("fetchedAt",0)<6*3600*1000L)
                         body="Emergency weather at "+ui.optString("place","your place")
                             +": "+conditionBn(ui.optInt("code",3))+", "
                             +Math.round(ui.optDouble("temp",0))+"°C. (offline, last update)";
@@ -1703,18 +1748,19 @@ public class WeatherEngine {
             JSONObject o=new JSONObject(j); JSONArray past=o.optJSONObject("radar").optJSONArray("past");
             if(past==null||past.length()==0) return false;
             long t=past.optJSONObject(past.length()-1).optLong("time",0)*1000L;
-            return System.currentTimeMillis()-t<=15*60*1000L;
+            long age=System.currentTimeMillis()-t; return age>=-5*60*1000L&&age<=15*60*1000L;
         }catch(Exception e){ return false; }
     }
     public static String check(Context ctx,boolean background){
-        String r;
+        String r="error";
         synchronized(CHECK_LOCK){
             while(checkRunning){
+                try{ CHECK_LOCK.wait(60000); }catch(Exception e){}
+                // Recompute AFTER wake: place may have moved in wait.
                 SharedPreferences pr0=p(ctx);
                 double la=pr0.getFloat("lat",0), lo=pr0.getFloat("lon",0);
                 boolean samePlace=Math.abs(la-checkLat)<0.001
                     &&Math.abs(lo-checkLon)<0.001;
-                try{ CHECK_LOCK.wait(60000); }catch(Exception e){}
                 if(samePlace&&!checkRunning&&checkResult!=null){
                     r=checkResult;
                     // Joined run already did the work; still fall
@@ -1727,9 +1773,11 @@ public class WeatherEngine {
             checkLat=pr0.getFloat("lat",0); checkLon=pr0.getFloat("lon",0);
         }
         try{ r=checkInner(ctx,background); }
-        catch(Exception e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
-        synchronized(CHECK_LOCK){
-            checkResult=r; checkRunning=false; CHECK_LOCK.notifyAll();
+        catch(Throwable e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
+        finally{
+            synchronized(CHECK_LOCK){
+                checkResult=r; checkRunning=false; CHECK_LOCK.notifyAll();
+            }
         }
         return finishCheck(ctx,background,r,false);
     }
@@ -1808,7 +1856,7 @@ public class WeatherEngine {
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
-            JSONObject root=new JSONObject(httpGetRetry(url,background?3:1));
+            JSONObject root=new JSONObject(httpGetRetry(url,background?3:1,background?45000:15000));
             JSONObject cur=root.optJSONObject("current");
             if(cur==null||cur.isNull("temperature_2m")||cur.isNull("weather_code")
                ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")
@@ -2080,7 +2128,7 @@ public class WeatherEngine {
                     ?6*3600*1000L:"lightning".equals(a.key)?20*60*1000L:2*3600*1000L;
                 long lastT=pr.getLong("alert_"+a.key,0);
                 int lastSev=pr.getInt("alertsev_"+a.key,0);
-                if(now-lastT<window && a.sev<=lastSev) continue;
+                if(lastT>0&&now>=lastT&&now-lastT<window && a.sev<=lastSev) continue;
                 fresh.add(a);
             }
 

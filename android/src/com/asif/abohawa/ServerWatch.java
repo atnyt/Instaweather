@@ -18,12 +18,17 @@ import java.net.URL;
 public class ServerWatch {
     static final String HEALTH_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/health";
-    static final long THROTTLE_MS = 5 * 60 * 1000L;
+    // Health fetch spends no weather quota; 60s throttle keeps
+    // app-open detection fast without hammering Cloudflare.
+    static final long THROTTLE_MS = 60 * 1000L;
+    private static final java.util.concurrent.atomic.AtomicBoolean CHECKING =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
 
     // Pure decision (unit-tested): ages in seconds, -1 = unknown.
     static boolean isDown(boolean reachable, long heartbeatAgeSec,
             long lastRunAgeSec) {
         if (!reachable) return true;
+        if (heartbeatAgeSec < 0 && lastRunAgeSec < 0) return true;
         if (heartbeatAgeSec > 90) return true;
         if (heartbeatAgeSec < 0 && lastRunAgeSec > 720) return true;
         if (lastRunAgeSec > 720) return true;
@@ -73,6 +78,12 @@ public class ServerWatch {
                 return !down;
             } finally { con.disconnect(); }
         } catch (Exception e) {
+            try {
+                ctx.getSharedPreferences(WeatherEngine.PREFS,
+                    Context.MODE_PRIVATE).edit()
+                    .putLong("serverCheckAt", System.currentTimeMillis())
+                    .apply();
+            } catch (Exception ignored) {}
             return false;
         }
     }
@@ -85,9 +96,13 @@ public class ServerWatch {
             WeatherEngine.PREFS, Context.MODE_PRIVATE);
         long now = System.currentTimeMillis();
         boolean alwaysOn = pr.getBoolean("alwaysOn", false);
-        if (!alwaysOn && now - pr.getLong("serverCheckAt", 0) < THROTTLE_MS)
+        boolean downKnown = pr.getBoolean("serverDown", false);
+        if (!alwaysOn && !downKnown
+                && now - pr.getLong("serverCheckAt", 0) < THROTTLE_MS)
             return;
+        if (!CHECKING.compareAndSet(false, true)) return;
         new Thread(new Runnable() { public void run() {
+          try {
             boolean healthy = serverHealthy(app);
             SharedPreferences p = app.getSharedPreferences(
                 WeatherEngine.PREFS, Context.MODE_PRIVATE);
@@ -99,8 +114,14 @@ public class ServerWatch {
             } else if (p.getBoolean("alwaysOn", false)
                     && System.currentTimeMillis()
                         >= p.getLong("alwaysOnEmergencyUntil", 0)) {
-                AlwaysOnService.stop(app);
+                // Two consecutive healthy checks before stopping.
+                try { Thread.sleep(5000); } catch (Exception ignored) {}
+                if (serverHealthy(app)
+                        && System.currentTimeMillis()
+                            >= p.getLong("alwaysOnEmergencyUntil", 0))
+                    AlwaysOnService.stop(app);
             }
+          } finally { CHECKING.set(false); }
         }}).start();
     }
 }

@@ -25,12 +25,27 @@ public class AlarmReceiver extends BroadcastReceiver{
                         .putLong(sent?"bgTestFiredAt":"bgTestFailedAt",System.currentTimeMillis())
                         .remove("bgTestAt").apply();
                 }else{
+                    // Revival: if Always-on should be running (server
+                    // down / emergency window) but the service was
+                    // killed, this alarm chain restarts it.
+                    try{
+                        SharedPreferences sp=app.getSharedPreferences(
+                            WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                        if(sp.getBoolean("serverDown",false)
+                           ||System.currentTimeMillis()
+                               <sp.getLong("alwaysOnEmergencyUntil",0))
+                            AlwaysOnService.start(app,
+                                sp.getBoolean("serverDown",false)
+                                    ?"server":"emergency");
+                    }catch(Exception e){}
                     // Skip duplicate fetch if a check just ran (watchdog overlap).
                     long last=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
                         .getLong("lastCheck",0);
                     if(System.currentTimeMillis()-last>2*60*1000){
                         try{ WeatherEngine.check(app,true); }catch(Exception e){}
                     }
+                    // Update check only if wakelock time remains:
+                    // weather check has the 90s budget first.
                     try{ UpdateManager.check(app,false); }catch(Exception e){}
                 }
             }catch(Exception e){

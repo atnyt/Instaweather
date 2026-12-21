@@ -16,9 +16,23 @@ const RUN_STALE_MS = 12 * 60 * 1000;
 
 async function kvGet(env, k) {
   try {
-    const r = await env.DB.prepare("SELECT v FROM kv WHERE k=?").bind(k).first();
-    return r ? JSON.parse(r.v) : null;
+    const r = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?").bind(k).first();
+    if (!r || (r.exp && r.exp <= Date.now())) return null;
+    return JSON.parse(r.v);
   } catch { return null; }
+}
+// Strict read for the down decision: a DB error must not look like
+// a dead main server (false alarm). Throws on read failure.
+async function kvGetStrict(env, k) {
+  const r = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?").bind(k).first();
+  if (!r || (r.exp && r.exp <= Date.now())) return null;
+  return JSON.parse(r.v);
+}
+function safeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 async function kvPut(env, k, v) {
   try {
@@ -64,13 +78,14 @@ async function sendDirect(env, title, body, type) {
   const tr = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=" + jwt,
+    signal: AbortSignal.timeout(10000),
   });
   const td = await tr.json();
   if (!td.access_token) return { ok: false, error: "oauth failed" };
   const message = {
     token,
     notification: { title, body },
-    data: { type, alertId: type + "-" + Date.now().toString(36), title, body },
+    data: { type, alertId: type + "-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
     android: { priority: "HIGH", ttl: "3600s",
       notification: { channel_id: "alerts", sound: "default", tag: "server-down" } },
   };
@@ -78,7 +93,7 @@ async function sendDirect(env, title, body, type) {
     "https://fcm.googleapis.com/v1/projects/" + env.FCM_PROJECT_ID + "/messages:send",
     { method: "POST",
       headers: { Authorization: "Bearer " + td.access_token, "content-type": "application/json" },
-      body: JSON.stringify({ message }) });
+      body: JSON.stringify({ message }), signal: AbortSignal.timeout(10000) });
   return { ok: res.ok, status: res.status };
 }
 
@@ -109,8 +124,11 @@ async function check(env, simulate) {
   let down = false, reason = "";
   if (simulate) { down = true; reason = "simulated"; }
   else {
-    const hb = await kvGet(env, "heartbeat");
-    const last = await kvGet(env, "lastrun");
+    let hb, last;
+    try {
+      hb = await kvGetStrict(env, "heartbeat");
+      last = await kvGetStrict(env, "lastrun");
+    } catch { return { ok: false, error: "state read failed, cycle skipped" }; }
     const hbAge = hb && hb.at ? now - hb.at : null;
     const runAge = last && last.at ? now - Date.parse(last.at) : null;
     if (hbAge == null) {
@@ -130,12 +148,27 @@ async function check(env, simulate) {
     }
     else if (runAge != null && runAge > RUN_STALE_MS) { down = true; reason = "weather check age " + Math.round(runAge / 1000) + "s"; }
   }
-  const st = (await kvGet(env, "watchdog-state")) || {};
+  if (simulate) {
+    // Test only: never write real state, so a real outage after a
+    // simulation still alerts and no spurious recovery is sent.
+    const r = await notify(env, true, reason);
+    return { ok: true, simulated: true, down: true, reason, alerted: r.alerted, via: r.via };
+  }
+  let st;
+  try { st = (await kvGetStrict(env, "watchdog-state")) || {}; }
+  catch { return { ok: false, error: "state read failed, cycle skipped" }; }
   let result = { alerted: false, via: null };
-  if (down && !st.down) result = await notify(env, true, reason);
-  else if (!down && st.down) result = await notify(env, false, "recovered");
-  else if (simulate) result = await notify(env, true, reason);
-  const next = { lastCheck: now, down, reason,
+  // Pending-alert retry: down is only recorded once the alert was
+  // actually delivered; a failed notify retries (60s throttle)
+  // instead of being forgotten forever. Same for recovery.
+  const wantDown = down && !st.down;
+  const wantUp = !down && st.down;
+  if ((wantDown || wantUp) && now - (st.lastAlertAttempt || 0) >= 60000)
+    result = await notify(env, down, down ? reason : "recovered");
+  const confirmedDown = result.alerted ? down : !!st.down;
+  const next = { lastCheck: now, down: confirmedDown,
+    pendingDown: down && !confirmedDown, reason,
+    lastAlertAttempt: (wantDown || wantUp) && result.via ? now : (st.lastAlertAttempt || null),
     lastAlert: result.alerted && down ? now : (st.lastAlert || null),
     via: result.via || st.via || null,
     directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) };
@@ -146,10 +179,13 @@ async function check(env, simulate) {
 export default {
   async scheduled(e, env, ctx) {
     ctx.waitUntil((async () => {
-      await check(env, false);
-      if (env.WATCHDOG) { // DO alarm 10s chain, cron re-arms it
+      if (env.WATCHDOG) { // DO alarm 10s chain does the checks
+        // (single instance = no cron/DO double-notify race);
+        // cron only re-arms it if the chain died.
         const stub = env.WATCHDOG.get(env.WATCHDOG.idFromName("main"));
         await stub.fetch("https://watchdog/start").catch(() => {});
+      } else {
+        await check(env, false);
       }
     })());
   },
@@ -161,7 +197,7 @@ export default {
         directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) });
     }
     if (u.pathname === "/simulate-down") {
-      if (!env.TEST_SECRET || req.headers.get("x-test-secret") !== env.TEST_SECRET)
+      if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
         return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
       return Response.json(await check(env, true));
     }
@@ -180,6 +216,9 @@ export class WatchdogDO {
   }
   async alarm() {
     try { await check(this.env, false); } catch {}
-    await this.state.storage.setAlarm(Date.now() + 10000);
+    finally {
+      try { await this.state.storage.setAlarm(Date.now() + 10000); }
+      catch {} // cron (1 min) re-arms if this ever fails
+    }
   }
 }

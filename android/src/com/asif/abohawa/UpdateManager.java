@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=60;
-    static final String SELF_NAME="3.40";
+    static final int SELF_CODE=61;
+    static final String SELF_NAME="3.41";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -299,7 +299,7 @@ public class UpdateManager {
                         try{ act.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(RELEASE_PAGE))); }catch(Exception e2){}
                     }
                 }});
-            }catch(final Exception e){
+            }catch(final Throwable e){
                 downloading=false;
                 act.runOnUiThread(new Runnable(){public void run(){
                     if(act.isFinishing()||act.isDestroyed()) return;
@@ -329,7 +329,9 @@ public class UpdateManager {
                 throw new Exception("server sent old version "+vc+", try again in a few minutes");
             String mine=signerDigest(pm.getPackageInfo(ctx.getPackageName(),flags));
             String theirs=signerDigest(pi);
-            if(mine!=null&&theirs!=null&&!mine.equals(theirs))
+            // Fail closed: unreadable signer on either side is a
+            // reject, never a pass.
+            if(mine==null||theirs==null||!mine.equals(theirs))
                 throw new Exception("APK signer does not match");
         }finally{ t.delete(); }
     }

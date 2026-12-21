@@ -47,6 +47,7 @@ public class MainActivity extends Activity{
     java.util.List<Bitmap[][]> radarFrames=null;
     long[] radarFrameTimes=null; int radarFrameIdx=0;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
+    LinearLayout selfTestBox;
     boolean selfTestOpen=false;
     LinearLayout salatBody;
     PremiumViews.MoonView moonView;
@@ -235,8 +236,13 @@ public class MainActivity extends Activity{
         return isDayAt(System.currentTimeMillis(),daily,ui!=null?ui.optInt("isDay",1):1);
     }
     String dayLabel(String date,int i){
-        if(i==0) return "Today";
-        if(i==1) return "Tomorrow";
+        String today=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
+            .format(new Date());
+        if(today.equals(date)) return "Today";
+        Calendar cal=Calendar.getInstance(); cal.add(Calendar.DAY_OF_YEAR,1);
+        String tomorrow=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
+            .format(cal.getTime());
+        if(tomorrow.equals(date)) return "Tomorrow";
         try{
             SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
             return new SimpleDateFormat("EEE",Locale.ENGLISH).format(in.parse(date));
@@ -361,7 +367,8 @@ public class MainActivity extends Activity{
     // after 5s, 15s, 30s until data is fresh. Only when stale (>3 min).
     void autoRefreshIfStale(){
         if(autoRefreshing) return;
-        if(System.currentTimeMillis()-uiFetchedAt()<=3*60*1000L) return;
+        long fa=uiFetchedAt(), nowMs=System.currentTimeMillis();
+        if(fa>0&&nowMs>=fa&&nowMs-fa<=3*60*1000L) return;
         autoRefreshing=true;
         new Thread(new Runnable(){public void run(){
             long[] waits={0,5000,15000,30000};
@@ -776,6 +783,14 @@ public class MainActivity extends Activity{
             if(laAt>0&&laTx.length()>0)
                 sb.append("\n\u00B7 Last alert ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(laAt))).append(": ").append(laTx.replace("\n"," "));
             else sb.append("\n\u00B7 Last alert: none yet");
+            boolean ao=pr.getBoolean("alwaysOn",false);
+            boolean sd=pr.getBoolean("serverDown",false);
+            sb.append("\n").append(sd
+                ?"! Server down known - Always-on "+(ao?"ON (local alerts running)":"starting")
+                :"\u2713 Server watch: no down state"+(ao?" (Always-on ON)":""));
+            String aoErr=pr.getString("alwaysOnErr","");
+            if(aoErr.length()>0)
+                sb.append("\n! Always-on start error: ").append(aoErr);
             String le=pr.getString("lastError","");
             long leAt=pr.getLong("lastErrorAt",0);
             if(le.length()>0&&leAt>0)
@@ -879,39 +894,51 @@ public class MainActivity extends Activity{
         page.addView(head);
         LinearLayout cardBox=card();
         final TextView[] updLabel=new TextView[1];
+        // Settings outside: only Self-test, Safe, Update (Asif,
+        // 22 Dec 2026). Every test and every phone-setting route
+        // lives inside Self-test, including future tests.
         cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){
-                // Toggle: first tap opens results, second tap collapses
-                // back to the plain row (no leftover text).
+                // Toggle: first tap opens results + test rows,
+                // second tap collapses back to the plain row.
                 selfTestOpen=!selfTestOpen;
-                if(selfTestTv!=null) selfTestTv.setVisibility(
+                if(selfTestBox!=null) selfTestBox.setVisibility(
                     selfTestOpen?View.VISIBLE:View.GONE);
                 if(selfTestOpen) runSelfTest();
             }}));
+        selfTestBox=new LinearLayout(this);
+        selfTestBox.setOrientation(LinearLayout.VERTICAL);
+        selfTestBox.setVisibility(View.GONE);
         selfTestTv=tv("",12,SUB,1);
-        selfTestTv.setVisibility(View.GONE);
         selfTestTv.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(selfTestTv);
-        cardBox.addView(menuDivider());
+        selfTestBox.addView(selfTestTv);
+        bgInfoTv=tv("",12,SUB,1);
+        bgInfoTv.setPadding(dp(4),0,0,dp(4));
+        selfTestBox.addView(bgInfoTv);
+        lastAlertTv=tv("",12,SUB,1);
+        lastAlertTv.setPadding(dp(4),0,0,dp(8));
+        selfTestBox.addView(lastAlertTv);
+        selfTestBox.addView(menuDivider());
         // Background test: same sound+popup path as a real alert,
         // 10 seconds later, so it can be proven with the app closed
         // and the screen locked.
-        cardBox.addView(menuRow("Background test",new View.OnClickListener(){
+        selfTestBox.addView(menuRow("Background test",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
                 if(at>0) showPopup("Test alert in 10 seconds. Close the app and lock the screen now.");
                 else showPopup("Could not schedule the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
-        cardBox.addView(menuDivider());
-        cardBox.addView(menuRow("Notification settings",new View.OnClickListener(){
+        selfTestBox.addView(menuDivider());
+        selfTestBox.addView(menuRow("Notification settings",new View.OnClickListener(){
             public void onClick(View v){ openNotifSettings(); }}));
-        cardBox.addView(menuDivider());
-        cardBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
+        selfTestBox.addView(menuDivider());
+        selfTestBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
             public void onClick(View v){ openExactAlarmSettings(); }}));
-        cardBox.addView(menuDivider());
-        cardBox.addView(menuRow("Battery settings",new View.OnClickListener(){
+        selfTestBox.addView(menuDivider());
+        selfTestBox.addView(menuRow("Battery settings",new View.OnClickListener(){
             public void onClick(View v){ openBatterySettings(); }}));
+        cardBox.addView(selfTestBox);
         cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Safe",new View.OnClickListener(){
             public void onClick(View v){ openSafe(); }}));
@@ -926,7 +953,8 @@ public class MainActivity extends Activity{
                         statusTv.setText("Update available. Tap the Update banner at the top."); }
                     else if("latest".equals(r)){ updLabel[0].setText("Update");
                         showPopup("Up to date (version "+UpdateManager.installedName(MainActivity.this)+")"); }
-                    else if("skip".equals(r)){ updLabel[0].setText("Checking..."); }
+                    else if("skip".equals(r)){ updLabel[0].setText("Update");
+                        showPopup("Update check just ran. Try again in a minute."); }
                     else { updLabel[0].setText("Update"); showPopup("Update check failed. Check internet."); }
                 }});
             }}).start();
@@ -1508,7 +1536,9 @@ public class MainActivity extends Activity{
         String v=t.optString(k,"");
         return v.length()>5?v.substring(0,5):v;
     }
+    int salatGen=0;
     void loadSalat(){
+        final int gen=++salatGen;
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
         final String place=pr.getString("place","Dhaka");
         final String today=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH).format(new Date());
@@ -1558,17 +1588,20 @@ public class MainActivity extends Activity{
                   +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
                   +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
                 if(complete) pr.edit().putString("salatCache",cacheKey+"\n"+out)
-                    .putString("salatCacheLast",out).apply();
+                    .putString("salatCacheLast",cacheKey+"\n"+out).apply();
             }
             final String fout=out;
             runOnUiThread(new Runnable(){public void run(){
+                if(gen!=salatGen) return; // newer load wins
                 if(fout!=null) showSalat(place,fout);
                 else{
-                    // Total fetch failure: last complete day is better
-                    // than nothing (times move ~1 min/day), clearly told.
+                    // Total fetch failure: last complete day for THIS
+                    // place is better than nothing, clearly told.
                     String last=pr.getString("salatCacheLast","");
-                    if(last.length()>0){
-                        showSalat(place,last);
+                    String placeKey=cacheKey.substring(cacheKey.indexOf('|'));
+                    if(last.contains("\n")&&last.substring(0,last.indexOf('\n'))
+                            .endsWith(placeKey)){
+                        showSalat(place,last.substring(last.indexOf('\n')+1));
                         showPopup("Offline: last saved Salat times");
                     }else{
                         salatBody.removeAllViews();
@@ -1666,6 +1699,8 @@ public class MainActivity extends Activity{
     static final int TILE_MEM_CAP=24*1024*1024;
     static final java.util.LinkedHashMap<String,Bitmap> TILE_MEM=
         new java.util.LinkedHashMap<String,Bitmap>(64,0.75f,true);
+    static final java.util.HashMap<String,Long> TILE_MEM_AT=
+        new java.util.HashMap<String,Long>();
     static int tileMemBytes=0;
 
     class RadarView extends View{
@@ -1688,8 +1723,8 @@ public class MainActivity extends Activity{
             RectF dst=new RectF();
             for(int y=0;y<3;y++)for(int x=0;x<3;x++){
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
-                if(base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
-                if(rain[y][x]!=null) cv.drawBitmap(rain[y][x],null,dst,rp);
+                if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
+                if(rain!=null&&rain[y][x]!=null) cv.drawBitmap(rain[y][x],null,dst,rp);
             }
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
             Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1813,12 +1848,14 @@ public class MainActivity extends Activity{
             Bitmap old=TILE_MEM.remove(url);
             if(old!=null) tileMemBytes-=old.getByteCount();
             TILE_MEM.put(url,bmp);
+            TILE_MEM_AT.put(url,System.currentTimeMillis());
             tileMemBytes+=bmp.getByteCount();
             while(tileMemBytes>TILE_MEM_CAP&&TILE_MEM.size()>1){
                 java.util.Iterator<java.util.Map.Entry<String,Bitmap>> it=
                     TILE_MEM.entrySet().iterator();
                 java.util.Map.Entry<String,Bitmap> eldest=it.next();
                 tileMemBytes-=eldest.getValue().getByteCount();
+                TILE_MEM_AT.remove(eldest.getKey());
                 it.remove();
             }
         }
@@ -1826,7 +1863,10 @@ public class MainActivity extends Activity{
     Bitmap fetchTile(String url,long ttlMs,String kind,boolean staleFallback){
         synchronized(TILE_MEM){
             Bitmap hit=TILE_MEM.get(url);
-            if(hit!=null&&!hit.isRecycled()) return hit;
+            Long at=TILE_MEM_AT.get(url);
+            if(hit!=null&&!hit.isRecycled()&&at!=null
+                    &&WeatherEngine.cacheFresh(at,System.currentTimeMillis(),ttlMs))
+                return hit;
         }
         java.io.File f=tileDiskFile(url,kind);
         if(f!=null&&f.exists()
@@ -1840,14 +1880,19 @@ public class MainActivity extends Activity{
         try{
             con=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
             con.setConnectTimeout(6000); con.setReadTimeout(6000);
-            con.setRequestProperty("User-Agent","Instaweather/3.28 (personal weather app)");
+            con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
             if(con.getResponseCode()==200){
                 java.io.InputStream in=con.getInputStream();
                 java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
                 byte[] buf=new byte[8192]; int n;
-                while((n=in.read(buf))>0) out.write(buf,0,n);
+                long dl=System.currentTimeMillis()+15000;
+                while((n=in.read(buf))>0){
+                    out.write(buf,0,n);
+                    if(out.size()>2*1024*1024
+                            ||System.currentTimeMillis()>dl){ out.reset(); break; }
+                }
                 in.close();
-                bytes=out.toByteArray();
+                if(out.size()>0) bytes=out.toByteArray();
             }
         }catch(Exception e){ bytes=null; }
         finally{ if(con!=null) con.disconnect(); }
@@ -1910,7 +1955,8 @@ public class MainActivity extends Activity{
                 out[idx]=fetchTile(urls[idx],ttlMs,kind,staleFallback); }}));
         }
         for(java.util.concurrent.Future<?> fu:futs){
-            try{ fu.get(); }catch(Exception e){}
+            try{ fu.get(20,java.util.concurrent.TimeUnit.SECONDS); }
+            catch(Exception e){ fu.cancel(true); }
         }
         pool.shutdown();
         return out;
@@ -1927,6 +1973,7 @@ public class MainActivity extends Activity{
     }
     void showRadarFrame(int idx){
         if(radarView==null||radarFrames==null||idx<0||idx>=radarFrames.size()) return;
+        if(radarFrames.get(idx)==null) return; // preload not done yet
         radarFrameIdx=idx;
         radarView.rain=radarFrames.get(idx);
         radarView.frameIdx=idx;
@@ -2195,7 +2242,7 @@ public class MainActivity extends Activity{
             public void afterTextChanged(Editable e){
                 if(liveRunnable!=null) searchHandler.removeCallbacks(liveRunnable);
                 final String q=e.toString().trim();
-                if(q.length()<3){ searchResults.removeAllViews(); refreshRecent(); return; }
+                if(q.length()<3){ ++searchGen; searchResults.removeAllViews(); refreshRecent(); return; }
                 liveRunnable=new Runnable(){public void run(){ searchPlace(true); }};
                 searchHandler.postDelayed(liveRunnable,250);
             }});
@@ -2259,7 +2306,8 @@ public class MainActivity extends Activity{
                 final JSONObject o=arr.optJSONObject(i); if(o==null) continue;
                 final String name=o.optString("name","");
                 final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
-                if(name.length()==0) continue;
+                if(name.length()==0||la<-90||la>90||lo<-180||lo>180
+                        ||(la==0&&lo==0)) continue;
                 LinearLayout row=new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2298,6 +2346,10 @@ public class MainActivity extends Activity{
         }catch(Exception e){}
     }
     void selectPlace(final String place,final double la,final double lo){
+        if(place==null||place.length()==0||la<-90||la>90||lo<-180||lo>180
+                ||(la==0&&lo==0)){
+            showPopup("Place not found. Try again."); return;
+        }
         saveRecent(place,la,lo);
         if(routeMode){
             WeatherEngine.saveRoute(MainActivity.this,la,lo,place);
@@ -2396,7 +2448,7 @@ public class MainActivity extends Activity{
                 JSONArray r=e.optJSONArray("r"); if(r==null) return null;
                 long age=System.currentTimeMillis()-e.optLong("t",0);
                 long ttl=r.length()>0?30L*24*3600*1000:24L*3600*1000;
-                return age<ttl?r:null;
+                return age>=0&&age<ttl?r:null;
             }catch(Exception ex){ return null; }
         }
     }
@@ -2437,7 +2489,7 @@ public class MainActivity extends Activity{
                 try{ n=Integer.parseInt(c.substring(8)); }catch(Exception e){}
             }
             if(n>=2900) return null; // stay under the 3000/month free plan
-            pr.edit().putString("barikoiCalls",month+":"+(n+1)).apply();
+            pr.edit().putString("barikoiCalls",month+":"+(n+1)).commit();
         }
         try{
             String url="https://barikoi.xyz/v2/api/search/autocomplete?api_key="
@@ -2605,6 +2657,7 @@ public class MainActivity extends Activity{
             return out;
         }catch(Exception e){ return null; }
     }
+    boolean openMeteoPartial=false;
     JSONArray openMeteoSearch(final String q){
         String enc;
         try{ enc=URLEncoder.encode(q,"UTF-8"); }catch(Exception e){ return null; }
@@ -2624,6 +2677,7 @@ public class MainActivity extends Activity{
             long wait=deadline-System.currentTimeMillis();
             if(wait>0){ try{ ts[i].join(wait); }catch(Exception e){} }
         }
+        openMeteoPartial=(parts[0]==null||parts[1]==null);
         if(parts[0]==null&&parts[1]==null) return null;
         JSONArray out=new JSONArray();
         java.util.HashSet<String> seen=new java.util.HashSet<>();
@@ -2694,7 +2748,12 @@ public class MainActivity extends Activity{
             if(useGoogle){
                 results=googleFetch(q,gkey);
                 if(results!=null&&results.length()>0) googleAnswered=true;
-                else results=null;
+                else if(results!=null){
+                    // True no-match: cache empty (24h TTL in cacheGet)
+                    // so typing pauses do not burn Places quota.
+                    searchCachePut("g",q,results);
+                    results=null;
+                }
             }
             if(results==null&&useBarikoi){
                 results=barikoiFetch(q,key);
@@ -2703,7 +2762,7 @@ public class MainActivity extends Activity{
             }
             if(results==null){
                 results=openMeteoSearch(q);
-                if(results!=null){
+                if(results!=null&&!openMeteoPartial){
                     searchCachePut("o",q,results);
                     // Barikoi truly found nothing: remember under its mode
                     // too, so foreign queries do not burn free calls.
@@ -2819,7 +2878,8 @@ public class MainActivity extends Activity{
         int code=ui.optInt("code",1), isDay=currentIsDay(ui);
         double temp=ui.optDouble("temp",0), feels=ui.optDouble("feels",temp);
         JSONArray daily=ui.optJSONArray("daily");
-        JSONObject today=(daily!=null&&daily.length()>0)?daily.optJSONObject(0):null;
+        int ti=todayIndex(daily);
+        JSONObject today=ti>=0?daily.optJSONObject(ti):null;
 
         // Address pure white above the ring (v19). No card behind the graph.
         String uiPlace=ui.optString("place",place);
@@ -3170,7 +3230,10 @@ public class MainActivity extends Activity{
             col.addView(date);
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             // Today follows the real day/night now; future days are daytime.
-            iv.set(o.optInt("code",1),i==0?todayIsDay:1);
+            iv.set(o.optInt("code",1),
+                new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
+                    .format(new Date()).equals(o.optString("date",""))
+                    ?todayIsDay:1);
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // daily icon 28dp
             col.addView(iv);
             String dc=shortCond(o.optInt("code",1));
@@ -3202,13 +3265,24 @@ public class MainActivity extends Activity{
         c.addView(hs);
         return c;
     }
+    int todayIndex(JSONArray daily){
+        if(daily==null) return -1;
+        String today=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
+            .format(new Date());
+        for(int i=0;i<daily.length();i++){
+            JSONObject o=daily.optJSONObject(i);
+            if(o!=null&&today.equals(o.optString("date",""))) return i;
+        }
+        return -1; // stale cached daily: no entry is really today
+    }
     View sunCard(JSONArray daily,int isDay){
         // Next sun event, truthfully: before sunrise -> today's sunrise;
         // daytime -> today's sunset; after sunset -> TOMORROW's sunrise
         // (never today's past sunrise). Arc = progress through the
         // current day (sun) or night (moon) period.
-        JSONObject today=daily!=null&&daily.length()>0?daily.optJSONObject(0):null;
-        JSONObject tomorrow=daily!=null&&daily.length()>1?daily.optJSONObject(1):null;
+        int ti=todayIndex(daily);
+        JSONObject today=ti>=0?daily.optJSONObject(ti):null;
+        JSONObject tomorrow=ti>=0&&daily.length()>ti+1?daily.optJSONObject(ti+1):null;
         if(today==null) return new View(this);
         String riseIso=today.optString("sunrise",""), setIso=today.optString("sunset","");
         long rise=parseIso(riseIso), set=parseIso(setIso), now=System.currentTimeMillis();
@@ -3339,7 +3413,17 @@ public class MainActivity extends Activity{
             public void onStatusChanged(String p,int st,Bundle e){}
             public void onProviderEnabled(String p){}
             public void onProviderDisabled(String p){
-                if(best[0]==null){ handler.removeCallbacks(finish); finish.run(); }
+                // One provider off must not cancel the other.
+                boolean other=false;
+                try{
+                    other=(lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                            &&!LocationManager.GPS_PROVIDER.equals(p))
+                        ||(lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                            &&!LocationManager.NETWORK_PROVIDER.equals(p));
+                }catch(Exception e){}
+                if(best[0]==null&&!other){
+                    handler.removeCallbacks(finish); finish.run();
+                }
             }
         };
         listener=lisBox[0];

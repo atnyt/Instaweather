@@ -322,6 +322,7 @@ public class PushReceiver extends BroadcastReceiver {
         }
         final boolean f0 = force, l0 = preferLive;
         new Thread(new Runnable() { public void run() {
+          try {
             boolean f = f0, l = l0;
             while (true) {
                 syncOnce(app, f, l);
@@ -341,6 +342,18 @@ public class PushReceiver extends BroadcastReceiver {
                 }
                 break;
             }
+          } catch (Throwable t) {
+            // Never wedge single-flight / goAsync callbacks.
+            List<Runnable> done;
+            synchronized (PushReceiver.class) {
+                syncRunning = false; syncPendingForce = false;
+                syncPendingLive = false;
+                done = new ArrayList<>(syncDone); syncDone.clear();
+            }
+            for (Runnable r : done) {
+                try { r.run(); } catch (Exception ignored) {}
+            }
+          }
         }}).start();
     }
 
@@ -367,9 +380,10 @@ public class PushReceiver extends BroadcastReceiver {
                 if ("SERVICE_NOT_AVAILABLE".equals(error) && tries < 4) {
                     final Context app = ctx.getApplicationContext();
                     final long wait = tries == 1 ? 5000 : tries == 2 ? 15000 : 45000;
+                    final PendingResult pending = goAsync();
                     new Thread(new Runnable() { public void run() {
                         try { Thread.sleep(wait); } catch (Exception ignored) {}
-                        register(app);
+                        try { register(app); } finally { pending.finish(); }
                     }}).start();
                 }
                 return;
@@ -407,16 +421,37 @@ public class PushReceiver extends BroadcastReceiver {
             // Watchdog: server down -> Always-on on automatically;
             // server back -> Always-on off. Notification below
             // still shows (popup + sound) either way.
-            if (normType.equals("server_down")) {
+            // Stale control push (FCM delay/reorder): a server_ok
+            // sent before the latest server_down must not stop
+            // Always-on, and vice versa. ts = server send time.
+            long pushTs = 0;
+            try { pushTs = Long.parseLong(firstOf(intent, "ts", "sentAt")); }
+            catch (Exception ignored) {}
+            long lastControlAt = prefs(ctx).getLong("serverControlAt", 0);
+            boolean staleControl = pushTs > 0 && lastControlAt > 0
+                && pushTs < lastControlAt;
+            if (!staleControl && normType.equals("server_down")) {
                 prefs(ctx).edit().putBoolean("serverDown", true)
-                    .putLong("serverDownAt", now).apply();
+                    .putLong("serverDownAt", now)
+                    .putLong("serverControlAt", Math.max(now, pushTs)).apply();
                 AlwaysOnService.start(ctx);
-            } else if (normType.equals("server_ok")) {
-                prefs(ctx).edit().putBoolean("serverDown", false).apply();
-                // Emergency window may still be running: let the
-                // service loop end it; only stop outright otherwise.
-                if (now >= prefs(ctx).getLong("alwaysOnEmergencyUntil", 0))
-                    AlwaysOnService.stop(ctx);
+            } else if (!staleControl && normType.equals("server_ok")) {
+                prefs(ctx).edit()
+                    .putLong("serverControlAt", Math.max(now, pushTs)).apply();
+                // Do not stop on the push alone: verify health
+                // (twice) first, so a false/stale ok cannot end
+                // local alerts while the server is still down.
+                // Emergency window: service loop ends it anyway.
+                final Context app = ctx.getApplicationContext();
+                new Thread(new Runnable() { public void run() {
+                    if (ServerWatch.serverHealthy(app)) {
+                        try { Thread.sleep(5000); } catch (Exception ignored) {}
+                        if (ServerWatch.serverHealthy(app)
+                                && System.currentTimeMillis() >= prefs(app)
+                                    .getLong("alwaysOnEmergencyUntil", 0))
+                            AlwaysOnService.stop(app);
+                    }
+                }}).start();
             }
             // Emergency (sev 3: thunder/heavy rain/lightning/route):
             // Always-on auto-on for a bounded window, auto-off after.
@@ -443,7 +478,9 @@ public class PushReceiver extends BroadcastReceiver {
                     && (body == null || body.length() == 0)) {
                 // Data-only push with nothing to show: record the
                 // alert for dedupe, but never post a blank alert.
-                if (alertId != null || serverType.length() > 0)
+                // Control pushes (server_down/ok/test/sim) must not
+                // evict the weather-alert dedupe slot.
+                if (serverLocalKeys(serverType).length > 0)
                     recordServerAlert(ctx, alertId, serverType, now, false);
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
                 return;
@@ -452,11 +489,10 @@ public class PushReceiver extends BroadcastReceiver {
             if (body == null) body = "";
             SharedPreferences pr = prefs(ctx);
             // Same alertId delivered again within the window:
-            // already shown once, do not buzz twice.
+            // already shown once, do not buzz twice. Recent-id set
+            // (A-B-A redelivery must not buzz A twice).
             if (alertId != null && alertId.length() > 0
-                    && alertId.equals(pr.getString("serverAlertId", ""))
-                    && pr.getBoolean("serverAlertDelivered", false)
-                    && serverSuppresses(pr.getLong("serverAlertAt", 0), now)) {
+                    && recentAlertSeen(pr, alertId, now)) {
                 pr.edit().putLong("fcmLastPushAt", now).apply();
                 return;
             }
@@ -464,8 +500,10 @@ public class PushReceiver extends BroadcastReceiver {
             // Reuse the proven alert path (sound + popup, channel
             // health check). Worker also sets channel_id "alerts"
             // for system-displayed notifications when app is killed.
-            boolean delivered = WeatherEngine.notifyAlert(ctx, title, body,
-                (int) (now % 100000));
+            int nid = 5000 + (alertId != null && alertId.length() > 0
+                ? Math.abs(alertId.hashCode() % 4000)
+                : (int) (now % 4000));
+            boolean delivered = WeatherEngine.notifyAlert(ctx, title, body, nid);
             recordServerAlert(ctx, alertId, serverType, now, delivered);
         }
     }
@@ -475,11 +513,47 @@ public class PushReceiver extends BroadcastReceiver {
     // server stays silent). Stored even when the notification
     // could not be shown: the server did send it, and the local
     // path uses the same channel/permission.
+    static boolean recentAlertSeen(SharedPreferences pr, String alertId, long now) {
+        String all = pr.getString("serverAlertIds", "");
+        for (String e : all.split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0) continue;
+            if (e.substring(0, at).equals(alertId)) {
+                try {
+                    long ts = Long.parseLong(e.substring(at + 1));
+                    if (serverSuppresses(ts, now)) return true;
+                } catch (Exception ignored) {}
+            }
+        }
+        // Legacy single slot from older versions.
+        return alertId.equals(pr.getString("serverAlertId", ""))
+            && pr.getBoolean("serverAlertDelivered", false)
+            && serverSuppresses(pr.getLong("serverAlertAt", 0), now);
+    }
+
     static void recordServerAlert(Context ctx, String alertId,
             String serverType, long now, boolean delivered) {
         SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (alertId != null && alertId.length() > 0)
+        if (alertId != null && alertId.length() > 0) {
             ed.putString("serverAlertId", alertId);
+            if (delivered) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(alertId).append('@').append(now);
+                int kept = 1;
+                for (String e : prefs(ctx).getString("serverAlertIds", "").split(";")) {
+                    int at = e.lastIndexOf('@');
+                    if (at <= 0 || kept >= 12) continue;
+                    if (e.substring(0, at).equals(alertId)) continue;
+                    try {
+                        long ts = Long.parseLong(e.substring(at + 1));
+                        if (now - ts >= 0 && now - ts < SERVER_DEDUPE_MS) {
+                            sb.append(';').append(e); kept++;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                ed.putString("serverAlertIds", sb.toString());
+            }
+        }
         ed.putString("serverAlertType", serverType == null ? "" : serverType)
           .putLong("serverAlertAt", now)
           .putBoolean("serverAlertDelivered", delivered);

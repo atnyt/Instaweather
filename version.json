@@ -1,6 +1,6 @@
 {
-  "versionCode": 60,
-  "versionName": "3.40",
+  "versionCode": 61,
+  "versionName": "3.41",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.40: Always-on hidden inside app (silent min channel, status in Safe), emergency auto-on for sev-3 alerts with auto-off, low-battery slower loop, server heartbeat 20s/watchdog 10s/90s limit."
+  "notes": "v3.41: Settings outside only Self-test/Safe/Update, all tests inside Self-test. Full app+server audit fixes, server-off Always-on revival/false-alarm/stale-push guards, email healthcheck ping, watchdog retry, BMD, dedupe per place, route severity."
 }

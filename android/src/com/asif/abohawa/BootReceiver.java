@@ -11,6 +11,17 @@ public class BootReceiver extends BroadcastReceiver{
         try{ UpdateManager.clearStalePending(app); }catch(Exception e){}
         try{ Scheduler.schedule(app); }catch(Exception e){}
         try{ NetJobService.schedule(app); }catch(Exception e){}
+        // Restore Always-on after reboot/update if it was needed;
+        // otherwise clear the stale flag so Safe never lies.
+        try{
+            SharedPreferences sp=app.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            if(sp.getBoolean("serverDown",false)
+               ||System.currentTimeMillis()<sp.getLong("alwaysOnEmergencyUntil",0))
+                AlwaysOnService.start(app,
+                    sp.getBoolean("serverDown",false)?"server":"emergency");
+            else sp.edit().putBoolean("alwaysOn",false).apply();
+        }catch(Exception e){}
         PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);
         final PowerManager.WakeLock wl=pm!=null
             ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:boot"):null;

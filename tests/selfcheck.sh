@@ -98,7 +98,7 @@ echo "PASS lightning wiring present"
 for pat in 'blendThread.start()' 'rainbowThread.start()' 'tafThread.start()' \
            'routeThread.start()' 'metarThread.start()' 'extraThread.start()' \
            'joinUntil(blendThread,deadline)' 'joinUntil(rainbowThread,deadline)' \
-           'httpGetRetry(url,background?3:1)' 'CHECK_LOCK' 'checkRunning' \
+           'httpGetRetry(url,background?3:1,background?45000:15000)' 'CHECK_LOCK' 'checkRunning' \
            'staleAgeLabel' 'FG_DEADLINE_MS=9000' 'BG_DEADLINE_MS=30000'; do
   grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
     || { echo "FAIL refresh wiring missing: $pat"; exit 1; }
@@ -237,7 +237,7 @@ for pat in 'AlwaysOnService' 'FOREGROUND_SERVICE' 'foregroundServiceType="dataSy
   grep -q "$pat" android/AndroidManifest.xml \
     || { echo "FAIL always-on wiring missing in manifest: $pat"; exit 1; }
 done
-for pat in 'server_down' 'server_ok' 'AlwaysOnService.start(ctx)' 'AlwaysOnService.stop(ctx)'; do
+for pat in 'server_down' 'server_ok' 'AlwaysOnService.start(ctx)' 'AlwaysOnService.stop(app)' 'staleControl' 'serverControlAt'; do
   grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
     || { echo "FAIL always-on wiring missing in PushReceiver: $pat"; exit 1; }
 done
@@ -264,6 +264,32 @@ grep -q 'loopMs' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FA
 grep -q 'Date.now() + 20000' server-push/worker/src/index.js || { echo "FAIL heartbeat 20s missing"; exit 1; }
 grep -q 'Date.now() + 10000' server-push/watchdog/src/index.js || { echo "FAIL watchdog 10s missing"; exit 1; }
 echo "PASS v3.40 emergency/DO heartbeat wiring present"
+# v3.41 Settings layout: outside only Self-test/Safe/Update; all
+# tests + phone-setting routes inside Self-test box.
+for pat in 'selfTestBox' 'selfTestBox.addView(menuRow("Background test"' \
+           'selfTestBox.addView(menuRow("Notification settings"' \
+           'selfTestBox.addView(menuRow("Exact alarm settings"' \
+           'selfTestBox.addView(menuRow("Battery settings"'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL settings layout missing: $pat"; exit 1; }
+done
+if grep -q 'cardBox.addView(menuRow("Background test"\|cardBox.addView(menuRow("Notification settings"\|cardBox.addView(menuRow("Exact alarm settings"\|cardBox.addView(menuRow("Battery settings"' android/src/com/asif/abohawa/MainActivity.java; then
+  echo "FAIL test rows back outside Self-test"; exit 1
+fi
+# v3.41 audit fixes wiring.
+grep -q 'HEALTHCHECK_PING_URL' server-push/worker/src/index.js || { echo "FAIL healthcheck alias missing"; exit 1; }
+grep -q 'pendingDown' server-push/watchdog/src/index.js || { echo "FAIL watchdog retry missing"; exit 1; }
+grep -q 'simulated: true' server-push/watchdog/src/index.js || { echo "FAIL watchdog simulate isolation missing"; exit 1; }
+grep -q 'alert/" + locKey' server-push/worker/src/index.js || { echo "FAIL dedupe per-place missing"; exit 1; }
+# v3.41 server-off Always-on total: revival + no zombie + no 48h
+# stop while down + false-alarm fast off + stale control guard.
+grep -q 'Revival: if Always-on' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL alarm revival missing"; exit 1; }
+grep -q 'Always-on revival point' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL netjob revival missing"; exit 1; }
+grep -q 'thread.isAlive()' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL zombie restart missing"; exit 1; }
+grep -q 'catch (Throwable ignored)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL throwable loop missing"; exit 1; }
+grep -q 'ts: String(Date.now())' server-push/worker/src/index.js || { echo "FAIL control ts missing"; exit 1; }
+grep -q 'ts: String(Date.now())' server-push/watchdog/src/index.js || { echo "FAIL watchdog ts missing"; exit 1; }
+echo "PASS v3.41 settings/audit wiring present"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

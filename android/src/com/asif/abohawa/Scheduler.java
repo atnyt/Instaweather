@@ -20,7 +20,7 @@ public class Scheduler{
         // Never trust PendingIntent existence: alarms are cancelled on app
         // update / permission change while the PI survives. Always re-arm,
         // at the stored time if it is still ahead (cadence preserved).
-        long trigger=(next>now+30*1000&&next<=now+3*60*1000)?next:now+3*60*1000;
+        long trigger=(next>now&&next<=now+3*60*1000)?next:now+3*60*1000;
         boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){

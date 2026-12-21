@@ -24,6 +24,7 @@ import org.json.JSONObject;
 // re-arms with a short latency, so it cannot spin either.
 public class NetJobService extends JobService{
     static final int JOB_ID=3001;
+    private volatile int jobGen=0;
 
     static boolean hasValidatedInternet(Context ctx){
         try{
@@ -81,10 +82,22 @@ public class NetJobService extends JobService{
     }
 
     public boolean onStartJob(final JobParameters params){
+        final int gen=++jobGen;
         final Context app=getApplicationContext();
         new Thread(new Runnable(){public void run(){
             boolean retry=false;
             try{
+                // Net return is also an Always-on revival point.
+                try{
+                    android.content.SharedPreferences sp=app.getSharedPreferences(
+                        WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                    if(sp.getBoolean("serverDown",false)
+                       ||System.currentTimeMillis()
+                           <sp.getLong("alwaysOnEmergencyUntil",0))
+                        AlwaysOnService.start(app,
+                            sp.getBoolean("serverDown",false)
+                                ?"server":"emergency");
+                }catch(Exception e){}
                 // Net came back but the app already refreshed (user
                 // opened it first): do not fetch twice.
                 long fetchedAt=0;
@@ -100,6 +113,7 @@ public class NetJobService extends JobService{
                     // the short backoff, never an instant refire loop.
                 }
             }catch(Exception e){ retry=true; }
+            if(gen!=jobGen) return; // stopped: system reschedules
             try{ Scheduler.schedule(app); }catch(Exception e){}
             // Re-arm the pending net-return job for the next drop,
             // unless the system retry (backoff) already will.
@@ -110,6 +124,7 @@ public class NetJobService extends JobService{
     }
 
     public boolean onStopJob(JobParameters params){
+        jobGen++; // stale worker must not finish/re-arm this job
         return true; // reschedule: net went away again mid-check
     }
 }

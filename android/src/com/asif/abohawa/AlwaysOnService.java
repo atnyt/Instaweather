@@ -39,6 +39,7 @@ public class AlwaysOnService extends Service {
     static final long LOOP_MS = 3 * 60 * 1000L;
     static final long MAX_MS = 48 * 3600 * 1000L;
     private volatile boolean running = false;
+    private volatile int generation = 0;
     private Thread thread;
 
     public static void start(Context ctx) { start(ctx, "server"); }
@@ -56,8 +57,14 @@ public class AlwaysOnService extends Service {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
             else ctx.startService(i);
         } catch (Exception e) {
+            // FGS start refused (background-start limit / container):
+            // local alerts must not die with it. Arm the alarm chain
+            // + net-return job, which also retry Always-on (see
+            // AlarmReceiver / NetJobService revival).
             prefs(ctx).edit().putString("alwaysOnErr",
                 e.getClass().getSimpleName()).apply();
+            try { Scheduler.schedule(ctx); } catch (Exception ignored) {}
+            try { NetJobService.schedule(ctx); } catch (Exception ignored) {}
         }
     }
 
@@ -109,33 +116,61 @@ public class AlwaysOnService extends Service {
             .setCategory(Notification.CATEGORY_SERVICE)
 .build();
         try { startForeground(NOTIF_ID, n); }
-        catch (Exception e) { stopSelf(); return START_NOT_STICKY; }
+        catch (Exception e) {
+            prefs(this).edit().putBoolean("alwaysOn", false)
+                .putString("alwaysOnErr", e.getClass().getSimpleName()).apply();
+            stopSelf(startId); return START_NOT_STICKY;
+        }
         prefs(this).edit().putBoolean("alwaysOn", true)
             .putLong("alwaysOnSince", System.currentTimeMillis())
             .remove("alwaysOnErr").apply();
         Scheduler.schedule(this); // local check chain on
-        if (!running) {
+        try { NetJobService.schedule(this); } catch (Exception ignored) {}
+        // Restart the loop if it died (Error / system kill left
+        // running=true with a dead thread = zombie service).
+        if (!running || thread == null || !thread.isAlive()) {
             running = true;
+            final int gen = ++generation;
+            final int sid = startId;
             final Context app = getApplicationContext();
             thread = new Thread(new Runnable() { public void run() {
-                int healthy = 0;
                 long started = System.currentTimeMillis();
-                while (running) {
-                    try { WeatherEngine.check(app, true); }
-                    catch (Exception ignored) {}
+                while (running && gen == generation) {
                     boolean emerg = System.currentTimeMillis()
                         < prefs(app).getLong("alwaysOnEmergencyUntil", 0);
-                    if (ServerWatch.serverHealthy(app) && !emerg) {
-                        healthy++;
-                        if (healthy >= 2) break; // back + emergency over: off
-                    } else healthy = 0;
-                    if (System.currentTimeMillis() - started > MAX_MS) break;
+                    // False alarm / stale server_down push: if the
+                    // server is in fact healthy (twice, 5s apart)
+                    // and no emergency window is running, turn off
+                    // in seconds instead of after two 3-min loops.
+                    if (!emerg && ServerWatch.serverHealthy(app)) {
+                        try { Thread.sleep(5000); }
+                        catch (InterruptedException e) { break; }
+                        emerg = System.currentTimeMillis()
+                            < prefs(app).getLong("alwaysOnEmergencyUntil", 0);
+                        if (!emerg && ServerWatch.serverHealthy(app))
+                            break; // server back + emergency over: off
+                    }
+                    try { WeatherEngine.check(app, true); }
+                    catch (Throwable ignored) {} // Error must not zombify
+                    // No hard 48h stop while the server is still
+                    // down: that would silently end local alerts in
+                    // a long outage. MAX_MS only ends an emergency-
+                    // only run whose window somehow never expired.
+                    if (System.currentTimeMillis() - started > MAX_MS
+                            && !prefs(app).getBoolean("serverDown", false)
+                            && System.currentTimeMillis()
+                                >= prefs(app).getLong("alwaysOnEmergencyUntil", 0))
+                        break;
                     try { Thread.sleep(loopMs(app)); }
                     catch (InterruptedException e) { break; }
                 }
-                running = false;
-                prefs(app).edit().putBoolean("alwaysOn", false).apply();
-                stopSelf();
+                // Only the current generation may clear state/stop:
+                // a stale thread must not kill a newer service.
+                if (gen == generation) {
+                    running = false;
+                    prefs(app).edit().putBoolean("alwaysOn", false).apply();
+                    stopSelf(sid);
+                }
             }});
             thread.start();
         }
@@ -143,6 +178,7 @@ public class AlwaysOnService extends Service {
     }
 
     @Override public void onDestroy() {
+        generation++; // invalidate any loop thread still in check()
         running = false;
         if (thread != null) thread.interrupt();
         prefs(this).edit().putBoolean("alwaysOn", false).apply();

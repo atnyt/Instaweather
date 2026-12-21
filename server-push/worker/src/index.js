@@ -16,7 +16,7 @@
 // Falls back to the Cache API when DB is not bound (per-colo,
 // evictable, best-effort). D1 chosen over KV: free KV allows only
 // 1,000 writes/day and cron state writes exceed that; D1 free allows
-// far more. Optional HEALTHCHECK_URL env: pinged after each cron run
+// far more. Optional HEALTHCHECK_URL (or HEALTHCHECK_PING_URL) env: pinged after each cron run
 // (dead-man switch; absent = skipped).
 //
 // Endpoints:
@@ -77,7 +77,14 @@ export default {
         const last = await cacheGet("lastrun").catch(() => null);
         if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
       }
-      if (due) { await runCheck(env); await pingHealth(env); }
+      if (due) {
+        try { await runCheck(env); }
+        catch (e) {
+          await saveLastRun(Date.now(), { runCheck: "err:" +
+            String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
+        }
+        await pingHealth(env);
+      }
     })().catch(() => {}));
   },
   async fetch(req, env) {
@@ -134,9 +141,9 @@ export default {
         const token = (sync && sync.token) || env.DEVICE_TOKEN;
         if (!token) return json({ ok: false, error: "no device token" }, 500);
         const title = "Instaweather server problem";
-        const body = "Weather server check stopped. Open Instaweather once. Local alerts still work.";
+        const body = "Weather server check stopped. Always-on started on your phone.";
         const r = await sendPush(env, token, { title, body,
-          data: { type: "server_down", alertId: "down-" + Date.now().toString(36), title, body },
+          data: { type: "server_down", alertId: "down-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
           tag: "server-down" });
         return json(r, r.ok ? 200 : 502);
       }
@@ -150,7 +157,7 @@ export default {
         const title = "Instaweather server back";
         const body = "Weather server is working again. Always-on off.";
         const r = await sendPush(env, token, { title, body,
-          data: { type: "server_ok", alertId: "ok-" + Date.now().toString(36), title, body },
+          data: { type: "server_ok", alertId: "ok-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
           tag: "server-down" });
         return json(r, r.ok ? 200 : 502);
       }
@@ -174,15 +181,23 @@ async function health(env) {
   const quota = await quotaReport().catch(() => null);
   const lastRunAgeSec = last && last.at
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
+  const heartbeatAgeSec = hb && hb.at
+    ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null;
   return json({
     ok: true,
+    // Explicit down flag (ok kept for compatibility): heartbeat
+    // >90s or weather run >12min, same rule as app/watchdog.
+    down: (heartbeatAgeSec == null && lastRunAgeSec == null)
+      || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
+      || (lastRunAgeSec != null && lastRunAgeSec > 720),
     time: new Date().toISOString(),
     // Dead-man signal: cron runs every 5 min, so age >900s = server
     // check chain is down (external watcher alerts Asif).
     lastRunAgeSec,
-    heartbeatAgeSec: hb && hb.at
-      ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null,
-    healthcheckConfigured: !!env.HEALTHCHECK_URL,
+    heartbeatAgeSec,
+    healthcheckConfigured: !!(env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL),
+    healthcheckLast: await cacheGet("healthcheck-last").catch(() => null),
+    tokenDead: !!(await cacheGet("token-dead").catch(() => null)),
     quota,
     configured: {
       fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
@@ -201,7 +216,11 @@ async function health(env) {
 
 async function sync(req, env) {
   let body;
-  try { body = await req.json(); } catch { return json({ ok: false, error: "bad json" }, 400); }
+  try {
+    const text = await req.text();
+    if (text.length > 8192) return json({ ok: false, error: "too large" }, 413);
+    body = JSON.parse(text);
+  } catch { return json({ ok: false, error: "bad json" }, 400); }
   const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
   // Token-as-auth: header must match env DEVICE_TOKEN or stored token.
@@ -239,6 +258,7 @@ async function sync(req, env) {
     routeSetAt: route ? (routeSame && prev.routeSetAt ? prev.routeSetAt : Date.now()) : 0,
     at: Date.now(),
   }, 30 * 24 * 3600);
+  await cachePut("token-dead", null, 1).catch(() => {}); // fresh sync revives
   return json({ ok: true });
 }
 
@@ -264,10 +284,11 @@ async function runCheck(env) {
 
   // Hourly silent location wake (data-only, no notification).
   const hourKey = new Date(now).toISOString().slice(0, 13);
-  if (new Date(now).getUTCMinutes() < 5 && token &&
+  if (new Date(now).getUTCMinutes() < 10 && token &&
       !(await cacheGet("locwake/" + hourKey))) {
-    await cachePut("locwake/" + hourKey, { at: now }, 2 * 3600);
-    await sendPush(env, token, { data: { type: "loc", ts: String(now) } }).catch(() => {});
+    const wr = await sendPush(env, token, { data: { type: "loc", ts: String(now) } })
+      .catch(() => null);
+    if (wr && wr.ok) await cachePut("locwake/" + hourKey, { at: now }, 2 * 3600);
   }
 
   // Tier 1 (every 5 min): Open-Meteo main + 9-model blend + AQI.
@@ -296,7 +317,7 @@ async function runCheck(env) {
     // Main-model-only thunderstorm against the blend field is not
     // emergency proof (app: thunderConfirmed).
     if (isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
-      code = 63;
+      code = (precip >= 0.1 || blend.precip >= 0.1) ? 63 : 3;
   }
   if (code <= 3 && cloudCover >= 0) code = cloudCode(code, cloudCover);
   if (code === 45 || code === 48) code = 3; // model fog alone is not proof
@@ -420,7 +441,7 @@ async function runCheck(env) {
   // Windows mirror the app; Cache TTL enforces them (2h default).
   const fresh = [];
   for (const a of pool) {
-    const seen = await cacheGet("alert/" + a.key);
+    const seen = await cacheGet("alert/" + locKey + "/" + a.key);
     if (seen && a.sev <= seen.sev) continue;
     fresh.push(a);
   }
@@ -460,7 +481,7 @@ async function runCheck(env) {
     for (const a of fresh) {
       const window = (a.key === "rain_start" || a.key === "temp_swing") ? 6 * 3600
         : a.key === "lightning" ? 20 * 60 : 2 * 3600;
-      await cachePut("alert/" + a.key, { sev: a.sev, at: now }, window);
+      await cachePut("alert/" + locKey + "/" + a.key, { sev: a.sev, at: now }, window);
     }
   }
   await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
@@ -485,7 +506,7 @@ async function routeAlerts(sync, now, prev) {
     pts.push([(homeLat + rLat) / 2, (homeLon + rLon) / 2]);
   const departAt = sync.departure || 0;
   const departWindow = departAt > now && departAt - now <= 3 * 3600 * 1000;
-  let emerg = null, departWhy = null;
+  let emerg = null, emergSev = 0, departWhy = null, departSev = 0;
   for (const [pLat, pLon] of pts) {
     const u = "https://api.open-meteo.com/v1/forecast?latitude=" + pLat +
       "&longitude=" + pLon +
@@ -525,18 +546,20 @@ async function routeAlerts(sync, now, prev) {
         }
         const depTime = new Date(departAt).toLocaleTimeString("en-US",
           { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
-        if (dth) departWhy = `Thunderstorm on your route to ${rName} around your ${depTime} departure.`;
-        else if (dcode === 65 || dcode === 82 || dprec >= 2) departWhy = `Heavy rain on your route to ${rName} around your ${depTime} departure.`;
-        else if (dgust >= 40) departWhy = `Strong wind on your route to ${rName} around your ${depTime} departure. Gusts about ${Math.round(dgust)} km/h.`;
-        else if (dprob >= 80) departWhy = `Rain is very likely on your route to ${rName} around your ${depTime} departure (${dprob}%).`;
+        let dw = null, ds = 0;
+        if (dth) { dw = `Thunderstorm on your route to ${rName} around your ${depTime} departure.`; ds = 4; }
+        else if (dcode === 65 || dcode === 82 || dprec >= 2) { dw = `Heavy rain on your route to ${rName} around your ${depTime} departure.`; ds = 3; }
+        else if (dgust >= 40) { dw = `Strong wind on your route to ${rName} around your ${depTime} departure. Gusts about ${Math.round(dgust)} km/h.`; ds = 2; }
+        else if (dprob >= 80) { dw = `Rain is very likely on your route to ${rName} around your ${depTime} departure (${dprob}%).`; ds = 1; }
+        if (dw && ds > departSev) { departWhy = dw; departSev = ds; }
       }
     }
-    let why = null;
-    if (isThunder(c) || thNext) why = `Thunderstorm on your route to ${rName}.`;
-    else if (c === 65 || c === 82 || prc >= 2) why = `Heavy rain on your route to ${rName}.`;
-    else if (g >= 40) why = `Strong wind on your route to ${rName}. Gusts about ${Math.round(g)} km/h.`;
-    else if (prob >= 80) why = `Rain is very likely on your route to ${rName} in the next 2 hours (${prob}%).`;
-    if (why) emerg = `${why} Now ${Math.round(t)}°C, ${condition(c)}.`;
+    let why = null, wsev = 0;
+    if (isThunder(c) || thNext) { why = `Thunderstorm on your route to ${rName}.`; wsev = 4; }
+    else if (c === 65 || c === 82 || prc >= 2) { why = `Heavy rain on your route to ${rName}.`; wsev = 3; }
+    else if (g >= 40) { why = `Strong wind on your route to ${rName}. Gusts about ${Math.round(g)} km/h.`; wsev = 2; }
+    else if (prob >= 80) { why = `Rain is very likely on your route to ${rName} in the next 2 hours (${prob}%).`; wsev = 1; }
+    if (why && wsev > emergSev) { emerg = `${why} Now ${Math.round(t)}°C, ${condition(c)}.`; emergSev = wsev; }
   }
   if (departWhy && (!prev || prev.departAlertFor !== departAt))
     out.push({ key: "route_departure", sev: 3, text: departWhy });
@@ -726,7 +749,7 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
   const jobs = [];
   jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon))
     .then(r => { if (r) { src[0] = r.row; bmdFreshNear = r.freshNear; }
-      sources.bmd = r ? "ok" : "err"; }).catch(() => { sources.bmd = "err"; }));
+      sources.bmd = r ? "ok" : "err:" + (tierErrors.bmd || "?"); }).catch(() => { sources.bmd = "err:" + (tierErrors.bmd || "?"); }));
   if (env.WEATHERAPI_KEY) jobs.push(
     tiered("weatherapi", locKey, (night ? 60 : 15) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
       .then(r => { if (r) src[1] = r; sources.weatherapi = r ? "ok" : "err/skip"; })
@@ -768,12 +791,15 @@ async function fetchBmd(lat, lon) {
     if (!rep || Date.now() - rep > 4 * 3600 * 1000) continue;
     const d = distKm(lat, lon, sla, slo);
     if (d > 60) continue;
-    const id = p.wigos_station_identifier || "";
+    const id = p.wigos_station_identifier || ("geo:" + Math.round(sla*1000) + "," + Math.round(slo*1000));
     let st = stations.get(id);
-    if (!st || rep > st.rep) { st = { d, rep, visM: -1, cloud: -1 }; stations.set(id, st); }
-    if (rep < st.rep) continue;
-    if (p.name === "horizontal_visibility" && p.value != null) st.visM = p.value;
-    else if (p.name === "cloud_cover_total" && p.value != null) st.cloud = p.value;
+    if (!st) { st = { d, rep: 0, visM: -1, visRep: 0, cloud: -1, cloudRep: 0, fogDesc: 0 }; stations.set(id, st); }
+    if (p.name === "horizontal_visibility" && p.value != null && rep >= st.visRep) {
+      st.visM = p.value; st.visRep = rep; st.rep = Math.max(st.rep, rep);
+    } else if (p.name === "cloud_cover_total" && p.value != null && rep >= st.cloudRep) {
+      st.cloud = p.value; st.cloudRep = rep; st.rep = Math.max(st.rep, rep);
+    } else if (p.name === "present_weather" &&
+        String(p.description || "").toUpperCase().includes("FOG")) st.fogDesc = 1;
   }
   let best = null;
   for (const st of stations.values())
@@ -781,7 +807,8 @@ async function fetchBmd(lat, lon) {
   if (!best) throw new Error("bmd nodata");
   return {
     row: { sky: best.cloud >= 0 ? cloudCode(0, best.cloud) : -1,
-      visM: best.visM, fog: best.visM >= 0 && best.visM < 1000 ? 1 : 0 },
+      visM: best.visM,
+      fog: (best.visM >= 0 && best.visM < 1000) || best.fogDesc ? 1 : 0 },
     freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
   };
 }
@@ -858,7 +885,8 @@ async function lightningAlert(env, lat, lon, risk, now) {
   if (risk <= 0) return null;
   const month = new Date(now).toISOString().slice(0, 7);
   const status = await cacheGet("xwstatus/" + month);
-  if (status && (status.kind === "401" || status.kind === "429")) return null;
+  if (status && (status.kind === "401" || status.kind === "429") &&
+      now - (status.at || 0) < 24 * 3600 * 1000) return null;
   const last = await cacheGet("xwlast");
   const interval = risk >= 2 ? 5 * 60 * 1000 : 10 * 60 * 1000;
   if (last && now - last.at < interval) return null;
@@ -874,14 +902,14 @@ async function lightningAlert(env, lat, lon, risk, now) {
   catch (e) {
     const m = String(e && e.message || e);
     if (m.includes("401") || m.includes("403"))
-      await cachePut("xwstatus/" + month, { kind: "401" }, 40 * 24 * 3600);
+      await cachePut("xwstatus/" + month, { kind: "401", at: now }, 40 * 24 * 3600);
     else if (m.includes("429"))
-      await cachePut("xwstatus/" + month, { kind: "429" }, 40 * 24 * 3600);
+      await cachePut("xwstatus/" + month, { kind: "429", at: now }, 40 * 24 * 3600);
     return null;
   }
   const kind = lightningErrorKind(body);
   if (kind === "401" || kind === "429") {
-    await cachePut("xwstatus/" + month, { kind }, 40 * 24 * 3600);
+    await cachePut("xwstatus/" + month, { kind, at: now }, 40 * 24 * 3600);
     return null;
   }
   const hit = parseLightning(body, now);
@@ -948,8 +976,12 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
     return data;
   } catch (e) {
     tierErrors[name] = String(e && e.message || e);
-    await cachePut(key, { at: Date.now() - ttlSec * 1000 + 5 * 60 * 1000, data: null },
-      ttlSec + 3600);
+    // Keep last good data; only move retry time. Quota sources back
+    // off longer so a dead source cannot burn the monthly cap.
+    const retryMs = quotaName ? Math.max(15 * 60 * 1000, ttlSec * 500)
+                              : 5 * 60 * 1000;
+    await cachePut(key, { at: Date.now() - ttlSec * 1000 + retryMs,
+      data: hit ? hit.data : null }, ttlSec + 3600);
     return hit ? hit.data : null;
   }
 }
@@ -1020,8 +1052,16 @@ async function quotaReport() {
 // ---------------- state: D1 primary, Cache fallback ----------------
 
 async function pingHealth(env) {
-  if (!env.HEALTHCHECK_URL) return;
-  try { await fetch(env.HEALTHCHECK_URL, { method: "GET" }); } catch {}
+  const hc = env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL;
+  if (!hc) return;
+  try {
+    const r = await fetch(hc, { method: "GET", signal: AbortSignal.timeout(5000) });
+    await cachePut("healthcheck-last", { at: Date.now(), status: r.status }, 7 * 24 * 3600);
+  } catch (e) {
+    await cachePut("healthcheck-last",
+      { at: Date.now(), status: 0, error: String(e && e.message || e).slice(0, 80) },
+      7 * 24 * 3600).catch(() => {});
+  }
 }
 let dbReady = false;
 async function dbInit() {
@@ -1057,6 +1097,7 @@ async function cachePut(name, value, ttlSec) {
         "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
         "ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp"
       ).bind(name, JSON.stringify(value), Date.now() + ttlSec * 1000).run();
+      try { await caches.default.delete(cacheKey(name)); } catch {}
       return;
     } catch { /* fall through to Cache */ }
   }
@@ -1083,8 +1124,10 @@ async function sendPush(env, token, msg) {
     `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
     { method: "POST",
       headers: { Authorization: `Bearer ${access}`, "content-type": "application/json" },
-      body: JSON.stringify({ message }) });
+      body: JSON.stringify({ message }), signal: AbortSignal.timeout(10000) });
   const text = await res.text();
+  if (!res.ok && (text.includes("UNREGISTERED") || text.includes("registration-token-not-registered")))
+    await cachePut("token-dead", { at: Date.now() }, 30 * 24 * 3600).catch(() => {});
   return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
 }
 
@@ -1106,6 +1149,7 @@ async function getAccessToken(env) {
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${jwt}`,
+    signal: AbortSignal.timeout(10000),
   });
   const d = await res.json();
   if (!d.access_token) throw new Error("oauth failed");
@@ -1277,7 +1321,7 @@ function tafDenseFogSoon(rawTaf, nowMs, lat, lon) {
 
 async function fetchJson(u, headers) {
   const res = await fetch(u, {
-    headers: { "User-Agent": "Instaweather/3.7 (personal weather app)", ...(headers || {}) },
+    headers: { "User-Agent": "Instaweather/3.41 (personal weather app)", ...(headers || {}) },
     signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1285,7 +1329,7 @@ async function fetchJson(u, headers) {
 }
 async function fetchText(u) {
   const res = await fetch(u, {
-    headers: { "User-Agent": "Instaweather/3.7 (personal weather app)" },
+    headers: { "User-Agent": "Instaweather/3.41 (personal weather app)" },
     signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1332,7 +1376,10 @@ export class HeartbeatDO {
   async alarm() {
     ENV = this.env;
     try { await cachePut("heartbeat", { at: Date.now() }, 3600); } catch {}
-    await this.state.storage.setAlarm(Date.now() + 20000);
+    finally {
+      try { await this.state.storage.setAlarm(Date.now() + 20000); }
+      catch {} // cron (1 min) re-arms if this ever fails
+    }
   }
 }
 async function ensureHeartbeat(env) {
