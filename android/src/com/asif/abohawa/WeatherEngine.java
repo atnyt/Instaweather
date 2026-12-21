@@ -304,6 +304,179 @@ public class WeatherEngine {
     }
     static boolean isThunder(int c){return c==95||c==96||c==99;}
 
+    // ---- TAF dense-fog, time- and place-aware (v3.33 audit) ----
+    // The old check alerted on any "0300 FG" anywhere in Dhaka's
+    // TAF, even tomorrow's, even far from Dhaka. Now: only within
+    // 60 km of VGHS, only a group whose period overlaps the next
+    // 12 hours, only FG with visibility <= 800 m (or <= 1/2 SM).
+    static final double VGHS_LAT=23.8433, VGHS_LON=90.3978;
+    static double distKm(double la1,double lo1,double la2,double lo2){
+        double dLa=Math.toRadians(la2-la1), dLo=Math.toRadians(lo2-lo1);
+        double a=Math.sin(dLa/2)*Math.sin(dLa/2)
+            +Math.cos(Math.toRadians(la1))*Math.cos(Math.toRadians(la2))
+            *Math.sin(dLo/2)*Math.sin(dLo/2);
+        return 6371.0*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+    }
+    // DDHH (TAF day/hour, UTC) -> epoch ms near nowMs. TAF days are
+    // within a day or two of now, so pick the month (prev/this/next)
+    // that lands closest; hour 24 means end of that day.
+    static long tafDayHourMs(int dd,int hh,long nowMs){
+        long best=0; long bestDiff=Long.MAX_VALUE;
+        for(int dm=-1;dm<=1;dm++){
+            Calendar c=Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            c.setTimeInMillis(nowMs);
+            c.add(Calendar.MONTH,dm);
+            c.set(Calendar.DAY_OF_MONTH,Math.min(dd,
+                c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+            c.set(Calendar.HOUR_OF_DAY,0);
+            c.set(Calendar.MINUTE,0); c.set(Calendar.SECOND,0);
+            c.set(Calendar.MILLISECOND,0);
+            long t=c.getTimeInMillis()+hh*3600L*1000L;
+            long diff=Math.abs(t-nowMs);
+            if(diff<bestDiff){ bestDiff=diff; best=t; }
+        }
+        return best;
+    }
+    // One TAF condition group is dense fog: FG token (not -FG light,
+    // not VCFG nearby-only) with visibility <= 800 m / <= 1/2 SM.
+    static boolean tafGroupDenseFog(String[] tok,int from,int to){
+        boolean fg=false; int visM=-1;
+        for(int i=from;i<to;i++){
+            String t=tok[i];
+            if(t.equals("FG")||t.equals("+FG")) fg=true;
+            else if(t.matches("[0-9]{4}")) visM=Integer.parseInt(t);
+            else if(t.equals("1/2SM")||t.equals("1/4SM")||t.equals("0SM"))
+                visM=800;
+            else if(t.endsWith("SM")) visM=9999;
+        }
+        return fg&&visM>=0&&visM<=800;
+    }
+    // rawTaf: the rawTAF text. True only when a dense-fog group
+    // overlaps [now, now+12h]. Group periods: initial conditions
+    // run from validity start to the first change group; BECMG /
+    // TEMPO / PROB.. TEMPO carry DDHH/DDHH; FM carries DDHHMM and
+    // runs to the next group or validity end.
+    static boolean tafDenseFogSoon(String rawTaf,long nowMs,
+                                   double lat,double lon){
+        try{
+            if(rawTaf==null||distKm(lat,lon,VGHS_LAT,VGHS_LON)>60)
+                return false;
+            String[] tok=rawTaf.trim().split("\\s+");
+            long validFrom=0, validTo=0;
+            for(String t:tok){
+                if(t.matches("[0-9]{4}/[0-9]{4}")){
+                    validFrom=tafDayHourMs(
+                        Integer.parseInt(t.substring(0,2)),
+                        Integer.parseInt(t.substring(2,4)),nowMs);
+                    validTo=tafDayHourMs(
+                        Integer.parseInt(t.substring(5,7)),
+                        Integer.parseInt(t.substring(7,9)),nowMs);
+                    if(validTo<=validFrom) validTo+=24L*3600*1000;
+                    break;
+                }
+            }
+            if(validFrom==0) return false;
+            long horizon=nowMs+12L*3600*1000;
+            // Split into groups at change indicators.
+            java.util.List<int[]> groups=new java.util.ArrayList<>();
+            int start=0;
+            for(int i=1;i<tok.length;i++){
+                String t=tok[i];
+                if(t.equals("BECMG")||t.equals("TEMPO")
+                   ||t.matches("FM[0-9]{6}")||t.matches("PROB[0-9]{2}")){
+                    groups.add(new int[]{start,i}); start=i;
+                }
+            }
+            groups.add(new int[]{start,tok.length});
+            for(int g=0;g<groups.size();g++){
+                int a=groups.get(g)[0], b=groups.get(g)[1];
+                long gFrom=validFrom, gTo=validTo;
+                if(g>0){
+                    String head=tok[a];
+                    if(head.matches("FM[0-9]{6}")){
+                        gFrom=tafDayHourMs(
+                            Integer.parseInt(head.substring(2,4)),
+                            Integer.parseInt(head.substring(4,6)),nowMs)
+                            +Integer.parseInt(head.substring(6,8))*60000L;
+                        gTo=validTo;
+                    }else{
+                        // BECMG/TEMPO/PROB: period token follows
+                        // (PROB30 TEMPO DDHH/DDHH).
+                        for(int i=a;i<Math.min(b,a+3);i++){
+                            if(tok[i].matches("[0-9]{4}/[0-9]{4}")){
+                                gFrom=tafDayHourMs(
+                                    Integer.parseInt(tok[i].substring(0,2)),
+                                    Integer.parseInt(tok[i].substring(2,4)),nowMs);
+                                gTo=tafDayHourMs(
+                                    Integer.parseInt(tok[i].substring(5,7)),
+                                    Integer.parseInt(tok[i].substring(7,9)),nowMs);
+                                if(gTo<=gFrom) gTo+=24L*3600*1000;
+                                break;
+                            }
+                        }
+                    }
+                }else if(groups.size()>1){
+                    // Initial conditions end where the first change
+                    // group begins (its period start, approx: FM
+                    // instant or BECMG/TEMPO period start).
+                    int na=groups.get(1)[0];
+                    String head=tok[na];
+                    if(head.matches("FM[0-9]{6}"))
+                        gTo=tafDayHourMs(
+                            Integer.parseInt(head.substring(2,4)),
+                            Integer.parseInt(head.substring(4,6)),nowMs)
+                            +Integer.parseInt(head.substring(6,8))*60000L;
+                    else for(int i=na;i<Math.min(tok.length,na+3);i++){
+                        if(tok[i].matches("[0-9]{4}/[0-9]{4}")){
+                            gTo=tafDayHourMs(
+                                Integer.parseInt(tok[i].substring(0,2)),
+                                Integer.parseInt(tok[i].substring(2,4)),nowMs);
+                            break;
+                        }
+                    }
+                }
+                if(gTo<=nowMs||gFrom>horizon) continue;
+                if(tafGroupDenseFog(tok,a,b)) return true;
+            }
+            return false;
+        }catch(Exception e){ return false; }
+    }
+    // Extract rawTAF from the aviationweather JSON without a JSON
+    // parser (keeps the logic unit-testable); "" when absent.
+    static String extractRawTaf(String json){
+        if(json==null) return "";
+        int i=json.indexOf("\"rawTAF\"");
+        if(i<0) return "";
+        int q=json.indexOf('"',json.indexOf(':',i)+1);
+        if(q<0) return "";
+        StringBuilder sb=new StringBuilder();
+        for(int j=q+1;j<json.length();j++){
+            char c=json.charAt(j);
+            if(c=='\\'&&j+1<json.length()){ sb.append(json.charAt(++j)); continue; }
+            if(c=='"') break;
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    // Stronger thunderstorm proof (v3.33 audit): 2 of 9 models used
+    // to raise a sev-3 emergency alone. Now the blend vote needs
+    // 3 models, or 2 when they are at least half of the models that
+    // actually answered (few answers = each vote weighs more).
+    static boolean thunderVote(int votes,int answered){
+        return votes>=3||(votes>=2&&answered>0&&votes*2>=answered);
+    }
+    // Main-model thunderstorm vs blend evidence: confirmed when the
+    // blend vote passes, or when there is no blend evidence against
+    // it (blend missing / too few answers). With 4+ answers and at
+    // most 1 thunder vote the main model stands alone against the
+    // field, so the emergency is downgraded (rain + hourly thunder
+    // warning + lightning poll still run).
+    static boolean thunderConfirmed(int votes,int answered){
+        if(thunderVote(votes,answered)) return true;
+        return answered<4;
+    }
+
     // ---- Lightning alerts (Xweather, keys saved by the user in Safe) ----
     // Free plan: 15,000 accesses/month and the lightning endpoint costs
     // 10x, so one poll is 10 accesses and the whole month allows about
@@ -471,6 +644,47 @@ public class WeatherEngine {
         }
     }
 
+    // Pure channel-health decision for Self-test / notifyAlert.
+    // importance: NotificationManager importance (-1 = no channel /
+    // pre-Oreo). Returns "" when sound+popup should really happen,
+    // else a short problem code. DND is reported separately by the
+    // caller: alarm-category alerts may still pass some DND modes,
+    // so DND alone never marks an alert undelivered.
+    static String channelProblem(boolean notifEnabled,int importance,
+                                 boolean soundNull){
+        if(!notifEnabled) return "blocked";
+        if(importance>=0&&importance<NotificationManager.IMPORTANCE_DEFAULT)
+            return "importance_low";
+        if(importance>=0&&soundNull) return "sound_off";
+        if(importance==NotificationManager.IMPORTANCE_DEFAULT)
+            return "no_popup";
+        return "";
+    }
+    // Live channel state: {importance or -1, soundNull 1/0,
+    // dndOn 1/0, notificationsEnabled 1/0}. Ensures the channel
+    // exists first so a fresh install reports the real defaults.
+    static int[] channelState(Context ctx){
+        int[] out={-1,0,0,1};
+        try{
+            ensureChannel(ctx);
+            NotificationManager nm=(NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if(nm==null){ out[3]=0; return out; }
+            out[3]=nm.areNotificationsEnabled()?1:0;
+            if(Build.VERSION.SDK_INT>=23)
+                out[2]=nm.getCurrentInterruptionFilter()
+                    !=NotificationManager.INTERRUPTION_FILTER_ALL?1:0;
+            if(Build.VERSION.SDK_INT>=26){
+                NotificationChannel ch=nm.getNotificationChannel(CHANNEL);
+                if(ch!=null){
+                    out[0]=ch.getImportance();
+                    out[1]=ch.getSound()==null?1:0;
+                }
+            }
+        }catch(Exception e){}
+        return out;
+    }
+
     public static void ensureChannel(Context ctx){
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -497,7 +711,13 @@ public class WeatherEngine {
         if(nm0==null||!nm0.areNotificationsEnabled()) return false;
         if(Build.VERSION.SDK_INT>=26){
             NotificationChannel ch0=nm0.getNotificationChannel(CHANNEL);
-            if(ch0!=null&&ch0.getImportance()<NotificationManager.IMPORTANCE_DEFAULT) return false;
+            // Not delivered (dedupe must not burn) when the channel
+            // cannot make sound at all: importance below DEFAULT, or
+            // sound switched off for the channel. DEFAULT importance
+            // still sounds, so that counts as delivered; Self-test
+            // warns that the popup may not show then.
+            if(ch0!=null&&(ch0.getImportance()<NotificationManager.IMPORTANCE_DEFAULT
+                ||ch0.getSound()==null)) return false;
         }
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -1099,7 +1319,7 @@ public class WeatherEngine {
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
         double medT=temps.get(temps.size()/2);
         if(temps.get(temps.size()-1)-temps.get(0)>7) medT=Double.NaN; // models disagree: keep main
-        double codeVote=thunderVotes>=2?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
+        double codeVote=thunderVote(thunderVotes,n)?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
         // Trimmed mean: drop lowest+highest cloud outlier (one model
         // saying 0% or 100% alone must not flip the sky status).
         double cloudMean=-1;
@@ -1109,7 +1329,7 @@ public class WeatherEngine {
             double sum=0; for(int i=lo;i<hi;i++) sum+=clouds.get(i);
             cloudMean=sum/(hi-lo);
         }
-        return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n,cloudMean,cloudyVotes};
+        return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n,cloudMean,cloudyVotes,thunderVotes};
     }
 
     // Real station observation (METAR, aviationweather.gov, no key):
@@ -1559,8 +1779,8 @@ public class WeatherEngine {
         Thread tafThread=new Thread(new Runnable(){public void run(){
             try{
                 String taf=httpGet("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
-                tafBox[0]=taf.contains(" FG")&&(taf.contains(" 0300 FG")
-                    ||taf.contains(" 0500 FG")||taf.contains(" 0800 FG"));
+                tafBox[0]=tafDenseFogSoon(extractRawTaf(taf),
+                    System.currentTimeMillis(),fLat,fLon);
             }catch(Exception e){}
         }}); tafThread.start();
         final java.util.List[] routeBox=new java.util.List[1];
@@ -1627,6 +1847,11 @@ public class WeatherEngine {
                     }
                 }
             }
+            // Main-model-only thunderstorm against a clear blend
+            // field is not emergency proof (see thunderConfirmed).
+            if(isThunder(code)&&blend!=null&&blend.length>7
+               &&!thunderConfirmed((int)blend[7],(int)blend[4]))
+                code=63;
             if(code<=3&&cloudCover>=0) code=cloudCode(code,cloudCover);
             if(code==45||code==48) code=3; // model fog alone is not proof; METAR vis<1km below can restore Fog
             // Measured station sky wins over model sky (never over rain).

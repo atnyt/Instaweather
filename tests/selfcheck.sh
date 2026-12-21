@@ -137,6 +137,40 @@ for pat in 'GOOGLE_DAY_CAP=90' 'googleCallAllowed' 'googleSkyFetch' \
 done
 echo "PASS google demo key wiring present"
 
+# Audit fixes v3.33 wiring: channel/DND self-test + settings
+# buttons, background test row, net-job always armed, TAF time/
+# place, thunder proof, Safe pull bug, moon slight brightness.
+for pat in 'channelProblem' 'channelState' 'getCurrentInterruptionFilter' \
+           'ch.getSound()==null' 'tafDenseFogSoon' 'extractRawTaf' \
+           'thunderVote' 'thunderConfirmed' 'distKm(lat,lon,VGHS_LAT,VGHS_LON)>60'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL audit wiring missing in WeatherEngine: $pat"; exit 1; }
+done
+for pat in 'Background test' 'scheduleBackgroundTest' \
+           'Notification settings' 'ACTION_APP_NOTIFICATION_SETTINGS' \
+           'Exact alarm settings' 'ACTION_REQUEST_SCHEDULE_EXACT_ALARM' \
+           'Battery settings' 'ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS' \
+           'Do Not Disturb is on' 'Alert sound + popup on' \
+           'safeScroll.getVisibility()==View.VISIBLE' ; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL audit wiring missing in MainActivity: $pat"; exit 1; }
+done
+# Safe must be in the pull-refresh panelOpen guard (the bug was
+# pull on Safe refreshing the main page behind it).
+grep -A4 'boolean panelOpen=' android/src/com/asif/abohawa/MainActivity.java \
+  | grep -q 'safeScroll' \
+  || { echo "FAIL Safe missing from pull panelOpen guard"; exit 1; }
+for pat in 'netJobLatencyMs' 'NetJobService.schedule(app)'; do
+  grep -q "$pat" android/src/com/asif/abohawa/NetJobService.java \
+    || { echo "FAIL netjob audit wiring missing: $pat"; exit 1; }
+done
+if grep -q 'hasValidatedInternet(ctx)) return' android/src/com/asif/abohawa/NetJobService.java; then
+  echo "FAIL net job no-op while online is back"; exit 1
+fi
+grep -q '0.63+0.34' android/src/com/asif/abohawa/PremiumViews.java \
+  || { echo "FAIL moon slight brightness missing"; exit 1; }
+echo "PASS audit fixes v3.33 wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

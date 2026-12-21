@@ -406,6 +406,67 @@ public class SelfCheck{
         ok(close((Double)gSky.invoke(null,new double[]{3,3,1}),3),
            "google agreed sky three votes middle");
 
+        // v3.33 audit fixes pure logic.
+        Method chProb=we.getDeclaredMethod("channelProblem",
+            boolean.class,int.class,boolean.class);
+        chProb.setAccessible(true);
+        ok("".equals(chProb.invoke(null,true,4,false))
+           &&"no_popup".equals(chProb.invoke(null,true,3,false))
+           &&"sound_off".equals(chProb.invoke(null,true,4,true))
+           &&"importance_low".equals(chProb.invoke(null,true,2,false))
+           &&"blocked".equals(chProb.invoke(null,false,4,false))
+           &&"".equals(chProb.invoke(null,true,-1,false)),
+           "channel sound/importance problem decision");
+        Method thVote=we.getDeclaredMethod("thunderVote",int.class,int.class);
+        Method thConf=we.getDeclaredMethod("thunderConfirmed",int.class,int.class);
+        thVote.setAccessible(true); thConf.setAccessible(true);
+        ok(!(Boolean)thVote.invoke(null,2,9)
+           &&(Boolean)thVote.invoke(null,3,9)
+           &&(Boolean)thVote.invoke(null,2,4)
+           &&!(Boolean)thVote.invoke(null,2,5),
+           "thunderstorm blend vote needs stronger proof");
+        ok(!(Boolean)thConf.invoke(null,1,9)
+           &&(Boolean)thConf.invoke(null,1,3)
+           &&(Boolean)thConf.invoke(null,0,0)
+           &&(Boolean)thConf.invoke(null,3,9),
+           "main-model thunder downgraded against blend field");
+        Method taf=we.getDeclaredMethod("tafDenseFogSoon",
+            String.class,long.class,double.class,double.class);
+        taf.setAccessible(true);
+        long tafNow=iso.parse("2026-12-21T12:00Z").getTime();
+        double mLat=23.5596, mLon=90.5268; // Munshiganj, near VGHS
+        ok((Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 0300 FG BKN010",tafNow,mLat,mLon),
+           "taf dense fog now near Dhaka alerts");
+        ok(!(Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 8000 NSW BECMG 2206/2208 0300 FG",
+            tafNow,mLat,mLon),
+           "taf dense fog tomorrow does not alert today");
+        ok((Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 8000 NSW TEMPO 2114/2118 0500 FG",
+            tafNow,mLat,mLon),
+           "taf tempo dense fog within 12h alerts");
+        ok(!(Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 0300 FG BKN010",
+            tafNow,22.3569,91.7832),
+           "taf Dhaka fog does not alert far away");
+        ok(!(Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 1500 FG BKN010",tafNow,mLat,mLon)
+           &&!(Boolean)taf.invoke(null,
+            "TAF VGHS 211100Z 2112/2212 0300 -FG BKN010",tafNow,mLat,mLon),
+           "taf light fog / better visibility does not alert");
+        Method rawTaf=we.getDeclaredMethod("extractRawTaf",String.class);
+        rawTaf.setAccessible(true);
+        ok("TAF VGHS x".equals(rawTaf.invoke(null,
+            "[{\"rawTAF\":\"TAF VGHS x\"}]")),
+           "taf raw text extracted from json");
+        Class<?> nj=Class.forName("com.asif.abohawa.NetJobService");
+        Method njLat=nj.getDeclaredMethod("netJobLatencyMs",boolean.class);
+        njLat.setAccessible(true);
+        ok((Long)njLat.invoke(null,false)==0L
+           &&(Long)njLat.invoke(null,true)==10L*60*1000,
+           "net job armed offline instant, online pending");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

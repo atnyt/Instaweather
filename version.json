@@ -1,6 +1,6 @@
 {
-  "versionCode": 52,
-  "versionName": "3.32",
+  "versionCode": 53,
+  "versionName": "3.33",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.32: Optional Google Demo Key in Safe (free, no billing). With it, Google Weather joins the Fog/Cloudy votes and Google Places powers place search, guarded at 90 calls a day per API with automatic fallback to the existing sources. Without a key nothing changes."
+  "notes": "v3.33: Audit fixes. Self-test now checks alert sound/popup importance and Do Not Disturb, with direct buttons for notification, exact-alarm and battery settings plus a Background test button (alert in 10 seconds with the app closed). Net-return job stays armed while online so a night net drop is never missed. TAF dense-fog alert only near Dhaka and only for the next 12 hours. Thunderstorm emergency needs stronger model agreement. Safe page pull bug fixed. Moon a little brighter."
 }

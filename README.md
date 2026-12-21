@@ -1,7 +1,7 @@
 # Instaweather
 
 Asif's personal weather-alert app for Huawei Mate 60 Pro Plus, HarmonyOS 7, Bangladesh.
-Current version: 3.18
+Current version: 3.33
 
 ## What it does
 
@@ -45,3 +45,7 @@ Basic weather screen, location, manual refresh, test notification, ~2-hour WorkS
 ## Build
 
 `android/build.sh` (JDK 17, Android SDK build-tools 34).
+
+## Signing key backup (important)
+
+The APK is signed with `android/debug.keystore`. That file is gitignored and is **never** in this repo. If it is lost, no new version can install over the app on the phone (different signer = update refused; the app would have to be uninstalled and all Safe keys re-entered). A backup copy is kept outside the repo at `~/workspace/Instaweather-keystore-backup/debug.keystore` in the Muse workspace. Keep that copy safe and private; do not share it or commit it.

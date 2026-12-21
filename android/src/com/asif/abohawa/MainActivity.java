@@ -468,6 +468,7 @@ public class MainActivity extends Activity{
     public boolean dispatchTouchEvent(MotionEvent e){
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
             ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
+            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
@@ -738,6 +739,18 @@ public class MainActivity extends Activity{
             }catch(Exception e){ notif=false; }
             sb.append("\n").append(notif?"\u2713 Notifications allowed"
                                          :"! Notifications blocked - allow them in phone Settings");
+            int[] chSt=WeatherEngine.channelState(MainActivity.this);
+            String chProb=WeatherEngine.channelProblem(chSt[3]==1,chSt[0],chSt[1]==1);
+            if("sound_off".equals(chProb))
+                sb.append("\n! Alert sound is OFF for Instaweather - turn sound on in Notification settings below");
+            else if("importance_low".equals(chProb))
+                sb.append("\n! Alert importance is low - set Instaweather notifications to high/alerting");
+            else if("no_popup".equals(chProb))
+                sb.append("\n! Alerts will sound but may not pop up - set notification importance to high");
+            else if(chProb.length()==0)
+                sb.append("\n\u2713 Alert sound + popup on");
+            if(chSt[2]==1)
+                sb.append("\n! Do Not Disturb is on - alerts may stay silent");
             boolean exact=false;
             try{ exact=Scheduler.canExact(MainActivity.this); }catch(Exception e){}
             sb.append("\n").append(exact?"\u2713 Exact alarm allowed (3-min checks on time)"
@@ -874,6 +887,26 @@ public class MainActivity extends Activity{
         selfTestTv.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(selfTestTv);
         cardBox.addView(menuDivider());
+        // Background test: same sound+popup path as a real alert,
+        // 10 seconds later, so it can be proven with the app closed
+        // and the screen locked.
+        cardBox.addView(menuRow("Background test",new View.OnClickListener(){
+            public void onClick(View v){
+                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
+                if(at>0) showPopup("Test alert in 10 seconds. Close the app and lock the screen now.");
+                else showPopup("Could not schedule the test. Allow exact alarms below.");
+                refreshBgInfo();
+            }}));
+        cardBox.addView(menuDivider());
+        cardBox.addView(menuRow("Notification settings",new View.OnClickListener(){
+            public void onClick(View v){ openNotifSettings(); }}));
+        cardBox.addView(menuDivider());
+        cardBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
+            public void onClick(View v){ openExactAlarmSettings(); }}));
+        cardBox.addView(menuDivider());
+        cardBox.addView(menuRow("Battery settings",new View.OnClickListener(){
+            public void onClick(View v){ openBatterySettings(); }}));
+        cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Safe",new View.OnClickListener(){
             public void onClick(View v){ openSafe(); }}));
         cardBox.addView(menuDivider());
@@ -908,6 +941,40 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
         buildSafePage();
         refreshBgInfo();
+    }
+    // Direct routes to the phone settings that decide whether
+    // alerts really sound/pop up (audit: no button existed).
+    void openNotifSettings(){
+        try{
+            Intent i;
+            if(Build.VERSION.SDK_INT>=26){
+                i=new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                i.putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());
+            }else{
+                i=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:"+getPackageName()));
+            }
+            startActivity(i);
+        }catch(Exception e){ showPopup("Open phone Settings > Apps > Instaweather > Notifications"); }
+    }
+    void openExactAlarmSettings(){
+        try{
+            if(Build.VERSION.SDK_INT>=31){
+                Intent i=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                i.setData(Uri.parse("package:"+getPackageName()));
+                startActivity(i);
+            }else showPopup("Exact alarms are already allowed on this Android version");
+        }catch(Exception e){ showPopup("Open phone Settings > Apps > Instaweather > Alarms & reminders"); }
+    }
+    void openBatterySettings(){
+        try{
+            Intent i=new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:"+getPackageName()));
+            startActivity(i);
+        }catch(Exception e){
+            try{ startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch(Exception e2){ showPopup("Open phone Settings > Battery > Instaweather > Unrestricted"); }
+        }
     }
     void openSafe(){
         showPanel(safeScroll);

@@ -12,10 +12,16 @@ import org.json.JSONObject;
 // The constraint asks for VALIDATED internet (real internet, not
 // just a router/data icon) where the platform supports it, so the
 // job is not wasted on a dead network and then backed off for
-// hours. While validated internet is already present schedule() is
-// a no-op: arming then would fire immediately and loop. A failed
-// check despite validated internet re-arms with a short latency
-// instead, so it also cannot spin.
+// hours. v3.33 closes the remaining gap: while online the job is
+// still armed, with a 10-minute minimum latency, instead of not
+// armed at all. Arming with zero latency online would fire at
+// once and loop; the latency job instead sits pending, so if net
+// drops at night with no code running and returns in the morning,
+// the already-armed job fires on the return. Every check/app-open
+// re-arms it (pushing the latency out), so while the normal alarm
+// chain lives it never fires; if that chain dies it also acts as
+// a slow backup check. A failed check despite validated internet
+// re-arms with a short latency, so it cannot spin either.
 public class NetJobService extends JobService{
     static final int JOB_ID=3001;
 
@@ -37,12 +43,18 @@ public class NetJobService extends JobService{
         }catch(Exception e){ return false; }
     }
 
-    // Arm for the next net return. No-op while online (see above).
-    public static void schedule(Context ctx){ schedule(ctx,0); }
+    // Latency for the armed job: offline = fire the moment net
+    // returns; online = pending backup (see header). Pure.
+    static long netJobLatencyMs(boolean online){
+        return online?10L*60*1000:0;
+    }
+    // Arm for the next net return (always armed; see header).
+    public static void schedule(Context ctx){
+        schedule(ctx,netJobLatencyMs(hasValidatedInternet(ctx)));
+    }
 
     static void schedule(Context ctx,long minLatencyMs){
         try{
-            if(minLatencyMs<=0&&hasValidatedInternet(ctx)) return;
             JobScheduler js=(JobScheduler)ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
             if(js==null) return;
             JobInfo.Builder b=new JobInfo.Builder(JOB_ID,
@@ -89,6 +101,9 @@ public class NetJobService extends JobService{
                 }
             }catch(Exception e){ retry=true; }
             try{ Scheduler.schedule(app); }catch(Exception e){}
+            // Re-arm the pending net-return job for the next drop,
+            // unless the system retry (backoff) already will.
+            if(!retry) try{ NetJobService.schedule(app); }catch(Exception e){}
             jobFinished(params,retry);
         }}).start();
         return true; // work continues on the thread above

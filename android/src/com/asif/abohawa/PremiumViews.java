@@ -184,7 +184,7 @@ public class PremiumViews {
                 double lit=smooth(-0.035f,0.035f,(float)diffuse);
                 // Lit side: compressed diffuse (the real Moon is fairly
                 // even) + limb darkening toward the edge.
-                double shade=(0.58+0.34*Math.max(0,diffuse))
+                double shade=(0.63+0.34*Math.max(0,diffuse)) // v3.33: a little brighter, not much
                     *(0.78+0.22*nz);
                 double bright=albedo*shade;
                 // Dark side: faint earthshine, maria barely visible.
@@ -208,7 +208,7 @@ public class PremiumViews {
             // Breathing glow: strength follows how much moon is lit,
             // so a new moon barely glows and a full moon glows most.
             float strength=(0.25f+0.75f*(float)illum)*(0.55f+0.45f*glow);
-            int a0=(int)(52*strength), a1=(int)(18*strength);
+            int a0=(int)(58*strength), a1=(int)(20*strength); // v3.33 slight lift
             p.setStyle(Paint.Style.FILL);
             p.setShader(new RadialGradient(cx,cy,size*0.5f,
                 new int[]{Color.argb(a0,255,255,255),
