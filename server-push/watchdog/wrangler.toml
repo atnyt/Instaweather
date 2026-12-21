@@ -1,0 +1,19 @@
+name = "instaweather-watchdog"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+[triggers]
+crons = ["*/1 * * * *"]
+[[d1_databases]]
+binding = "DB"
+database_name = "instaweather-state"
+database_id = "2e436179-831a-4276-8908-3c01b0647252"
+[[services]]
+binding = "MAIN"
+service = "instaweather-push"
+
+[[durable_objects.bindings]]
+name = "WATCHDOG"
+class_name = "WatchdogDO"
+[[migrations]]
+tag = "v1-watchdog"
+new_sqlite_classes = ["WatchdogDO"]

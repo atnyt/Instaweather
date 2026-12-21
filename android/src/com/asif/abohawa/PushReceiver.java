@@ -404,6 +404,28 @@ public class PushReceiver extends BroadcastReceiver {
                 }}).start();
                 return;
             }
+            // Watchdog: server down -> Always-on on automatically;
+            // server back -> Always-on off. Notification below
+            // still shows (popup + sound) either way.
+            if (normType.equals("server_down")) {
+                prefs(ctx).edit().putBoolean("serverDown", true)
+                    .putLong("serverDownAt", now).apply();
+                AlwaysOnService.start(ctx);
+            } else if (normType.equals("server_ok")) {
+                prefs(ctx).edit().putBoolean("serverDown", false).apply();
+                // Emergency window may still be running: let the
+                // service loop end it; only stop outright otherwise.
+                if (now >= prefs(ctx).getLong("alwaysOnEmergencyUntil", 0))
+                    AlwaysOnService.stop(ctx);
+            }
+            // Emergency (sev 3: thunder/heavy rain/lightning/route):
+            // Always-on auto-on for a bounded window, auto-off after.
+            String sevS = firstOf(intent, "sev", "severity");
+            int sev = 0;
+            try { sev = Integer.parseInt(sevS == null ? "0" : sevS); }
+            catch (Exception ignored) {}
+            if (sev >= 3 && !normType.equals("sim"))
+                AlwaysOnService.start(ctx, "emergency");
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");

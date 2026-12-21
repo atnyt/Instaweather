@@ -232,6 +232,38 @@ for pat in 'keyDialogView' 'setText("COPY")' 'newPlainText(label,saved)' \
 done
 echo "PASS safe copy wiring present"
 
+# Always-on v3.39 wiring: service, server watch, push start/stop.
+for pat in 'AlwaysOnService' 'FOREGROUND_SERVICE' 'foregroundServiceType="dataSync"'; do
+  grep -q "$pat" android/AndroidManifest.xml \
+    || { echo "FAIL always-on wiring missing in manifest: $pat"; exit 1; }
+done
+for pat in 'server_down' 'server_ok' 'AlwaysOnService.start(ctx)' 'AlwaysOnService.stop(ctx)'; do
+  grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
+    || { echo "FAIL always-on wiring missing in PushReceiver: $pat"; exit 1; }
+done
+grep -q 'ServerWatch.checkAsync(this)' android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL app-open server check missing"; exit 1; }
+for pat in 'heartbeat' 'alert-ok' 'healthcheckConfigured'; do
+  grep -q "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL heartbeat wiring missing in worker: $pat"; exit 1; }
+done
+grep -q 'HB_STALE_MS = 90' server-push/watchdog/src/index.js \
+  || { echo "FAIL watchdog 90s heartbeat missing"; exit 1; }
+for pat in 'alwayson_hidden' 'IMPORTANCE_MIN' 'VISIBILITY_SECRET' 'setOngoing(false)' 'FOREGROUND_SERVICE_DEFERRED' 'deleteNotificationChannel("alwayson")'; do
+  grep -q "$pat" android/src/com/asif/abohawa/AlwaysOnService.java \
+    || { echo "FAIL always-on hidden wiring missing: $pat"; exit 1; }
+done
+grep -q 'Always-on: ON' android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL always-on in-app status missing"; exit 1; }
+echo "PASS always-on/heartbeat v3.39 wiring present"
+
+# v3.40 emergency auto-on + DO heartbeat 20s/watchdog 10s/90s.
+grep -q 'start(ctx, "emergency")' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL emergency auto-on missing"; exit 1; }
+grep -q 'alwaysOnEmergencyUntil' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL emergency window missing"; exit 1; }
+grep -q 'loopMs' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL low-battery loop missing"; exit 1; }
+grep -q 'Date.now() + 20000' server-push/worker/src/index.js || { echo "FAIL heartbeat 20s missing"; exit 1; }
+grep -q 'Date.now() + 10000' server-push/watchdog/src/index.js || { echo "FAIL watchdog 10s missing"; exit 1; }
+echo "PASS v3.40 emergency/DO heartbeat wiring present"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

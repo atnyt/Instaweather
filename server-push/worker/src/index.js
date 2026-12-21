@@ -1,0 +1,1342 @@
+// Instaweather server-push Worker — Cloudflare free tier, cron */5 * * * *.
+// Mirrors the app alert rules/text/thresholds in WeatherEngine.java as
+// closely as a server can (no radar, no moon notice — those stay on
+// the phone). NO secrets in code; everything comes from Worker env:
+//
+//   Required: FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY (PEM,
+//             \n escaped ok), DEVICE_TOKEN (app FCM token), TEST_SECRET
+//   Optional location: LAT, LON, PLACE_NAME (app /sync overrides)
+//   Optional source keys (absent = that source silently skipped):
+//             WEATHERAPI_KEY, OPENWEATHER_KEY, RAINBOW_KEY,
+//             XWEATHER_CLIENT_ID, XWEATHER_CLIENT_SECRET,
+//             GOOGLE_WEATHER_KEY
+//
+// State (sync, baseline, dedupe, source cache, quota ledger) lives in
+// D1 (binding DB, table kv) when bound — persistent across colos.
+// Falls back to the Cache API when DB is not bound (per-colo,
+// evictable, best-effort). D1 chosen over KV: free KV allows only
+// 1,000 writes/day and cron state writes exceed that; D1 free allows
+// far more. Optional HEALTHCHECK_URL env: pinged after each cron run
+// (dead-man switch; absent = skipped).
+//
+// Endpoints:
+//   GET  /health     public status JSON (no secrets, no coordinates)
+//   POST /test       header x-test-secret == TEST_SECRET -> test push
+//   POST /wake-test  same auth -> silent data push {type:"loc"}
+//   POST /sync       header x-app-secret must equal the current device
+//                    token (env DEVICE_TOKEN or the stored token).
+//                    Body JSON: {lat, lon, name, token,
+//                    route:{lat,lon,name} | null, departure}
+//                    departure = epoch ms or ISO string. On token
+//                    rotation the app sends the OLD token in the
+//                    header and the NEW token in the body.
+
+const DEFAULT_LAT = 23.5596; // Muktarpur, Munshiganj (saved place)
+const DEFAULT_LON = 90.5268;
+const DEFAULT_NAME = "Muktarpur, Munshiganj";
+const VGHS_LAT = 23.8433, VGHS_LON = 90.3978;
+const MODELS = ["ecmwf_ifs", "gfs_seamless", "icon_seamless", "jma_seamless",
+  "ukmo_seamless", "meteofrance_seamless", "gem_seamless",
+  "cma_grapes_global", "ecmwf_aifs025"];
+// Quota ledger caps = SERVER share only, so app+server together stay
+// inside each free limit (balance, neither side starves):
+//  rainbow    free 10,000/mo shared: server 5,000 (10-min tier
+//             ~4,320/mo) + app ~4,320 = ~8,640 total.
+//  weatherapi free 100,000/mo: server 45,000 (15-min tier ~2,880).
+//  openweather classic free: server 45,000 (15-min tier ~2,880).
+//  xweather   free 15,000 accesses/mo, lightning poll = 10 accesses,
+//             server-only (app polling off): 1,350 polls = 13,500.
+//  google     Demo 100/day shared: server 45/day cap (hourly tier
+//             ~24/day) + app guard 45/day = <=90 total.
+// At >=90% of a cap only ESSENTIAL sources keep calling (rain
+// nowcast + lightning); sky-vote sources pause and serve stale
+// cache, so quota can never silently run out mid-period.
+const QUOTA = {
+  rainbow:     { cap: 5000,  period: "month", essential: true },
+  weatherapi:  { cap: 45000, period: "month", essential: false },
+  openweather: { cap: 45000, period: "month", essential: false },
+  xweather:    { cap: 1350,  period: "month", essential: true },
+  google:      { cap: 45,    period: "day",   essential: false },
+};
+const QUOTA_GUARD = 0.9;
+
+let ENV = null;
+export default {
+  async scheduled(event, env, ctx) {
+    ENV = env;
+    // Cron every 1 min: heartbeat each minute (watchdog detects a
+    // dead chain in ~90s), full weather check every 5 min as before
+    // (quota unchanged). Self-heal: if the last weather run is
+    // >12 min old (missed cron), run it now regardless of minute.
+    ctx.waitUntil((async () => {
+      await cachePut("heartbeat", { at: Date.now() }, 3600).catch(() => {});
+      await ensureHeartbeat(env).catch(() => {}); // DO alarm 20s chain
+      const min = new Date().getUTCMinutes();
+      let due = min % 5 === 0;
+      if (!due) {
+        const last = await cacheGet("lastrun").catch(() => null);
+        if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
+      }
+      if (due) { await runCheck(env); await pingHealth(env); }
+    })().catch(() => {}));
+  },
+  async fetch(req, env) {
+    ENV = env;
+    const url = new URL(req.url);
+    try {
+      if (url.pathname === "/health") return health(env);
+      if (url.pathname === "/simulate") {
+        // Fake rain/thunder through the same alert text/title path.
+        // No source calls (no quota), no state writes (no dedupe or
+        // baseline pollution); type "sim" maps to no local alert key
+        // in the app, so real alerts are never suppressed by a test.
+        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+          return json({ ok: false, error: "forbidden" }, 403);
+        const sync = await cacheGet("sync");
+        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        if (!token) return json({ ok: false, error: "no device token" }, 500);
+        const place = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
+        const now = Date.now(), code = 95, temp = 17;
+        const fresh = [
+          { key: "thunder", sev: 3, text: "Thunderstorm happening now. If you are outside, go to a safe place." },
+          { key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." },
+        ];
+        const title = "Emergency";
+        const body = fresh.map(a => a.text).join("\n") +
+          `\n${place} - now ${temp}°C, ${condition(code)} (Test)`;
+        const r = await sendPush(env, token, {
+          title, body,
+          data: { type: "sim", alertId: "sim-" + now.toString(36),
+            key: "sim", keys: "sim", sev: "3", title, body, ts: String(now) },
+          tag: "sim",
+        });
+        return json({ ...r, simulated: fresh.map(a => a.key) }, r.ok ? 200 : 502);
+      }
+      if (url.pathname === "/test" || url.pathname === "/wake-test") {
+        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+          return json({ ok: false, error: "forbidden" }, 403);
+        const sync = await cacheGet("sync");
+        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        if (!token) return json({ ok: false, error: "no device token" }, 500);
+        const r = url.pathname === "/test"
+          ? await sendPush(env, token, {
+              title: "Instaweather test", body: "Server push is working.",
+              data: { type: "test", alertId: "test-" + Date.now().toString(36) },
+            })
+          : await sendPush(env, token, { data: { type: "loc", ts: String(Date.now()) } });
+        return json(r, r.ok ? 200 : 502);
+      }
+      if (url.pathname === "/alert-down") {
+        // Called by independent watchdog worker when cron chain stale.
+        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+          return json({ ok: false, error: "forbidden" }, 403);
+        const sync = await cacheGet("sync");
+        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        if (!token) return json({ ok: false, error: "no device token" }, 500);
+        const title = "Instaweather server problem";
+        const body = "Weather server check stopped. Open Instaweather once. Local alerts still work.";
+        const r = await sendPush(env, token, { title, body,
+          data: { type: "server_down", alertId: "down-" + Date.now().toString(36), title, body },
+          tag: "server-down" });
+        return json(r, r.ok ? 200 : 502);
+      }
+      if (url.pathname === "/alert-ok") {
+        // Watchdog: server recovered. Tell app to stop Always-on.
+        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+          return json({ ok: false, error: "forbidden" }, 403);
+        const sync = await cacheGet("sync");
+        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        if (!token) return json({ ok: false, error: "no device token" }, 500);
+        const title = "Instaweather server back";
+        const body = "Weather server is working again. Always-on off.";
+        const r = await sendPush(env, token, { title, body,
+          data: { type: "server_ok", alertId: "ok-" + Date.now().toString(36), title, body },
+          tag: "server-down" });
+        return json(r, r.ok ? 200 : 502);
+      }
+      if (url.pathname === "/sync") {
+        if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+        return sync(req, env);
+      }
+      return new Response("Instaweather push server");
+    } catch (e) {
+      return json({ ok: false, error: String(e && e.message || e) }, 500);
+    }
+  },
+};
+
+// ---------------- endpoints ----------------
+
+async function health(env) {
+  const last = await cacheGet("lastrun");
+  const hb = await cacheGet("heartbeat");
+  const sync = await cacheGet("sync");
+  const quota = await quotaReport().catch(() => null);
+  const lastRunAgeSec = last && last.at
+    ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
+  return json({
+    ok: true,
+    time: new Date().toISOString(),
+    // Dead-man signal: cron runs every 5 min, so age >900s = server
+    // check chain is down (external watcher alerts Asif).
+    lastRunAgeSec,
+    heartbeatAgeSec: hb && hb.at
+      ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null,
+    healthcheckConfigured: !!env.HEALTHCHECK_URL,
+    quota,
+    configured: {
+      fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
+      deviceToken: !!env.DEVICE_TOKEN,
+      synced: !!sync,
+      weatherapi: !!env.WEATHERAPI_KEY,
+      openweather: !!env.OPENWEATHER_KEY,
+      rainbow: !!env.RAINBOW_KEY,
+      xweather: !!(env.XWEATHER_CLIENT_ID && env.XWEATHER_CLIENT_SECRET),
+      googleWeather: !!env.GOOGLE_WEATHER_KEY,
+      storage: env.DB ? "d1" : "cache",
+    },
+    lastRun: last || null,
+  });
+}
+
+async function sync(req, env) {
+  let body;
+  try { body = await req.json(); } catch { return json({ ok: false, error: "bad json" }, 400); }
+  const stored = await cacheGet("sync");
+  const header = req.headers.get("x-app-secret") || "";
+  // Token-as-auth: header must match env DEVICE_TOKEN or stored token.
+  // (No shared secret in the APK — anything embedded is extractable.)
+  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+    (stored && stored.token && safeEq(header, stored.token)) ||
+    (env.APP_SECRET && safeEq(header, env.APP_SECRET));
+  if (!authed) return json({ ok: false, error: "forbidden" }, 403);
+
+  const lat = num(body.lat), lon = num(body.lon);
+  if (!validLatLon(lat, lon)) return json({ ok: false, error: "bad lat/lon" }, 400);
+  const token = typeof body.token === "string" && body.token.length >= 20
+    ? body.token : (stored && stored.token) || env.DEVICE_TOKEN;
+  let route = null;
+  const r = body.route;
+  if (r && validLatLon(num(r.lat), num(r.lon))) {
+    route = { lat: num(r.lat), lon: num(r.lon),
+      name: String(r.name || "destination").slice(0, 80) };
+  } else if (validLatLon(num(body.routeLat), num(body.routeLon))) {
+    route = { lat: num(body.routeLat), lon: num(body.routeLon),
+      name: String(body.routeName || "destination").slice(0, 80) };
+  }
+  let departure = 0;
+  if (typeof body.departure === "number") departure = body.departure;
+  else if (typeof body.departure === "string") departure = Date.parse(body.departure) || 0;
+  else if (typeof body.departureMs === "number") departure = body.departureMs;
+
+  const prev = stored || {};
+  const routeSame = JSON.stringify(prev.route || null) === JSON.stringify(route) &&
+    (prev.departure || 0) === departure;
+  await cachePut("sync", {
+    lat, lon,
+    name: String(body.name || DEFAULT_NAME).slice(0, 80),
+    token, route, departure,
+    routeSetAt: route ? (routeSame && prev.routeSetAt ? prev.routeSetAt : Date.now()) : 0,
+    at: Date.now(),
+  }, 30 * 24 * 3600);
+  return json({ ok: true });
+}
+
+// ---------------- main check (cron, every 5 min) ----------------
+
+async function runCheck(env) {
+  const now = Date.now();
+  const sync = await cacheGet("sync");
+  const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
+  const lon = sync ? sync.lon : (num(env.LON) ?? DEFAULT_LON);
+  const place = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const locKey = lat.toFixed(3) + "," + lon.toFixed(3);
+  const sources = {};
+  // Night tier-down 02:00-04:00 Asia/Dhaka (Asif's suggestion): slow
+  // non-urgent quota sources a bit, never stop them completely (they
+  // may still be needed); emergency thunder/lightning/
+  // rain checks (Open-Meteo main+blend, Xweather, route, TAF fog)
+  // keep running every 5 min.
+  const dhakaHour = (new Date(now).getUTCHours() + 6) % 24;
+  const night = dhakaHour >= 2 && dhakaHour < 4;
+  if (night) sources.nightTierDown = true;
+
+  // Hourly silent location wake (data-only, no notification).
+  const hourKey = new Date(now).toISOString().slice(0, 13);
+  if (new Date(now).getUTCMinutes() < 5 && token &&
+      !(await cacheGet("locwake/" + hourKey))) {
+    await cachePut("locwake/" + hourKey, { at: now }, 2 * 3600);
+    await sendPush(env, token, { data: { type: "loc", ts: String(now) } }).catch(() => {});
+  }
+
+  // Tier 1 (every 5 min): Open-Meteo main + 9-model blend + AQI.
+  const [main, blend, aqi] = await Promise.all([
+    fetchMain(lat, lon).catch(() => null),
+    fetchBlend(lat, lon).catch(() => null),
+    tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
+  ]);
+  sources.openMeteo = main ? "ok" : "err";
+  sources.blend = blend ? "ok" : "err";
+  if (!main) { await saveLastRun(now, sources, []); return; }
+
+  let { temp, feels, code, precip, gust, cloudCover } = main;
+  if (blend) {
+    if (blend.temp != null && Math.abs(blend.temp - temp) <= 3) temp = blend.temp;
+    if (blend.codeVote >= 0) code = blend.codeVote;
+    if (blend.precip > precip) precip = blend.precip;
+    if (blend.gust > gust) gust = blend.gust;
+    if (blend.cloudMean >= 0) {
+      cloudCover = blend.cloudMean;
+      if (code <= 3) {
+        code = cloudCode(code, cloudCover);
+        if (code < 2 && blend.cloudyVotes >= 1 && cloudCover >= 30) code = 2;
+      }
+    }
+    // Main-model-only thunderstorm against the blend field is not
+    // emergency proof (app: thunderConfirmed).
+    if (isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
+      code = 63;
+  }
+  if (code <= 3 && cloudCover >= 0) code = cloudCode(code, cloudCover);
+  if (code === 45 || code === 48) code = 3; // model fog alone is not proof
+
+  // Tier 2 (15 min): measured sky/fog votes. Only matter for sky codes
+  // (app does the same), plus TAF dense-fog forecast.
+  let fogNow = false, fogTaf = false;
+  if (code <= 3) {
+    const [metar, extra] = await Promise.all([
+      tiered("metar", locKey, (night ? 60 : 15) * 60, () => fetchMetar(lat, lon)).catch(() => null),
+      extraSkyVote(env, lat, lon, locKey, sources, night).catch(() => null),
+    ]);
+    sources.metar = metar ? "ok" : "err:" + (tierErrors.metar || "?");
+    if ((metar && metar.fog) || (extra && extra.fog)) { code = 45; fogNow = true; }
+    else {
+      if (metar && metar.sky >= 2 && metar.sky > code) code = metar.sky;
+      if (extra && extra.sky > code) code = extra.sky;
+    }
+  }
+  const taf = await tiered("taf", "vghs", 15 * 60, () => fetchTaf()).catch(() => null);
+  sources.taf = taf ? "ok" : "err:" + (tierErrors.taf || "?");
+  if (taf && tafDenseFogSoon(taf, now, lat, lon)) fogTaf = true;
+
+  // Hourly / next-2h aggregates from the main forecast.
+  const agg = aggregates(main, now);
+  let { rainProbNext, rainAmtNext, thunderNext, gustNext, tempIn3h,
+        minutelyRain, minutelyProbNext } = agg;
+  gustNext = Math.max(gustNext, gust);
+
+  // Tier 3 (10 min, key only): Rainbow nowcast replaces minutely rain.
+  if (env.RAINBOW_KEY) {
+    const rb = await tiered("rainbow", locKey, (night ? 30 : 10) * 60,
+      () => fetchRainbow(env, lat, lon), "rainbow").catch(() => null);
+    sources.rainbow = rb ? "ok" : "err/skip";
+    if (rb) {
+      const total = rb.reduce((a, b) => a + b, 0);
+      if (!(total < 0.05 && minutelyRain >= 1.0)) {
+        minutelyRain = total;
+        if (minutelyRain >= 0.5) minutelyProbNext = Math.max(minutelyProbNext, 80);
+      }
+    }
+  }
+
+  const prev = await cacheGet("baseline/" + locKey);
+  const hasPrev = !!prev;
+  const recent = hasPrev && now - prev.at <= 45 * 60 * 1000;
+  const wasRaining = hasPrev && (isRainCode(prev.code) || prev.precip >= 0.1);
+  const nowRaining = isRainCode(code) || precip >= 0.1;
+  const alerts = [];
+
+  // Route emergency/departure first (app priority), from /sync route.
+  if (sync && sync.route && !routeExpired(sync, now)) {
+    const ra = await routeAlerts(sync, now, prev).catch(() => []);
+    alerts.push(...ra);
+  }
+
+  // Real lightning within 15 km (Xweather, risk-gated, capped).
+  if (env.XWEATHER_CLIENT_ID && env.XWEATHER_CLIENT_SECRET) {
+    const risk = lightningRiskLevel(code, thunderNext, nowRaining,
+      rainProbNext, minutelyProbNext, gustNext);
+    const la = await lightningAlert(env, lat, lon, risk, now).catch(() => null);
+    sources.xweather = risk > 0 ? (la ? "alert" : "polled/none") : "gated";
+    if (la) alerts.push(la);
+  }
+
+  if (isThunder(code))
+    alerts.push({ key: "thunder", sev: 3, text: "Thunderstorm happening now. If you are outside, go to a safe place." });
+  else if (thunderNext)
+    alerts.push({ key: "thunder", sev: 2, text: "Thunderstorm may arrive within the next 2 hours." });
+
+  if (!nowRaining && (rainProbNext >= 70 ||
+      (minutelyRain >= 0.5 && minutelyProbNext >= 50) ||
+      (rainAmtNext >= 1.0 && rainProbNext >= 50))) {
+    const sev = (rainProbNext >= 80 || rainAmtNext >= 5) ? 3 : 2;
+    alerts.push({ key: "rain_start", sev,
+      text: `Rain is coming suddenly. Chance of rain in the next 2 hours: ${rainProbNext}%. Take an umbrella.` });
+  }
+  if (nowRaining && !wasRaining && recent)
+    alerts.push({ key: "rain_now", sev: 2, text: `Rain has started. Now: ${condition(code)}.` });
+  if (wasRaining && !nowRaining && rainProbNext < 30 && recent)
+    alerts.push({ key: "rain_stop", sev: 1, text: `Rain has stopped. Sky now: ${condition(code)}.` });
+  if (code === 65 || code === 82)
+    alerts.push({ key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." });
+
+  if (recent && Math.abs(temp - prev.temp) >= 3.0) {
+    const dir = temp > prev.temp ? "risen" : "dropped";
+    alerts.push({ key: "temp_change", sev: 2,
+      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C.` });
+  } else if (Math.abs(tempIn3h - temp) >= 6.0) {
+    const dir = tempIn3h > temp ? "rise" : "drop";
+    alerts.push({ key: "temp_swing", sev: 1,
+      text: `Temperature will suddenly ${dir} in the next 3 hours. Now ${Math.round(temp)}°C, later about ${Math.round(tempIn3h)}°C.` });
+  }
+
+  if (feels >= 40 && (!hasPrev || prev.feels < 40))
+    alerts.push({ key: "heat", sev: 3, text: `Extreme heat. Feels like ${Math.round(feels)}°C. Drink water, avoid the sun.` });
+  else if (feels >= 38 && (!hasPrev || prev.feels < 38))
+    alerts.push({ key: "heat", sev: 2, text: `Heat suddenly increased. Feels like ${Math.round(feels)}°C.` });
+
+  const lastGustNext = hasPrev ? prev.gustNext : -1;
+  if (gustNext >= 50 && lastGustNext < 50)
+    alerts.push({ key: "wind", sev: 3, text: `Stormy wind coming. Gusts about ${Math.round(gustNext)} km/h.` });
+  else if (gustNext >= 40 && lastGustNext < 40)
+    alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
+
+  if (code === 45 && (!hasPrev || prev.code !== 45))
+    alerts.push({ key: "fog", sev: 2, text: "Dense fog. Be careful on the road." });
+  if (fogTaf)
+    alerts.push({ key: "fog_taf", sev: 2, text: "Dense fog is forecast in the coming hours. Be careful on the road." });
+
+  const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
+  if (aqiVal > 200 && hasPrev && prev.aqi <= 200)
+    alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
+  else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
+    alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
+
+  // Long gap / first run: only current-danger (sev 3), not "sudden".
+  let pool = (!hasPrev || !recent) ? alerts.filter(a => a.sev >= 3) : alerts;
+
+  // Dedupe: same key inside its window unless severity increased.
+  // Windows mirror the app; Cache TTL enforces them (2h default).
+  const fresh = [];
+  for (const a of pool) {
+    const seen = await cacheGet("alert/" + a.key);
+    if (seen && a.sev <= seen.sev) continue;
+    fresh.push(a);
+  }
+
+  let delivered = true;
+  if (fresh.length && token) {
+    const anyEmerg = fresh.some(a => a.sev >= 3);
+    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
+    const body = fresh.map(a => a.text).join("\n") +
+      `\n${place} - now ${Math.round(temp)}°C, ${condition(code)}`;
+    const alertId = fresh.map(a => a.key).join("+") + "-" +
+      Math.max(...fresh.map(a => a.sev)) + "-" + now.toString(36);
+    const r = await sendPush(env, token, {
+      title, body,
+      data: { type: "alert", alertId, key: fresh[0].key,
+        keys: fresh.map(a => a.key).join(","),
+        sev: String(Math.max(...fresh.map(a => a.sev))),
+        title, body, ts: String(now) },
+      tag: fresh[0].key,
+    }).catch(e => ({ ok: false, error: String(e) }));
+    delivered = !!r.ok;
+    sources.push = delivered ? "sent" : "failed";
+  } else if (fresh.length) {
+    delivered = false;
+    sources.push = "no-token";
+  }
+
+  // Baseline + dedupe written only after delivery (app rule), so a
+  // failed push does not burn the alert.
+  if (delivered) {
+    await cachePut("baseline/" + locKey, {
+      temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
+      departAlertFor: fresh.some(a => a.key === "route_departure")
+        ? (sync ? sync.departure || 0 : 0)
+        : (prev ? prev.departAlertFor || 0 : 0),
+    }, 7 * 24 * 3600);
+    for (const a of fresh) {
+      const window = (a.key === "rain_start" || a.key === "temp_swing") ? 6 * 3600
+        : a.key === "lightning" ? 20 * 60 : 2 * 3600;
+      await cachePut("alert/" + a.key, { sev: a.sev, at: now }, window);
+    }
+  }
+  await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
+}
+
+async function saveLastRun(now, sources, alertKeys, extra) {
+  await cachePut("lastrun", { at: new Date(now).toISOString(), sources,
+    alerts: alertKeys, ...(extra || {}) }, 7 * 24 * 3600).catch(() => {});
+}
+
+function routeExpired(sync, now) {
+  if (sync.departure > 0) return now > sync.departure + 3 * 3600 * 1000;
+  return sync.routeSetAt > 0 && now > sync.routeSetAt + 24 * 3600 * 1000;
+}
+
+async function routeAlerts(sync, now, prev) {
+  const out = [];
+  const rLat = sync.route.lat, rLon = sync.route.lon, rName = sync.route.name;
+  const homeLat = sync.lat, homeLon = sync.lon;
+  const pts = [[rLat, rLon]];
+  if (distKm(homeLat, homeLon, rLat, rLon) > 15)
+    pts.push([(homeLat + rLat) / 2, (homeLon + rLon) / 2]);
+  const departAt = sync.departure || 0;
+  const departWindow = departAt > now && departAt - now <= 3 * 3600 * 1000;
+  let emerg = null, departWhy = null;
+  for (const [pLat, pLon] of pts) {
+    const u = "https://api.open-meteo.com/v1/forecast?latitude=" + pLat +
+      "&longitude=" + pLon +
+      "&current=temperature_2m,weather_code,precipitation,wind_gusts_10m" +
+      "&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m" +
+      "&timezone=Asia%2FDhaka&forecast_days=2";
+    const root = await fetchJson(u).catch(() => null);
+    if (!root || !root.current) continue;
+    const cur = root.current, h = root.hourly || {};
+    const c = cur.weather_code ?? 3;
+    let g = cur.wind_gusts_10m || 0;
+    const prc = cur.precipitation || 0, t = cur.temperature_2m || 0;
+    let prob = 0, thNext = false;
+    const ht = h.time || [], hc = h.weather_code || [],
+      hp = h.precipitation_probability || [], hg = h.wind_gusts_10m || [],
+      hpr = h.precipitation || [];
+    const idx = ht.findIndex(x => x.startsWith((cur.time || "").slice(0, 13)));
+    if (idx >= 0) for (let i = idx; i < Math.min(idx + 2, ht.length); i++) {
+      prob = Math.max(prob, hp[i] || 0);
+      if (isThunder(hc[i])) thNext = true;
+      g = Math.max(g, hg[i] || 0);
+    }
+    if (departWindow) {
+      let di = -1;
+      for (let i = 0; i < ht.length; i++) {
+        const tms = parseDhakaIso(ht[i]);
+        if (tms > 0 && departAt < tms + 3600 * 1000) { di = i; break; }
+      }
+      if (di >= 0) {
+        let dprob = 0, dth = false, dgust = 0, dprec = 0, dcode = -1;
+        for (let i = di; i < Math.min(di + 2, ht.length); i++) {
+          dprob = Math.max(dprob, hp[i] || 0);
+          if (isThunder(hc[i])) dth = true;
+          if (dcode < 0 && hc[i] != null) dcode = hc[i];
+          dgust = Math.max(dgust, hg[i] || 0);
+          dprec += hpr[i] || 0;
+        }
+        const depTime = new Date(departAt).toLocaleTimeString("en-US",
+          { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" });
+        if (dth) departWhy = `Thunderstorm on your route to ${rName} around your ${depTime} departure.`;
+        else if (dcode === 65 || dcode === 82 || dprec >= 2) departWhy = `Heavy rain on your route to ${rName} around your ${depTime} departure.`;
+        else if (dgust >= 40) departWhy = `Strong wind on your route to ${rName} around your ${depTime} departure. Gusts about ${Math.round(dgust)} km/h.`;
+        else if (dprob >= 80) departWhy = `Rain is very likely on your route to ${rName} around your ${depTime} departure (${dprob}%).`;
+      }
+    }
+    let why = null;
+    if (isThunder(c) || thNext) why = `Thunderstorm on your route to ${rName}.`;
+    else if (c === 65 || c === 82 || prc >= 2) why = `Heavy rain on your route to ${rName}.`;
+    else if (g >= 40) why = `Strong wind on your route to ${rName}. Gusts about ${Math.round(g)} km/h.`;
+    else if (prob >= 80) why = `Rain is very likely on your route to ${rName} in the next 2 hours (${prob}%).`;
+    if (why) emerg = `${why} Now ${Math.round(t)}°C, ${condition(c)}.`;
+  }
+  if (departWhy && (!prev || prev.departAlertFor !== departAt))
+    out.push({ key: "route_departure", sev: 3, text: departWhy });
+  if (emerg) out.push({ key: "route_emergency", sev: 3, text: emerg });
+  return out;
+}
+
+// ---------------- sources ----------------
+
+async function fetchMain(lat, lon) {
+  const u = "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
+    "&longitude=" + lon +
+    "&current=temperature_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_gusts_10m" +
+    "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m" +
+    "&minutely_15=precipitation,precipitation_probability,weather_code" +
+    "&timezone=Asia%2FDhaka&forecast_days=2";
+  const root = await fetchJson(u);
+  const cur = root.current;
+  if (!cur || cur.temperature_2m == null || cur.weather_code == null ||
+      cur.precipitation == null || cur.wind_gusts_10m == null || !cur.time)
+    throw new Error("main nodata");
+  return {
+    temp: cur.temperature_2m,
+    feels: cur.apparent_temperature ?? cur.temperature_2m,
+    code: cur.weather_code, precip: cur.precipitation,
+    gust: cur.wind_gusts_10m, cloudCover: cur.cloud_cover ?? -1,
+    curTime: cur.time, hourly: root.hourly || {}, minutely: root.minutely_15 || {},
+  };
+}
+
+function aggregates(main, now) {
+  const h = main.hourly;
+  const ht = h.time || [], hTemp = h.temperature_2m || [],
+    hProb = h.precipitation_probability || [], hPrec = h.precipitation || [],
+    hCode = h.weather_code || [], hGust = h.wind_gusts_10m || [];
+  const idx = ht.findIndex(x => x.startsWith(main.curTime.slice(0, 13)));
+  let rainProbNext = 0, rainAmtNext = 0, thunderNext = false, gustNext = main.gust;
+  let tempIn3h = main.temp;
+  if (idx >= 0) {
+    for (let i = idx; i < Math.min(idx + 2, ht.length); i++) {
+      rainProbNext = Math.max(rainProbNext, hProb[i] || 0);
+      rainAmtNext += hPrec[i] || 0;
+      if (isThunder(hCode[i])) thunderNext = true;
+      gustNext = Math.max(gustNext, hGust[i] || 0);
+    }
+    if (idx + 3 < hTemp.length && hTemp[idx + 3] != null) tempIn3h = hTemp[idx + 3];
+  }
+  // Minutely: precipitation at T is the preceding 15 min; prorate
+  // clock buckets into the next 60 min from now (app logic).
+  let minutelyRain = 0, minutelyProbNext = 0;
+  const mt = main.minutely.time || [], mp = main.minutely.precipitation || [],
+    mprob = main.minutely.precipitation_probability || [];
+  for (let i = 0; i < mt.length && i < mp.length; i++) {
+    const endMs = parseDhakaIso(mt[i]);
+    if (!endMs) continue;
+    const startMs = endMs - 15 * 60 * 1000;
+    if (endMs <= now || startMs >= now + 3600 * 1000) continue;
+    const prob = mprob[i] || 0;
+    if (prob > minutelyProbNext && endMs > now) minutelyProbNext = prob;
+    const ov = Math.min(endMs, now + 3600 * 1000) - Math.max(startMs, now);
+    if (ov > 0) minutelyRain += (mp[i] || 0) * (ov / (15 * 60 * 1000));
+  }
+  return { rainProbNext, rainAmtNext, thunderNext, gustNext, tempIn3h,
+    minutelyRain, minutelyProbNext };
+}
+
+async function fetchBlend(lat, lon) {
+  const results = await Promise.all(MODELS.map(async m => {
+    try {
+      const u = "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
+        "&longitude=" + lon +
+        "&current=temperature_2m,weather_code,cloud_cover,precipitation,wind_gusts_10m" +
+        "&models=" + m + "&timezone=Asia%2FDhaka";
+      const cur = (await fetchJson(u)).current;
+      if (!cur || cur.temperature_2m == null) return null;
+      return { temp: cur.temperature_2m, code: cur.weather_code ?? -1,
+        precip: cur.precipitation || 0, gust: cur.wind_gusts_10m || 0,
+        cloud: cur.cloud_cover ?? -1 };
+    } catch { return null; }
+  }));
+  const ok = results.filter(Boolean);
+  if (ok.length < 2) return null;
+  const temps = ok.map(x => x.temp).sort((a, b) => a - b);
+  const precs = ok.map(x => x.precip).sort((a, b) => a - b);
+  const gusts = ok.map(x => x.gust).sort((a, b) => a - b);
+  let medT = temps[Math.floor(temps.length / 2)];
+  if (temps[temps.length - 1] - temps[0] > 7) medT = null; // disagree: keep main
+  const thunderVotes = ok.filter(x => isThunder(x.code)).length;
+  const heavyVotes = ok.filter(x => x.code === 65 || x.code === 82).length;
+  const rainVotes = ok.filter(x => isRainCode(x.code)).length;
+  const cloudyVotes = ok.filter(x => x.code === 3).length;
+  const codeVote = thunderVote(thunderVotes, ok.length) ? 95
+    : heavyVotes >= 2 ? 65 : rainVotes >= 3 ? 63 : -1;
+  const clouds = ok.map(x => x.cloud).filter(c => c >= 0).sort((a, b) => a - b);
+  let cloudMean = -1;
+  if (clouds.length) {
+    const lo = clouds.length >= 6 ? 1 : 0;
+    const hi = clouds.length >= 6 ? clouds.length - 1 : clouds.length;
+    cloudMean = clouds.slice(lo, hi).reduce((a, b) => a + b, 0) / (hi - lo);
+  }
+  return { temp: medT, codeVote, precip: precs[Math.floor(precs.length / 2)],
+    gust: gusts[Math.floor(gusts.length / 2)], answered: ok.length,
+    cloudMean, cloudyVotes, thunderVotes };
+}
+
+async function fetchAqi(lat, lon) {
+  const u = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" +
+    lat + "&longitude=" + lon + "&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
+  const cur = (await fetchJson(u)).current;
+  if (!cur || cur.us_aqi == null) throw new Error("aqi nodata");
+  return cur.us_aqi;
+}
+
+async function fetchMetar(lat, lon) {
+  try {
+    const bbox = [lat - 0.9, lon - 0.9, lat + 0.9, lon + 0.9]
+      .map(x => x.toFixed(2)).join(",");
+    const arr = await fetchJson(
+      "https://aviationweather.gov/api/data/metar?bbox=" + bbox + "&format=json");
+    let best = 1e9, bestO = null;
+    for (const o of Array.isArray(arr) ? arr : []) {
+      if (!validLatLon(o.lat, o.lon)) continue;
+      const obs = (o.obsTime || 0) * 1000;
+      if (!obs || Date.now() - obs > 90 * 60 * 1000) continue;
+      const d = distKm(lat, lon, o.lat, o.lon);
+      if (d < best) { best = d; bestO = o; }
+    }
+    if (!bestO || best > 90) throw new Error("metar nodata");
+    const cover = bestO.cover || "";
+    let sky = -1;
+    if (["CLR", "SKC", "NSC"].includes(cover)) sky = 0;
+    else if (cover === "FEW") sky = 1;
+    else if (cover === "SCT") sky = 2;
+    else if (cover === "BKN" || cover === "OVC") sky = 3;
+    const fog = (bestO.wxString || "").includes("FG") &&
+      (bestO.visib ?? 99) < 0.62 && best < 40;
+    return { sky, fog: fog ? 1 : 0 };
+  } catch (e) {
+    // Fallback: NOAA tgftp raw METAR text for VGHS (Dhaka).
+    if (distKm(lat, lon, VGHS_LAT, VGHS_LON) > 90) throw e;
+    const txt = await fetchText(
+      "https://tgftp.nws.noaa.gov/data/observations/metar/stations/VGHS.TXT");
+    const tok = txt.trim().split(/\s+/);
+    const ti = tok.findIndex(t => /^[0-9]{6}Z$/.test(t));
+    if (ti < 0) throw e;
+    const obsMs = tafDayHourMs(+tok[ti].slice(0, 2), +tok[ti].slice(2, 4), Date.now()) +
+      (+tok[ti].slice(4, 6)) * 60000;
+    if (Date.now() - obsMs > 90 * 60 * 1000) throw new Error("metar stale");
+    let sky = -1, visM = -1, fg = false;
+    for (const t of tok.slice(ti + 1)) {
+      if (/^(CLR|SKC|NSC)$/.test(t)) sky = Math.max(sky, 0);
+      else if (/^FEW[0-9]/.test(t)) sky = Math.max(sky, 1);
+      else if (/^SCT[0-9]/.test(t)) sky = Math.max(sky, 2);
+      else if (/^(BKN|OVC)[0-9]/.test(t)) sky = Math.max(sky, 3);
+      else if (/^[0-9]{4}$/.test(t)) visM = parseInt(t, 10);
+      else if (t === "FG" || t === "+FG") fg = true;
+    }
+    const fog = fg && visM >= 0 && visM < 1000 &&
+      distKm(lat, lon, VGHS_LAT, VGHS_LON) < 40;
+    return { sky, fog: fog ? 1 : 0, via: "noaa" };
+  }
+}
+
+async function fetchTaf() {
+  try {
+    const d = await fetchJson("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
+    const raw = Array.isArray(d) && d[0] ? d[0].rawTAF : null;
+    if (!raw) throw new Error("taf nodata");
+    return raw;
+  } catch (e) {
+    const txt = await fetchText(
+      "https://tgftp.nws.noaa.gov/data/forecasts/taf/stations/VGHS.TXT");
+    const i = txt.indexOf("TAF ");
+    if (i < 0) throw e;
+    return txt.slice(i).replace(/\s+/g, " ").trim();
+  }
+}
+
+// BMD WIS2 SYNOP + WeatherAPI + OpenWeather + Google fog/sky votes
+// (15 min tier; Google hourly). Fog needs measured visibility < 1 km:
+// BMD alone only when fresh (<=2h) and near (<=40km), else 2 agree.
+async function extraSkyVote(env, lat, lon, locKey, sources, night) {
+  const src = [{ sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 },
+               { sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 }];
+  let bmdFreshNear = false;
+
+  const jobs = [];
+  jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon))
+    .then(r => { if (r) { src[0] = r.row; bmdFreshNear = r.freshNear; }
+      sources.bmd = r ? "ok" : "err"; }).catch(() => { sources.bmd = "err"; }));
+  if (env.WEATHERAPI_KEY) jobs.push(
+    tiered("weatherapi", locKey, (night ? 60 : 15) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
+      .then(r => { if (r) src[1] = r; sources.weatherapi = r ? "ok" : "err/skip"; })
+      .catch(() => { sources.weatherapi = "err"; }));
+  if (env.OPENWEATHER_KEY) jobs.push(
+    tiered("openweather", locKey, (night ? 60 : 15) * 60, () => fetchOpenWeather(env, lat, lon), "openweather")
+      .then(r => { if (r) src[2] = r; sources.openweather = r ? "ok" : "err/skip"; })
+      .catch(() => { sources.openweather = "err"; }));
+  if (env.GOOGLE_WEATHER_KEY) jobs.push(
+    tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), "google")
+      .then(r => { if (r) src[3] = r; sources.google = r ? "ok" : "err/skip"; })
+      .catch(() => { sources.google = "err"; }));
+  await Promise.all(jobs);
+
+  const fogVotes = src.filter(v => v.fog === 1).length;
+  const fog = (fogVotes >= 2 || (src[0].fog === 1 && bmdFreshNear)) ? 1 : 0;
+  let sky = src[0].sky >= 0 ? src[0].sky : -1;
+  const agreed = agreedSky([src[1].sky, src[2].sky, src[3].sky]);
+  if (agreed >= 0) sky = Math.max(sky, agreed);
+  return { sky, fog };
+}
+
+async function fetchBmd(lat, lon) {
+  const since = new Date(Date.now() - 6 * 3600 * 1000).toISOString().slice(0, 19) + "Z";
+  const u = "https://wis2node.bmd.gov.bd/oapi/collections/urn:wmo:md:bd-bmd:synop/items" +
+    "?limit=600&sortby=-reportTime&f=json&bbox=" +
+    [lon - 0.7, lat - 0.6, lon + 0.7, lat + 0.6].map(x => x.toFixed(3)).join(",") +
+    "&datetime=" + encodeURIComponent(since + "/..");
+  const feats = (await fetchJson(u)).features || [];
+  const stations = new Map();
+  for (const f of feats) {
+    const p = f.properties, g = f.geometry;
+    if (!p || !g || !g.coordinates) continue;
+    if (!["horizontal_visibility", "cloud_cover_total", "present_weather"].includes(p.name))
+      continue;
+    const [slo, sla] = g.coordinates;
+    if (!validLatLon(sla, slo)) continue;
+    const rep = Date.parse(p.reportTime || "");
+    if (!rep || Date.now() - rep > 4 * 3600 * 1000) continue;
+    const d = distKm(lat, lon, sla, slo);
+    if (d > 60) continue;
+    const id = p.wigos_station_identifier || "";
+    let st = stations.get(id);
+    if (!st || rep > st.rep) { st = { d, rep, visM: -1, cloud: -1 }; stations.set(id, st); }
+    if (rep < st.rep) continue;
+    if (p.name === "horizontal_visibility" && p.value != null) st.visM = p.value;
+    else if (p.name === "cloud_cover_total" && p.value != null) st.cloud = p.value;
+  }
+  let best = null;
+  for (const st of stations.values())
+    if ((st.visM >= 0 || st.cloud >= 0) && (!best || st.d < best.d)) best = st;
+  if (!best) throw new Error("bmd nodata");
+  return {
+    row: { sky: best.cloud >= 0 ? cloudCode(0, best.cloud) : -1,
+      visM: best.visM, fog: best.visM >= 0 && best.visM < 1000 ? 1 : 0 },
+    freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
+  };
+}
+
+async function fetchWeatherApi(env, lat, lon) {
+  const u = "https://api.weatherapi.com/v1/current.json?key=" +
+    encodeURIComponent(env.WEATHERAPI_KEY) + "&q=" + lat + "," + lon + "&aqi=no";
+  const cur = (await fetchJson(u)).current;
+  if (!cur) throw new Error("weatherapi nodata");
+  const visM = cur.vis_km != null ? cur.vis_km * 1000 : -1;
+  return { sky: cur.cloud != null ? cloudCode(0, cur.cloud) : -1, visM,
+    fog: visM >= 0 && visM < 1000 ? 1 : 0 };
+}
+
+async function fetchOpenWeather(env, lat, lon) {
+  // Classic free Current Weather only, never One Call.
+  const u = "https://api.openweathermap.org/data/2.5/weather?lat=" + lat +
+    "&lon=" + lon + "&appid=" + encodeURIComponent(env.OPENWEATHER_KEY) +
+    "&units=metric";
+  const root = await fetchJson(u);
+  const visM = root.visibility != null ? root.visibility : -1;
+  return { sky: root.clouds && root.clouds.all != null ? cloudCode(0, root.clouds.all) : -1,
+    visM, fog: visM >= 0 && visM < 1000 ? 1 : 0 };
+}
+
+async function fetchGoogle(env, lat, lon) {
+  const u = "https://weather.googleapis.com/v1/currentConditions:lookup?key=" +
+    encodeURIComponent(env.GOOGLE_WEATHER_KEY) +
+    "&location.latitude=" + lat + "&location.longitude=" + lon +
+    "&unitsSystem=METRIC";
+  const root = await fetchJson(u);
+  let visM = -1;
+  if (root.visibility && root.visibility.distance != null) {
+    const d = root.visibility.distance;
+    visM = root.visibility.unit === "MILES" ? d * 1609.34 : d * 1000;
+  }
+  const type = root.weatherCondition ? root.weatherCondition.type || "" : "";
+  const fog = visM >= 0 ? visM < 1000 : type.toUpperCase().includes("FOG");
+  return { sky: root.cloudCover != null ? cloudCode(0, root.cloudCover) : -1,
+    visM, fog: fog ? 1 : 0 };
+}
+
+async function fetchRainbow(env, lat, lon) {
+  const u = "https://api.rainbow.ai/nowcast/v1/precip-global/" + lon + "/" + lat;
+  const root = await fetchJson(u, { "Ocp-Apim-Subscription-Key": env.RAINBOW_KEY });
+  const data = root.forecast || [];
+  if (!data.length) throw new Error("rainbow nodata");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const b = [0, 0, 0, 0], seen = new Set();
+  for (const o of data) {
+    const t = o.timestampBegin || 0;
+    if (!t) continue;
+    let minute = Math.floor((t - nowSec) / 60);
+    if (t < nowSec && nowSec - t < 60) minute = 0;
+    if (minute < 0 || minute >= 60) continue;
+    seen.add(minute);
+    const rate = Math.max(0, o.precipRate || 0);
+    b[Math.floor(minute / 15)] += rate / 60;
+  }
+  if (seen.size < 30) throw new Error("rainbow sparse");
+  return b;
+}
+
+// Xweather lightning: risk-gated (5 min thunder risk / 10 min rain
+// risk), monthly ledger cap, 401/429 stops polling for the month.
+function lightningRiskLevel(code, thunderNext, nowRaining, rainProbNext, minutelyProb, gustNext) {
+  if (isThunder(code) || thunderNext) return 2;
+  if (nowRaining || rainProbNext >= 70 || minutelyProb >= 70 ||
+      (rainProbNext >= 50 && gustNext >= 40)) return 1;
+  return 0;
+}
+
+async function lightningAlert(env, lat, lon, risk, now) {
+  if (risk <= 0) return null;
+  const month = new Date(now).toISOString().slice(0, 7);
+  const status = await cacheGet("xwstatus/" + month);
+  if (status && (status.kind === "401" || status.kind === "429")) return null;
+  const last = await cacheGet("xwlast");
+  const interval = risk >= 2 ? 5 * 60 * 1000 : 10 * 60 * 1000;
+  if (last && now - last.at < interval) return null;
+  // Ledger first: a failed poll still costs accesses.
+  if (!(await ledgerAllow("xweather"))) return null;
+  await cachePut("xwlast", { at: now }, 3600);
+  const u = "https://data.api.xweather.com/lightning/closest?p=" + lat + "," + lon +
+    "&radius=15km&limit=10&format=json&client_id=" +
+    encodeURIComponent(env.XWEATHER_CLIENT_ID) + "&client_secret=" +
+    encodeURIComponent(env.XWEATHER_CLIENT_SECRET);
+  let body;
+  try { body = await fetchJson(u); }
+  catch (e) {
+    const m = String(e && e.message || e);
+    if (m.includes("401") || m.includes("403"))
+      await cachePut("xwstatus/" + month, { kind: "401" }, 40 * 24 * 3600);
+    else if (m.includes("429"))
+      await cachePut("xwstatus/" + month, { kind: "429" }, 40 * 24 * 3600);
+    return null;
+  }
+  const kind = lightningErrorKind(body);
+  if (kind === "401" || kind === "429") {
+    await cachePut("xwstatus/" + month, { kind }, 40 * 24 * 3600);
+    return null;
+  }
+  const hit = parseLightning(body, now);
+  if (!hit) return null;
+  return { key: "lightning", sev: 3, text: lightningText(hit) };
+}
+
+function lightningErrorKind(root) {
+  if (!root || typeof root !== "object") return "err";
+  if (root.success) return "ok";
+  const code = root.error ? String(root.error.code || "") : "";
+  if (code.includes("warn_no_data")) return "ok";
+  if (code.includes("invalid") || code.includes("unauthorized") || code.includes("auth"))
+    return "401";
+  if (code.includes("maxhits") || code.includes("limit") || code.includes("429"))
+    return "429";
+  return "err";
+}
+
+function parseLightning(root, now) {
+  if (!root.success || !Array.isArray(root.response)) return null;
+  let best = null, count = 0;
+  for (const o of root.response) {
+    const rel = o.relativeTo;
+    if (!rel || rel.distanceKM == null) continue;
+    let ageSec = -9999;
+    if (o.ob) {
+      if (o.ob.timestamp > 0) ageSec = Math.floor(now / 1000) - o.ob.timestamp;
+      else if (o.ob.age != null) ageSec = o.ob.age;
+    }
+    const d = rel.distanceKM;
+    if (d < 0 || d > 15 || ageSec < -120 || ageSec > 15 * 60) continue;
+    count++;
+    if (!best || d < best.d)
+      best = { d, bearing: rel.bearing != null ? rel.bearing : -1 };
+  }
+  return best ? { ...best, count } : null;
+}
+
+function lightningText(hit) {
+  const near = "about " + Math.max(1, Math.round(hit.d)) + " km" +
+    (hit.bearing >= 0 ? " " + directionName(hit.bearing) : " away");
+  const head = hit.count > 1
+    ? `${hit.count} lightning strikes within 15 km. Nearest ${near}.`
+    : `Lightning strike ${near} in the last few minutes.`;
+  return head + " Stay indoors, away from open fields, trees and water.";
+}
+
+// ---------------- tiered cache + quota ledger ----------------
+
+// Serve from Cache while fresh; otherwise fetch (counting against the
+// source quota ledger when quotaName is given) and cache the result.
+// Fetch errors are cached briefly as null so a dead source is not
+// hammered every 5 min, but retries within the tier interval.
+const tierErrors = {};
+async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
+  const key = "src/" + name + "/" + locKey;
+  const hit = await cacheGet(key);
+  if (hit && Date.now() - hit.at < ttlSec * 1000) return hit.data;
+  if (quotaName && !(await ledgerAllow(quotaName))) return hit ? hit.data : null;
+  try {
+    const data = await fetcher();
+    await cachePut(key, { at: Date.now(), data }, ttlSec + 3600);
+    return data;
+  } catch (e) {
+    tierErrors[name] = String(e && e.message || e);
+    await cachePut(key, { at: Date.now() - ttlSec * 1000 + 5 * 60 * 1000, data: null },
+      ttlSec + 3600);
+    return hit ? hit.data : null;
+  }
+}
+
+// Count one attempt against the server-share cap; false = do not
+// call. Hard stop at cap; at >=90% non-essential sources pause
+// (stale cache is served by tiered()) so the last 10% is reserved
+// for essential rain/lightning calls until the period resets.
+async function ledgerAllow(name) {
+  const q = QUOTA[name];
+  if (!q) return true;
+  const period = quotaPeriod(q.period);
+  const key = "ledger/" + name + "/" + period;
+  const cur = await cacheGet(key);
+  const n = cur ? cur.n : 0;
+  if (n >= q.cap) return false;
+  if (!q.essential && n >= q.cap * QUOTA_GUARD) return false;
+  await cachePut(key, { n: n + 1, since: (cur && cur.since) || Date.now() },
+    40 * 24 * 3600);
+  return true;
+}
+function quotaPeriod(kind, nowMs) {
+  const iso = new Date(nowMs || Date.now()).toISOString();
+  return kind === "day" ? iso.slice(0, 10) : iso.slice(0, 7);
+}
+// Quota report for /health: used, cap, %, projected period-end
+// total at current pace, and status. Projection is pace-based
+// (used / elapsed fraction of period); early in a period it is
+// noisy, so elapsedDays is included for honest reading.
+async function quotaReport() {
+  const now = Date.now();
+  const d = new Date(now);
+  const out = {};
+  for (const [name, q] of Object.entries(QUOTA)) {
+    const cur = await cacheGet("ledger/" + name + "/" + quotaPeriod(q.period, now));
+    const used = cur ? cur.n : 0;
+    let frac, elapsedDays;
+    if (q.period === "day") {
+      frac = (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds()) / 86400;
+      elapsedDays = frac;
+    } else {
+      const daysInMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      elapsedDays = d.getUTCDate() - 1 + d.getUTCHours() / 24;
+      frac = elapsedDays / daysInMonth;
+    }
+    // Pace from when this ledger actually started counting (it may
+    // have started mid-period), not from period start.
+    const since = cur && cur.since ? cur.since : now;
+    const countedDays = Math.max((now - since) / 86400000, 1 / 24);
+    const periodDays = q.period === "day" ? 1
+      : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    const remainingDays = Math.max(0, periodDays - elapsedDays);
+    const projected = (used === 0 || countedDays < 0.25) ? used
+      : Math.round(used + (used / countedDays) * remainingDays);
+    const pct = Math.round(used / q.cap * 1000) / 10;
+    out[name] = {
+      used, cap: q.cap, pct, projected,
+      essential: q.essential, period: q.period,
+      elapsedDays: Math.round(elapsedDays * 10) / 10,
+      status: used >= q.cap ? "exhausted"
+        : pct >= 90 ? "guard90"
+        : projected > q.cap ? "projected-over" : "ok",
+    };
+  }
+  return out;
+}
+
+// ---------------- state: D1 primary, Cache fallback ----------------
+
+async function pingHealth(env) {
+  if (!env.HEALTHCHECK_URL) return;
+  try { await fetch(env.HEALTHCHECK_URL, { method: "GET" }); } catch {}
+}
+let dbReady = false;
+async function dbInit() {
+  if (dbReady || !ENV || !ENV.DB) return;
+  await ENV.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)"
+  ).run();
+  dbReady = true;
+}
+function cacheKey(name) {
+  return new Request("https://instaweather-push.internal/" + name);
+}
+async function cacheGet(name) {
+  if (ENV && ENV.DB) {
+    try {
+      await dbInit();
+      const row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
+        .bind(name).first();
+      if (row && row.exp > Date.now()) return JSON.parse(row.v);
+      if (row) return null; // expired in D1: do not resurrect from Cache
+    } catch { /* fall through to Cache */ }
+  }
+  try {
+    const r = await caches.default.match(cacheKey(name));
+    return r ? await r.json() : null;
+  } catch { return null; }
+}
+async function cachePut(name, value, ttlSec) {
+  if (ENV && ENV.DB) {
+    try {
+      await dbInit();
+      await ENV.DB.prepare(
+        "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
+        "ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp"
+      ).bind(name, JSON.stringify(value), Date.now() + ttlSec * 1000).run();
+      return;
+    } catch { /* fall through to Cache */ }
+  }
+  await caches.default.put(cacheKey(name), new Response(JSON.stringify(value), {
+    headers: { "content-type": "application/json",
+      "cache-control": "max-age=" + ttlSec },
+  }));
+}
+
+// ---------------- FCM ----------------
+
+async function sendPush(env, token, msg) {
+  if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
+    return { ok: false, error: "FCM secrets not set" };
+  const access = await getAccessToken(env);
+  const message = { token, data: msg.data || {},
+    android: { priority: "HIGH", ttl: "3600s" } };
+  if (msg.title) {
+    message.notification = { title: msg.title, body: msg.body };
+    message.android.notification = { channel_id: "alerts", sound: "default",
+      tag: msg.tag || "instaweather" };
+  }
+  const res = await fetch(
+    `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
+    { method: "POST",
+      headers: { Authorization: `Bearer ${access}`, "content-type": "application/json" },
+      body: JSON.stringify({ message }) });
+  const text = await res.text();
+  return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+}
+
+let cachedToken = null, cachedExp = 0;
+async function getAccessToken(env) {
+  if (cachedToken && Date.now() < cachedExp - 60000) return cachedToken;
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = b64url(JSON.stringify({
+    iss: env.FCM_CLIENT_EMAIL,
+    scope: "https://www.googleapis.com/auth/firebase.messaging",
+    aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
+  }));
+  const unsigned = `${header}.${claim}`;
+  const key = await importKey(env.FCM_PRIVATE_KEY);
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key,
+    new TextEncoder().encode(unsigned));
+  const jwt = `${unsigned}.${b64urlBytes(new Uint8Array(sig))}`;
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${jwt}`,
+  });
+  const d = await res.json();
+  if (!d.access_token) throw new Error("oauth failed");
+  cachedToken = d.access_token;
+  cachedExp = Date.now() + d.expires_in * 1000;
+  return cachedToken;
+}
+
+async function importKey(pem) {
+  const clean = pem.replace(/\\n/g, "\n").replace(/-----[^-]+-----/g, "").replace(/\s/g, "");
+  const der = Uint8Array.from(atob(clean), c => c.charCodeAt(0));
+  return crypto.subtle.importKey("pkcs8", der,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+}
+function b64url(s) {
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64urlBytes(b) {
+  let s = ""; b.forEach(x => s += String.fromCharCode(x)); return b64url(s);
+}
+
+// ---------------- shared rules (mirror WeatherEngine.java) ----------------
+
+function condition(code) {
+  if (code === 0) return "Clear Sky";
+  if (code === 1) return "Mostly Clear";
+  if (code === 2) return "Partly Cloudy";
+  if (code === 3) return "Cloudy";
+  if (code === 45 || code === 48) return "Fog";
+  if (code === 51 || code === 53 || code === 55) return "Drizzle";
+  if (code === 56 || code === 57) return "Freezing Drizzle";
+  if (code === 61) return "Light Rain";
+  if (code === 63) return "Moderate Rain";
+  if (code === 65) return "Heavy Rain";
+  if (code === 66 || code === 67) return "Freezing Rain";
+  if (code === 71 || code === 73 || code === 75 || code === 77) return "Snow";
+  if (code === 80) return "Light Rain Showers";
+  if (code === 81) return "Rain Showers";
+  if (code === 82) return "Violent Rain Showers";
+  if (code === 85 || code === 86) return "Snow Showers";
+  if (code === 95) return "Thunderstorm";
+  if (code === 96 || code === 99) return "Thunderstorm with Hail";
+  return "Changing Weather";
+}
+const isRainCode = c => (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95;
+const isThunder = c => c === 95 || c === 96 || c === 99;
+const thunderVote = (votes, answered) =>
+  votes >= 3 || (votes >= 2 && answered > 0 && votes * 2 >= answered);
+const thunderConfirmed = (votes, answered) =>
+  thunderVote(votes, answered) || answered < 4;
+
+function cloudCode(code, cover) {
+  if (code > 3 || cover < 0) return code;
+  if (cover < 15) return 0;
+  if (cover < 40) return 1;
+  if (cover < 75) return 2;
+  return 3;
+}
+function agreedSky(skies) {
+  const v = skies.filter(s => s >= 0).sort((a, b) => a - b);
+  if (!v.length) return -1;
+  if (v.length === 1) return Math.min(v[0], 2);
+  return v[v.length - 2];
+}
+function directionName(bearingDeg) {
+  const names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  let b = bearingDeg % 360; if (b < 0) b += 360;
+  return names[Math.floor((b + 22.5) / 45) % 8];
+}
+function distKm(la1, lo1, la2, lo2) {
+  const dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
+  const a = Math.sin(dLa / 2) ** 2 +
+    Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) *
+    Math.sin(dLo / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// TAF dense fog: FG (not -FG/VCFG) with visibility <=800m, group
+// overlapping the next 12h, only within 60 km of VGHS. Port of the
+// app's tafDenseFogSoon.
+function tafGroupDenseFog(tok, from, to) {
+  let fg = false, visM = -1;
+  for (let i = from; i < to; i++) {
+    const t = tok[i];
+    if (t === "FG" || t === "+FG") fg = true;
+    else if (/^[0-9]{4}$/.test(t)) visM = parseInt(t, 10);
+    else if (t === "1/2SM" || t === "1/4SM" || t === "0SM") visM = 800;
+    else if (t.endsWith("SM")) visM = 9999;
+  }
+  return fg && visM >= 0 && visM <= 800;
+}
+function tafDayHourMs(dd, hh, nowMs) {
+  let best = 0, bestDiff = Infinity;
+  const base = new Date(nowMs);
+  for (let dm = -1; dm <= 1; dm++) {
+    const ms = Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + dm, dd, hh);
+    const diff = Math.abs(ms - nowMs);
+    if (diff < bestDiff) { bestDiff = diff; best = ms; }
+  }
+  return best;
+}
+function tafDenseFogSoon(rawTaf, nowMs, lat, lon) {
+  try {
+    if (!rawTaf || distKm(lat, lon, VGHS_LAT, VGHS_LON) > 60) return false;
+    const tok = rawTaf.trim().split(/\s+/);
+    let validFrom = 0, validTo = 0;
+    for (const t of tok) {
+      if (/^[0-9]{4}\/[0-9]{4}$/.test(t)) {
+        validFrom = tafDayHourMs(+t.slice(0, 2), +t.slice(2, 4), nowMs);
+        validTo = tafDayHourMs(+t.slice(5, 7), +t.slice(7, 9), nowMs);
+        if (validTo <= validFrom) validTo += 24 * 3600 * 1000;
+        break;
+      }
+    }
+    if (!validFrom) return false;
+    const horizon = nowMs + 12 * 3600 * 1000;
+    const groups = [];
+    let start = 0;
+    for (let i = 1; i < tok.length; i++) {
+      const t = tok[i];
+      if (t === "BECMG" || t === "TEMPO" || /^FM[0-9]{6}$/.test(t) ||
+          /^PROB[0-9]{2}$/.test(t)) {
+        groups.push([start, i]); start = i;
+      }
+    }
+    groups.push([start, tok.length]);
+    const periodOf = (a, b) => {
+      for (let i = a; i < Math.min(b, a + 3); i++) {
+        if (/^[0-9]{4}\/[0-9]{4}$/.test(tok[i])) {
+          const f = tafDayHourMs(+tok[i].slice(0, 2), +tok[i].slice(2, 4), nowMs);
+          let t2 = tafDayHourMs(+tok[i].slice(5, 7), +tok[i].slice(7, 9), nowMs);
+          if (t2 <= f) t2 += 24 * 3600 * 1000;
+          return [f, t2];
+        }
+      }
+      return null;
+    };
+    for (let g = 0; g < groups.length; g++) {
+      const [a, b] = groups[g];
+      let gFrom = validFrom, gTo = validTo;
+      if (g > 0) {
+        const head = tok[a];
+        if (/^FM[0-9]{6}$/.test(head)) {
+          gFrom = tafDayHourMs(+head.slice(2, 4), +head.slice(4, 6), nowMs) +
+            (+head.slice(6, 8)) * 60000;
+        } else {
+          const p = periodOf(a, b);
+          if (p) [gFrom, gTo] = p;
+        }
+      } else if (groups.length > 1) {
+        const [na, nb] = groups[1];
+        const head = tok[na];
+        if (/^FM[0-9]{6}$/.test(head))
+          gTo = tafDayHourMs(+head.slice(2, 4), +head.slice(4, 6), nowMs) +
+            (+head.slice(6, 8)) * 60000;
+        else {
+          const p = periodOf(na, nb);
+          if (p) gTo = p[0];
+        }
+      }
+      if (gTo <= nowMs || gFrom > horizon) continue;
+      if (tafGroupDenseFog(tok, a, b)) return true;
+    }
+    return false;
+  } catch { return false; }
+}
+
+// ---------------- small helpers ----------------
+
+async function fetchJson(u, headers) {
+  const res = await fetch(u, {
+    headers: { "User-Agent": "Instaweather/3.7 (personal weather app)", ...(headers || {}) },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+async function fetchText(u) {
+  const res = await fetch(u, {
+    headers: { "User-Agent": "Instaweather/3.7 (personal weather app)" },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.text();
+}
+function num(v) {
+  const n = typeof v === "number" ? v : parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+function validLatLon(lat, lon) {
+  return lat != null && lon != null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 &&
+    !(lat === 0 && lon === 0);
+}
+// Open-Meteo Asia/Dhaka local ISO ("2026-12-21T22:15") -> epoch ms.
+function parseDhakaIso(s) {
+  if (!s || s.length < 16) return 0;
+  const ms = Date.parse(s.slice(0, 16) + ":00+06:00");
+  return Number.isFinite(ms) ? ms : 0;
+}
+function safeEq(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length)
+    return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+function json(obj, status) {
+  return new Response(JSON.stringify(obj), {
+    status: status || 200, headers: { "content-type": "application/json" },
+  });
+}
+
+// Heartbeat Durable Object: alarm every 20s writes heartbeat time to
+// shared D1 (no weather source, quota zero). Cron (1 min) re-arms it
+// if the alarm chain ever dies. Watchdog limit stays 90s, so ~4.5
+// missed heartbeats are needed before alarm = false alarm near zero.
+export class HeartbeatDO {
+  constructor(state, env) { this.state = state; this.env = env; }
+  async fetch() { await this.arm(); return new Response("ok"); }
+  async arm() {
+    const cur = await this.state.storage.getAlarm();
+    if (!cur || cur < Date.now()) await this.state.storage.setAlarm(Date.now() + 1000);
+  }
+  async alarm() {
+    ENV = this.env;
+    try { await cachePut("heartbeat", { at: Date.now() }, 3600); } catch {}
+    await this.state.storage.setAlarm(Date.now() + 20000);
+  }
+}
+async function ensureHeartbeat(env) {
+  if (!env.HEARTBEAT) return;
+  const stub = env.HEARTBEAT.get(env.HEARTBEAT.idFromName("main"));
+  await stub.fetch("https://heartbeat/start");
+}

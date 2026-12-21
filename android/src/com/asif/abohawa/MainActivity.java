@@ -421,6 +421,8 @@ public class MainActivity extends Activity{
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
         PushReceiver.syncAsync(this,false,false); // app open -> server
+        ServerWatch.checkAsync(this); // app open -> server health, Always-on auto
+        Scheduler.schedule(this); // local check chain on
         NetJobService.schedule(this); // arm net-return job if offline
         autoRefreshIfStale();
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
@@ -1286,6 +1288,9 @@ public class MainActivity extends Activity{
             .format(new Date(ms));
     }
     String pushStatusText(){
+        String ao=pr.getBoolean("alwaysOn",false)
+            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running)"
+            : "\nAlways-on: off (normal)";
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);
             long syncOk=pr.getLong("syncLastOkAt",0);
@@ -1293,13 +1298,13 @@ public class MainActivity extends Activity{
             String sync=syncOk>0 ? ", place synced to server at "+clockText(syncOk)
                                  : ", place not synced yet";
             String wakeTxt=wake>0 ? ", last silent wake "+clockText(wake) : "";
-            return last>0 ? "Server push: token ready, last push received "
+            return (last>0 ? "Server push: token ready, last push received "
                     +clockText(last)+sync+wakeTxt
-                          : "Server push: token ready"+sync+wakeTxt;
+                          : "Server push: token ready"+sync+wakeTxt)+ao;
         }
         String err=pr.getString("fcmError","");
-        if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry";
-        return "Server push: registering, tap to check";
+        if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry"+ao;
+        return "Server push: registering, tap to check"+ao;
     }
     void showPushDialog(final TextView status){
         final String token=pr.getString("fcmToken","");

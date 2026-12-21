@@ -1,0 +1,24 @@
+name = "instaweather-push"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Weather check every 5 minutes (288/day, free limit 100,000/day)
+[triggers]
+crons = ["*/1 * * * *"]
+
+# Persistent state (sync, dedupe, baseline, source cache, quota ledger).
+# D1 chosen over KV: free KV allows only 1,000 writes/day.
+[[d1_databases]]
+binding = "DB"
+database_name = "instaweather-state"
+database_id = "2e436179-831a-4276-8908-3c01b0647252"
+
+# Secrets are NOT here. Set in dashboard -> Worker -> Settings -> Variables and Secrets:
+# FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY, DEVICE_TOKEN, TEST_SECRET
+
+[[durable_objects.bindings]]
+name = "HEARTBEAT"
+class_name = "HeartbeatDO"
+[[migrations]]
+tag = "v1-heartbeat"
+new_sqlite_classes = ["HeartbeatDO"]

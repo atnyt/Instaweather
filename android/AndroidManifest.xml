@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="58" android:versionName="3.38">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="60" android:versionName="3.40">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
@@ -30,6 +32,7 @@
             </intent-filter>
         </receiver>
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="alerts"/>
+        <service android:name=".AlwaysOnService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".NetJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

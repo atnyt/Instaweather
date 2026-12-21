@@ -1,6 +1,6 @@
 {
-  "versionCode": 58,
-  "versionName": "3.38",
+  "versionCode": 60,
+  "versionName": "3.40",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.38: Safe key dialogs now have a COPY button (Rainbow, WeatherAPI, OpenWeather, Barikoi, Xweather ID/secret, Google Demo Key) so a saved key can be copied and pasted into Cloudflare secrets yourself. Keys are never shown on screen."
+  "notes": "v3.40: Always-on hidden inside app (silent min channel, status in Safe), emergency auto-on for sev-3 alerts with auto-off, low-battery slower loop, server heartbeat 20s/watchdog 10s/90s limit."
 }
