@@ -488,7 +488,7 @@ public class WeatherEngine {
                     float[] d=new float[1];
                     android.location.Location.distanceBetween(lat,lon,la,lo,d);
                     long obs=o.optLong("obsTime",0)*1000L;
-                    if(obs>0&&System.currentTimeMillis()-obs>90L*60*1000) continue;
+                    if(obs<=0||System.currentTimeMillis()-obs>90L*60*1000) continue;
                     if(d[0]<best){ best=d[0]; bestO=o; }
                 }
                 if(bestO==null||best>90000) return;
@@ -499,7 +499,7 @@ public class WeatherEngine {
                 else if(cover.equals("BKN")||cover.equals("OVC")) out[0]=3;
                 String wx=bestO.optString("wxString","");
                 double visMi=bestO.optDouble("visib",99);
-                if(wx.contains("FG")&&visMi<0.62) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
+                if(wx.contains("FG")&&visMi<0.62&&best<40000) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
@@ -737,6 +737,7 @@ public class WeatherEngine {
                 }
             }
             if(code<=3&&cloudCover>=0) code=cloudCode(code,cloudCover);
+            if(code==45||code==48) code=3; // model fog alone is not proof; METAR vis<1km below can restore Fog
             // Measured station sky wins over model sky (never over rain).
             if(code<=3){
                 double[] ms=metarSky(lat,lon);
@@ -753,7 +754,7 @@ public class WeatherEngine {
                 boolean flip=(stable==45&&code<=3)||(stable<=3&&stable>=0&&code==45);
                 if(flip&&System.currentTimeMillis()-stableAt<30*60*1000L){
                     code=stable;
-                }else if(code!=stable){
+                }else{
                     pr.edit().putInt("stableCode",code).putLong("stableAt",System.currentTimeMillis()).apply();
                 }
             }

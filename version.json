@@ -1,6 +1,6 @@
 {
-  "versionCode": 39,
-  "versionName": "3.19",
+  "versionCode": 40,
+  "versionName": "3.20",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.19 Bug fixes, ECMWF 9km model, TAF dense fog alert."
+  "notes": "v3.20 True 3-min background check, fog gate all paths, stable status fix."
 }

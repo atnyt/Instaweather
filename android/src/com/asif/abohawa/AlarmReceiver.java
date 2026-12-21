@@ -28,7 +28,7 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // Skip duplicate fetch if a check just ran (watchdog overlap).
                     long last=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
                         .getLong("lastCheck",0);
-                    if(System.currentTimeMillis()-last>3*60*1000){
+                    if(System.currentTimeMillis()-last>2*60*1000){
                         try{ WeatherEngine.check(app,true); }catch(Exception e){}
                     }
                     try{ UpdateManager.check(app,false); }catch(Exception e){}
