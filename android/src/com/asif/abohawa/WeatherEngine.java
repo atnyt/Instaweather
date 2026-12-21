@@ -558,15 +558,48 @@ public class WeatherEngine {
     // Retry once with a short pause: a single dropped connection in the
     // background must not fail the whole 15-minute check.
     static String httpGetRetry(String url) throws Exception{
+        return httpGetRetry(url,3);
+    }
+    // Foreground refresh uses 1 attempt (fast fail, stale data stays
+    // on screen, auto-refresh retries); background keeps 3 attempts
+    // so a dropped connection does not fail the whole check.
+    static String httpGetRetry(String url,int attempts) throws Exception{
         Exception last=null;
-        for(int attempt=0;attempt<3;attempt++){
+        for(int attempt=0;attempt<attempts;attempt++){
             try{ return httpGet(url); }
             catch(Exception e){
                 last=e;
-                if(attempt<2){ try{ Thread.sleep(1500L*(attempt+1)); }catch(Exception ie){} }
+                if(attempt<attempts-1){ try{ Thread.sleep(1500L*(attempt+1)); }catch(Exception ie){} }
             }
         }
         throw last;
+    }
+    // v3.31 refresh speed: side fetches run in parallel with the main
+    // fetch and are joined against one deadline. Foreground (pull /
+    // app open) waits at most ~9 s total for side data; background
+    // waits ~30 s, effectively as before, so alert accuracy there is
+    // unchanged. A side fetch that misses the deadline is treated
+    // exactly like a failed fetch today (default/null), and its
+    // thread may still finish and refresh its cache for next time.
+    static final long FG_DEADLINE_MS=9000;
+    static final long BG_DEADLINE_MS=30000;
+    static boolean joinUntil(Thread t,long deadlineMs){
+        if(t==null) return true;
+        long wait=deadlineMs-System.currentTimeMillis();
+        if(wait>0){ try{ t.join(wait); }catch(Exception e){} }
+        return !t.isAlive();
+    }
+    // Stale-data age label (pure, unit-tested): null while fresh
+    // (<=10 min), then "Updated 25 min ago" / "Updated 6 hours ago"
+    // / "Updated 2 days ago", so old data never looks current.
+    static String staleAgeLabel(long ageMs){
+        if(ageMs<=10*60*1000L) return null;
+        long min=ageMs/60000L;
+        if(min<60) return "Updated "+min+" min ago";
+        long hr=min/60;
+        if(hr<24) return "Updated "+hr+(hr==1?" hour ago":" hours ago");
+        long day=hr/24;
+        return "Updated "+day+(day==1?" day ago":" days ago");
     }
 
     // If location permission + provider on and moved >2km, update main location.
@@ -1270,7 +1303,17 @@ public class WeatherEngine {
     }
 
     // Returns status string for UI. Notifies ONLY on sudden change.
-    public static synchronized String check(Context ctx){ return check(ctx,false); }
+    public static String check(Context ctx){ return check(ctx,false); }
+    // In-flight dedupe: pull-refresh + location update + auto-refresh
+    // used to queue behind synchronized check() and each run a full
+    // fetch back to back. Now callers for the same place join the
+    // running check and share its result; a caller whose saved place
+    // moved meanwhile waits, then runs a fresh check for the new
+    // place (never silently gets the old place's result).
+    private static final Object CHECK_LOCK=new Object();
+    private static boolean checkRunning=false;
+    private static String checkResult=null;
+    private static double checkLat=0, checkLon=0;
     // background=true for alarm/boot checks: log time+result so the menu can
     // show proof the 15-minute background checks are really running.
     static boolean radarFresh(){
@@ -1282,12 +1325,40 @@ public class WeatherEngine {
             return System.currentTimeMillis()-t<=15*60*1000L;
         }catch(Exception e){ return false; }
     }
-    public static synchronized String check(Context ctx,boolean background){
+    public static String check(Context ctx,boolean background){
         String r;
-        try{ r=checkInner(ctx); }catch(Exception e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
+        synchronized(CHECK_LOCK){
+            while(checkRunning){
+                SharedPreferences pr0=p(ctx);
+                double la=pr0.getFloat("lat",0), lo=pr0.getFloat("lon",0);
+                boolean samePlace=Math.abs(la-checkLat)<0.001
+                    &&Math.abs(lo-checkLon)<0.001;
+                try{ CHECK_LOCK.wait(60000); }catch(Exception e){}
+                if(samePlace&&!checkRunning&&checkResult!=null){
+                    r=checkResult;
+                    // Joined run already did the work; still fall
+                    // through to the per-caller bookkeeping below.
+                    return finishCheck(ctx,background,r,true);
+                }
+            }
+            checkRunning=true; checkResult=null;
+            SharedPreferences pr0=p(ctx);
+            checkLat=pr0.getFloat("lat",0); checkLon=pr0.getFloat("lon",0);
+        }
+        try{ r=checkInner(ctx,background); }
+        catch(Exception e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
+        synchronized(CHECK_LOCK){
+            checkResult=r; checkRunning=false; CHECK_LOCK.notifyAll();
+        }
+        return finishCheck(ctx,background,r,false);
+    }
+    private static String finishCheck(Context ctx,boolean background,String r,boolean joined){
         // Offline label in UI: true only when the last fetch really failed.
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
-        if("error".equals(r)){ offlineEmergency(ctx); NetJobService.schedule(ctx); }
+        if("error".equals(r)&&!joined) offlineEmergency(ctx);
+        // Always keep the net-return job armed when offline (it is a
+        // no-op while validated internet is present, so no loop).
+        NetJobService.schedule(ctx);
         if(background) moonEventCheck(ctx);
         if(background){
             String result="alert".equals(r)?"Alert sent"
@@ -1300,7 +1371,7 @@ public class WeatherEngine {
         }
         return r;
     }
-    private static String checkInner(Context ctx){
+    private static String checkInner(Context ctx,boolean background){
         maybeAutoUpdateLocation(ctx);
         SharedPreferences pr=p(ctx);
         if(!pr.contains("lat")||!pr.contains("lon")) return "noloc";
@@ -1312,15 +1383,43 @@ public class WeatherEngine {
             String dist=nearestDistrict(lat,lon);
             place=dist!=null?dist:"Your place";
         }
+        final double fLat=lat, fLon=lon;
+        final Context fCtx=ctx;
+        final long deadline=System.currentTimeMillis()
+            +(background?BG_DEADLINE_MS:FG_DEADLINE_MS);
+        // v3.31: every independent side fetch starts NOW, in parallel
+        // with the main fetch, instead of one after another after it.
+        // Same sources, same votes, same thresholds: only the waiting
+        // changes. Results are joined against the deadline below.
         final int[] aqiBox={-1}; final double[] pmBox={-1};
         Thread aqiThread=new Thread(new Runnable(){public void run(){
             try{
-                String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+lat+"&longitude="+lon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
-                JSONObject acur=new JSONObject(httpGetRetry(aurl)).optJSONObject("current");
+                String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+fLat+"&longitude="+fLon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
+                JSONObject acur=new JSONObject(httpGet(aurl)).optJSONObject("current");
                 if(acur!=null&&!acur.isNull("us_aqi")) aqiBox[0]=acur.optInt("us_aqi",-1);
                 if(acur!=null&&!acur.isNull("pm2_5")) pmBox[0]=acur.optDouble("pm2_5",-1);
             }catch(Exception e){}
         }}); aqiThread.start();
+        final double[][] blendBox=new double[1][];
+        Thread blendThread=new Thread(new Runnable(){public void run(){
+            try{ blendBox[0]=modelBlend(fLat,fLon); }catch(Exception e){}
+        }}); blendThread.start();
+        final double[][] rainbowBox=new double[1][];
+        Thread rainbowThread=new Thread(new Runnable(){public void run(){
+            try{ rainbowBox[0]=rainbowBuckets(fCtx,fLat,fLon); }catch(Exception e){}
+        }}); rainbowThread.start();
+        final boolean[] tafBox={false};
+        Thread tafThread=new Thread(new Runnable(){public void run(){
+            try{
+                String taf=httpGet("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
+                tafBox[0]=taf.contains(" FG")&&(taf.contains(" 0300 FG")
+                    ||taf.contains(" 0500 FG")||taf.contains(" 0800 FG"));
+            }catch(Exception e){}
+        }}); tafThread.start();
+        final java.util.List[] routeBox=new java.util.List[1];
+        Thread routeThread=new Thread(new Runnable(){public void run(){
+            try{ routeBox[0]=routeAlerts(fCtx,fLat,fLon); }catch(Exception e){}
+        }}); routeThread.start();
         try{
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
                 +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
@@ -1328,7 +1427,7 @@ public class WeatherEngine {
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
-            JSONObject root=new JSONObject(httpGetRetry(url));
+            JSONObject root=new JSONObject(httpGetRetry(url,background?3:1));
             JSONObject cur=root.optJSONObject("current");
             if(cur==null||cur.isNull("temperature_2m")||cur.isNull("weather_code")
                ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")
@@ -1340,9 +1439,31 @@ public class WeatherEngine {
             double gust=cur.optDouble("wind_gusts_10m",0);
             double wind=cur.optDouble("wind_speed_10m",0);
             String curTime=cur.optString("time","");
+            // Station sky votes only matter for sky codes; radar
+            // freshness only for the rain-start threshold. Start them
+            // now (parallel with the blend join) only when usable, so
+            // call counts stay as before.
+            final double[][] metarBox=new double[1][];
+            final double[][] extraBox=new double[1][];
+            Thread metarThread=null, extraThread=null;
+            if(code<=3||code==45||code==48){
+                metarThread=new Thread(new Runnable(){public void run(){
+                    try{ metarBox[0]=metarSky(fLat,fLon); }catch(Exception e){}
+                }}); metarThread.start();
+                extraThread=new Thread(new Runnable(){public void run(){
+                    try{ extraBox[0]=extraSkyVote(fCtx,fLat,fLon); }catch(Exception e){}
+                }}); extraThread.start();
+            }
+            final boolean[] radarBox={false};
+            Thread radarThread=null;
+            if(!isRainCode(code)&&precip<0.1){
+                radarThread=new Thread(new Runnable(){public void run(){
+                    try{ radarBox[0]=radarFresh(); }catch(Exception e){}
+                }}); radarThread.start();
+            }
             // Multi-model blend (ECMWF/GFS/ICON/JMA) for current values.
             double cloudCover=cur.isNull("cloud_cover")?-1:cur.optDouble("cloud_cover",-1);
-            double[] blend=modelBlend(lat,lon);
+            double[] blend=joinUntil(blendThread,deadline)?blendBox[0]:null;
             if(blend!=null){
                 if(!Double.isNaN(blend[0])&&Math.abs(blend[0]-temp)<=3) temp=blend[0];
                 if(blend[1]>=0) code=(int)blend[1];
@@ -1363,8 +1484,10 @@ public class WeatherEngine {
             if(code==45||code==48) code=3; // model fog alone is not proof; METAR vis<1km below can restore Fog
             // Measured station sky wins over model sky (never over rain).
             if(code<=3){
-                double[] ms=metarSky(lat,lon);
-                double[] extra=extraSkyVote(ctx,lat,lon); // BMD + optional key APIs
+                double[] ms=(metarThread!=null&&joinUntil(metarThread,deadline)
+                    &&metarBox[0]!=null)?metarBox[0]:new double[]{-1,0};
+                double[] extra=(extraThread!=null&&joinUntil(extraThread,deadline)
+                    &&extraBox[0]!=null)?extraBox[0]:new double[]{-1,0};
                 if(ms[1]==1||extra[1]==1) code=45; // real fog observed nearby (vis < 1 km)
                 else{
                     if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
@@ -1459,7 +1582,7 @@ public class WeatherEngine {
                 }
             }catch(Exception e){}
 
-            double[] rb=rainbowBuckets(ctx,lat,lon);
+            double[] rb=joinUntil(rainbowThread,deadline)?rainbowBox[0]:null;
             if(rb!=null){
                 double rbTotal=0; for(double v:rb) rbTotal+=v;
                 // A completely dry Rainbow hour must not erase a clearly
@@ -1479,7 +1602,7 @@ public class WeatherEngine {
             double tmax=(dMaxArr!=null&&dMaxArr.length()>0&&!dMaxArr.isNull(0))?dMaxArr.optDouble(0,temp):temp;
             double tmin=(dMinArr!=null&&dMinArr.length()>0&&!dMinArr.isNull(0))?dMinArr.optDouble(0,temp):temp;
 
-            try{ aqiThread.join(1500); }catch(Exception e){}
+            joinUntil(aqiThread,Math.min(deadline,System.currentTimeMillis()+1000));
             int aqi=aqiBox[0]; double pm25=pmBox[0];
             // A failed AQI fetch must not erase the baseline (false alerts).
             if(aqi<0) aqi=pr.getInt("lastAqi",-1);
@@ -1509,7 +1632,7 @@ public class WeatherEngine {
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
-            if(!nowRaining && (rainProbNext>=(radarFresh()?60:70)||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
+            if(!nowRaining && (rainProbNext>=(rainProbNext>=60&&rainProbNext<70&&radarThread!=null&&joinUntil(radarThread,deadline)&&radarBox[0]?60:70)||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
                 int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
                 alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }
@@ -1536,11 +1659,8 @@ public class WeatherEngine {
 
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
             // TAF dense-fog forecast (nearest station): warn hours ahead.
-            try{
-                String taf=httpGet("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
-                if(taf.contains(" FG")&&(taf.contains(" 0300 FG")||taf.contains(" 0500 FG")||taf.contains(" 0800 FG")))
-                    alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
-            }catch(Exception e){}
+            if(joinUntil(tafThread,deadline)&&tafBox[0])
+                alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
 
             if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
             else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
@@ -1553,7 +1673,8 @@ public class WeatherEngine {
                 alerts=urgent;
             }
             // Route emergency has priority, same alert style.
-            alerts.addAll(0,routeAlerts(ctx,lat,lon));
+            if(joinUntil(routeThread,deadline)&&routeBox[0]!=null)
+                alerts.addAll(0,routeBox[0]);
             // Dedupe: same key within window unless severity increased.
             // Timestamps are written only after the notification is shown,
             // so a blocked notification does not burn the alert.

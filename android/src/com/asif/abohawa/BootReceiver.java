@@ -10,6 +10,7 @@ public class BootReceiver extends BroadcastReceiver{
         final Context app=ctx.getApplicationContext();
         try{ UpdateManager.clearStalePending(app); }catch(Exception e){}
         try{ Scheduler.schedule(app); }catch(Exception e){}
+        try{ NetJobService.schedule(app); }catch(Exception e){}
         PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);
         final PowerManager.WakeLock wl=pm!=null
             ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:boot"):null;

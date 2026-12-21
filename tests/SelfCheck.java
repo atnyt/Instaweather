@@ -357,6 +357,30 @@ public class SelfCheck{
         ok(lt3.contains("about 1 km away"),
            "lightning text very close, no bearing");
 
+
+        // v3.31 stale-age label: fresh hidden, then min/hour/day.
+        Method stale=we.getDeclaredMethod("staleAgeLabel",long.class);
+        stale.setAccessible(true);
+        ok(stale.invoke(null,5*60*1000L)==null,"stale label hidden when fresh");
+        ok(stale.invoke(null,10*60*1000L)==null,"stale label hidden at 10 min");
+        ok("Updated 25 min ago".equals(stale.invoke(null,25*60*1000L)),
+           "stale label minutes");
+        ok("Updated 1 hour ago".equals(stale.invoke(null,65*60*1000L)),
+           "stale label one hour");
+        ok("Updated 6 hours ago".equals(stale.invoke(null,6*3600*1000L)),
+           "stale label hours (overnight 16C case)");
+        ok("Updated 2 days ago".equals(stale.invoke(null,50*3600*1000L)),
+           "stale label days");
+        // v3.31 deadlines: foreground bounded, background generous.
+        java.lang.reflect.Field fg=we.getDeclaredField("FG_DEADLINE_MS");
+        fg.setAccessible(true);
+        java.lang.reflect.Field bg=we.getDeclaredField("BG_DEADLINE_MS");
+        bg.setAccessible(true);
+        ok(fg.getLong(null)>=5000&&fg.getLong(null)<=12000,
+           "foreground deadline bounded");
+        ok(bg.getLong(null)>fg.getLong(null),
+           "background deadline longer than foreground");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

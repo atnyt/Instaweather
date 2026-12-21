@@ -92,6 +92,34 @@ grep -q 'monthly lightning limit reached' \
   || { echo "FAIL lightning cap status missing in Safe"; exit 1; }
 echo "PASS lightning wiring present"
 
+
+# Refresh speed v3.31 wiring: parallel side fetches joined to a
+# deadline, foreground single attempt, in-flight dedupe, stale label.
+for pat in 'blendThread.start()' 'rainbowThread.start()' 'tafThread.start()' \
+           'routeThread.start()' 'metarThread.start()' 'extraThread.start()' \
+           'joinUntil(blendThread,deadline)' 'joinUntil(rainbowThread,deadline)' \
+           'httpGetRetry(url,background?3:1)' 'CHECK_LOCK' 'checkRunning' \
+           'staleAgeLabel' 'FG_DEADLINE_MS=9000' 'BG_DEADLINE_MS=30000'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL refresh wiring missing: $pat"; exit 1; }
+done
+# Sequential side fetches must not come back in checkInner.
+if grep -q 'double\[\] blend=modelBlend(lat,lon);' android/src/com/asif/abohawa/WeatherEngine.java; then
+  echo "FAIL sequential modelBlend back in checkInner"; exit 1
+fi
+for pat in 'NET_CAPABILITY_VALIDATED' 'hasValidatedInternet' \
+           'setBackoffCriteria(30' 'setRequiredNetwork(req)'; do
+  grep -q "$pat" android/src/com/asif/abohawa/NetJobService.java \
+    || { echo "FAIL netjob wiring missing: $pat"; exit 1; }
+done
+for pat in 'NetJobService.schedule(this)' 'staleAgeLabel' 'Offline'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL stale/arm wiring missing in MainActivity: $pat"; exit 1; }
+done
+grep -q 'NetJobService.schedule(app)' android/src/com/asif/abohawa/BootReceiver.java \
+  || { echo "FAIL netjob arm missing in BootReceiver"; exit 1; }
+echo "PASS refresh/netjob/stale wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

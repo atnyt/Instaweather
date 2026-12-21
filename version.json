@@ -1,6 +1,6 @@
 {
-  "versionCode": 50,
-  "versionName": "3.30",
+  "versionCode": 51,
+  "versionName": "3.31",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.30: Lightning alerts are on. During thunderstorm or rain risk the app checks Xweather and warns with sound + popup when a real strike is within 15 km. Polling is gated and capped so the free monthly limit is not used up."
+  "notes": "v3.31: Refresh is much faster (all weather sources load together, no more one-by-one waiting), net coming back refreshes saved-place data right away, and old data now shows how old it is. Accuracy rules unchanged."
 }

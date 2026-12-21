@@ -335,6 +335,7 @@ public class MainActivity extends Activity{
         buildSearch();
 
         refreshUi();
+        NetJobService.schedule(this); // arm net-return job if offline
         if(!pr.contains("locAccuracy"))
             statusTv.setText("Turn Location ON and pull down to refresh.");
         UpdateManager.clearStalePending(this);
@@ -416,6 +417,7 @@ public class MainActivity extends Activity{
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
+        NetJobService.schedule(this); // arm net-return job if offline
         autoRefreshIfStale();
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
             View v=content.getChildAt(i); v.animate().cancel();
@@ -2436,6 +2438,7 @@ public class MainActivity extends Activity{
         int dn=1;
         try{ if(uiStr.length()>0) dn=currentIsDay(new JSONObject(uiStr)); }catch(Exception e){}
         int hash=(uiStr+"|"+pr.getBoolean("offline",false)
+            +"|age"+(uiFetchedAt()>0?(System.currentTimeMillis()-uiFetchedAt())/60000L:0)
             +"|"+pr.getString("place","")+"|dn"+dn
             +"|h"+(System.currentTimeMillis()/3600000L)).hashCode();
         if(hash==lastUiHash&&content.getChildCount()>0) return;
@@ -2466,8 +2469,14 @@ public class MainActivity extends Activity{
         String uiPlace=ui.optString("place",place);
         if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
         addAddress(uiPlace);
-        if(pr.getBoolean("offline",false)){
-            TextView off=tv("Offline",12,MUTED,2);
+        long fetchedAtMs=ui.optLong("fetchedAt",0);
+        String staleLabel=fetchedAtMs>0?WeatherEngine.staleAgeLabel(
+            System.currentTimeMillis()-fetchedAtMs):null;
+        if(pr.getBoolean("offline",false)||staleLabel!=null){
+            String pillText=pr.getBoolean("offline",false)
+                ?(staleLabel!=null?"Offline \u00B7 "+staleLabel:"Offline")
+                :staleLabel;
+            TextView off=tv(pillText,12,MUTED,2);
             off.setGravity(Gravity.CENTER);
             off.setPadding(dp(12),dp(3),dp(12),dp(3));
             GradientDrawable og=new GradientDrawable();
