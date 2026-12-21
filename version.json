@@ -1,6 +1,6 @@
 {
-  "versionCode": 56,
-  "versionName": "3.36",
+  "versionCode": 57,
+  "versionName": "3.37",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.36: Server sync + dedupe. The app sends its place and push token to your server on app open, place change and token ready, and answers a silent server location request with the last known location (no notification shown). A server alert (alertId/type) suppresses the same-type local alert for 2 hours; if the server sends nothing, local alerts still fire as backup. Lightning polling is off in the app (server-only, saves Xweather quota) and the Google daily guard is now 45/day so the server can share the demo quota."
+  "notes": "v3.37: Safe now shows the exact sync time, last push time and last silent wake time, so the silent location wake can be proven on the phone."
 }

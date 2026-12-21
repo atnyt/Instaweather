@@ -1256,14 +1256,21 @@ public class MainActivity extends Activity{
     // Google services on the phone, no extra app/library. Token
     // stays in private prefs; tap copies it for the Cloudflare
     // DEVICE_TOKEN secret. Never send the token to chat/GitHub.
+    String clockText(long ms){
+        return new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+            .format(new Date(ms));
+    }
     String pushStatusText(){
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);
             long syncOk=pr.getLong("syncLastOkAt",0);
-            String sync=syncOk>0 ? ", place synced to server"
+            long wake=pr.getLong("fcmLastLocAt",0);
+            String sync=syncOk>0 ? ", place synced to server at "+clockText(syncOk)
                                  : ", place not synced yet";
-            return last>0 ? "Server push: token ready, last push received"+sync
-                          : "Server push: token ready"+sync;
+            String wakeTxt=wake>0 ? ", last silent wake "+clockText(wake) : "";
+            return last>0 ? "Server push: token ready, last push received "
+                    +clockText(last)+sync+wakeTxt
+                          : "Server push: token ready"+sync+wakeTxt;
         }
         String err=pr.getString("fcmError","");
         if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry";
