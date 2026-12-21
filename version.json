@@ -1,6 +1,6 @@
 {
-  "versionCode": 40,
-  "versionName": "3.20",
+  "versionCode": 41,
+  "versionName": "3.21",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.20 True 3-min background check, fog gate all paths, stable status fix."
+  "notes": "v3.21 Self-test shows AQI, last alert and last error together."
 }

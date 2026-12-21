@@ -718,6 +718,18 @@ public class MainActivity extends Activity{
             }catch(Exception e){ notif=false; }
             sb.append("\n").append(notif?"\u2713 Notifications allowed"
                                          :"! Notifications blocked - allow them in phone Settings");
+            int aqiNow=pr.getInt("lastAqi",-1);
+            sb.append("\n").append(aqiNow>=0?"\u00B7 AQI "+aqiNow:"\u00B7 AQI not checked yet");
+            long laAt=pr.getLong("lastAlertAt",0);
+            String laTx=pr.getString("lastAlertText","");
+            if(laAt>0&&laTx.length()>0)
+                sb.append("\n\u00B7 Last alert ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(laAt))).append(": ").append(laTx.replace("\n"," "));
+            else sb.append("\n\u00B7 Last alert: none yet");
+            String le=pr.getString("lastError","");
+            long leAt=pr.getLong("lastErrorAt",0);
+            if(le.length()>0&&leAt>0)
+                sb.append("\n! Last error ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(leAt))).append(": ").append(le);
+            else sb.append("\n\u2713 No error recorded");
             final String out=sb.toString();
             runOnUiThread(new Runnable(){public void run(){
                 if(selfTestTv!=null) selfTestTv.setText(out);
