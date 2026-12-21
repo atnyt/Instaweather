@@ -1052,7 +1052,8 @@ public class MainActivity extends Activity{
     // Xweather (lightning) credentials: Client ID + Client Secret,
     // stored only in this phone's private SharedPreferences
     // ("xweatherClientId" / "xweatherClientSecret"), never uploaded.
-    // Status check only for now - no lightning alerts yet. Saving the
+    // Lightning alerts poll with this pair during storm/rain risk
+    // (WeatherEngine.lightningAlert). Saving the
     // second of the pair tests both once against the lightning
     // endpoint (limit=1) so the Safe line shows working / not
     // accepted right away. No strikes nearby still means working.
@@ -1063,6 +1064,10 @@ public class MainActivity extends Activity{
         if(!hasId) return "Xweather: Client ID needed";
         if(!hasSecret) return "Xweather: Client Secret needed";
         String st=pr.getString("xweatherStatus","");
+        if(pr.getInt("lightningPollMonth",0)
+                ==WeatherEngine.lightningMonthKey(System.currentTimeMillis())
+                &&pr.getInt("lightningPollCount",0)>=WeatherEngine.LIGHTNING_MONTH_CAP)
+            return "Xweather: working, monthly lightning limit reached";
         if("ok".equals(st)) return "Xweather: working";
         if("401".equals(st)) return "Xweather: ID/secret not accepted";
         if("429".equals(st)) return "Xweather: limit used";
@@ -1090,7 +1095,9 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Looks too short"); return; }
-                pr.edit().putString(pref,key).remove("xweatherStatus").apply();
+                pr.edit().putString(pref,key).remove("xweatherStatus")
+                        .remove("lightningLastPollAt").remove("alert_lightning")
+                        .remove("alertsev_lightning").apply();
                 showPopup(label+" saved");
                 if(pr.getString("xweatherClientId","").length()>0
                         &&pr.getString("xweatherClientSecret","").length()>0){
@@ -1108,7 +1115,9 @@ public class MainActivity extends Activity{
         if(pr.getString(pref,"").length()>0){
             b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
                 public void onClick(DialogInterface d,int w){
-                    pr.edit().remove(pref).remove("xweatherStatus").apply();
+                    pr.edit().remove(pref).remove("xweatherStatus")
+                        .remove("lightningLastPollAt").remove("alert_lightning")
+                        .remove("alertsev_lightning").apply();
                     status.setText(xweatherStatusText());
                     showPopup(label+" removed");
                 }});

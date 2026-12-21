@@ -267,6 +267,96 @@ public class SelfCheck{
         ok(!(Boolean)cf.invoke(null,now*1000+60000,now*1000,3*3600*1000L),
            "future-dated tile not fresh");
 
+
+        // Lightning (Xweather): risk gate, poll throttle/cap, parsing.
+        Method lRisk=we.getDeclaredMethod("lightningRiskLevel",
+            int.class,boolean.class,boolean.class,int.class,int.class,double.class);
+        lRisk.setAccessible(true);
+        ok((Integer)lRisk.invoke(null,95,false,false,0,0,0.0)==2,
+           "lightning risk thunder now");
+        ok((Integer)lRisk.invoke(null,3,true,false,0,0,0.0)==2,
+           "lightning risk thunder next 2h");
+        ok((Integer)lRisk.invoke(null,63,false,true,0,0,0.0)==1,
+           "lightning risk raining now");
+        ok((Integer)lRisk.invoke(null,3,false,false,70,0,0.0)==1,
+           "lightning risk rain chance 70");
+        ok((Integer)lRisk.invoke(null,3,false,false,50,0,40.0)==1,
+           "lightning risk rain chance 50 + gust 40");
+        ok((Integer)lRisk.invoke(null,1,false,false,20,10,15.0)==0,
+           "lightning no risk clear calm");
+        ok((Integer)lRisk.invoke(null,3,false,false,50,0,20.0)==0,
+           "lightning no risk moderate chance calm");
+        Method lDue=we.getDeclaredMethod("lightningPollDue",
+            long.class,long.class,int.class,int.class,String.class);
+        lDue.setAccessible(true);
+        long t0=now*1000;
+        ok((Boolean)lDue.invoke(null,t0,t0-6*60*1000L,2,0,"ok"),
+           "lightning poll due thunder after 6 min");
+        ok(!(Boolean)lDue.invoke(null,t0,t0-3*60*1000L,2,0,"ok"),
+           "lightning poll throttled thunder at 3 min");
+        ok(!(Boolean)lDue.invoke(null,t0,t0-6*60*1000L,1,0,"ok"),
+           "lightning poll throttled rain-only at 6 min");
+        ok((Boolean)lDue.invoke(null,t0,t0-11*60*1000L,1,0,"ok"),
+           "lightning poll due rain-only after 11 min");
+        ok(!(Boolean)lDue.invoke(null,t0,0L,0,0,"ok"),
+           "lightning never polls without risk");
+        ok(!(Boolean)lDue.invoke(null,t0,0L,2,1300,"ok"),
+           "lightning monthly cap blocks poll");
+        ok((Boolean)lDue.invoke(null,t0,0L,2,1299,"ok"),
+           "lightning poll allowed under cap");
+        ok(!(Boolean)lDue.invoke(null,t0,0L,2,0,"401"),
+           "lightning bad keys stop polling");
+        ok(!(Boolean)lDue.invoke(null,t0,0L,2,0,"429"),
+           "lightning limit stops polling");
+        ok(!(Boolean)lDue.invoke(null,t0,t0+60000L,2,0,"ok"),
+           "lightning future last-poll not due");
+        Method lKind=we.getDeclaredMethod("lightningErrorKindFrom",
+            boolean.class,String.class);
+        lKind.setAccessible(true);
+        ok("ok".equals(lKind.invoke(null,true,"")),
+           "lightning kind success ok");
+        ok("ok".equals(lKind.invoke(null,false,"warn_no_data")),
+           "lightning kind no strikes still ok");
+        ok("401".equals(lKind.invoke(null,false,"invalid_client")),
+           "lightning kind invalid client 401");
+        ok("429".equals(lKind.invoke(null,false,"maxhits")),
+           "lightning kind maxhits 429");
+        ok("err".equals(lKind.invoke(null,false,"something_else")),
+           "lightning kind unknown err");
+        Method lParse=we.getDeclaredMethod("nearestLightning",
+            double[].class,double[].class,long[].class);
+        lParse.setAccessible(true);
+        double[] hit=(double[])lParse.invoke(null,
+            new double[]{12.4,6.6,40.0},new double[]{200,45,90},
+            new long[]{120,60,120});
+        ok(hit!=null&&Math.abs(hit[0]-6.6)<1e-9&&hit[1]==45&&hit[3]==2,
+           "lightning nearest within 15km picked, far ignored");
+        ok(lParse.invoke(null,new double[]{5.0},new double[]{45},
+            new long[]{3600})==null,
+           "lightning stale strike ignored");
+        ok(lParse.invoke(null,new double[0],new double[0],new long[0])==null,
+           "lightning no data gives no alert");
+        ok(lParse.invoke(null,new double[]{15.1},new double[]{45},
+            new long[]{60})==null,
+           "lightning strike beyond 15km ignored");
+        double[] hitAge=(double[])lParse.invoke(null,
+            new double[]{14.9},new double[]{-1},new long[]{180});
+        ok(hitAge!=null&&hitAge[1]==-1&&hitAge[3]==1,
+           "lightning bearing optional");
+        Method lText=we.getDeclaredMethod("lightningAlertText",
+            double.class,double.class,int.class);
+        lText.setAccessible(true);
+        String lt1=(String)lText.invoke(null,6.6,45.0,1);
+        ok(lt1.contains("about 7 km NE")&&lt1.contains("Stay indoors"),
+           "lightning text single strike NE");
+        String lt2=(String)lText.invoke(null,12.4,200.0,3);
+        ok(lt2.contains("3 lightning strikes within 15 km")
+           &&lt2.contains("about 12 km S."),
+           "lightning text multiple strikes");
+        String lt3=(String)lText.invoke(null,0.4,-1.0,1);
+        ok(lt3.contains("about 1 km away"),
+           "lightning text very close, no bearing");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

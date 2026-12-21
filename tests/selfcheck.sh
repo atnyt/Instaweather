@@ -63,7 +63,7 @@ for pat in 'moonEventCheck' 'moonNotifyKind' 'moonFullKey' 'moonNewKey' \
 done
 echo "PASS moon wiring present"
 
-# Xweather v3.29 wiring: Safe ID/secret rows, status check only.
+# Xweather v3.29 wiring: Safe ID/secret rows + status check.
 for pat in 'Xweather Client ID' 'Xweather Client Secret' \
            'xweatherClientId' 'xweatherClientSecret' 'xweatherStatus' \
            'data.api.xweather.com/lightning/closest' 'warn_no_data' \
@@ -72,6 +72,25 @@ for pat in 'Xweather Client ID' 'Xweather Client Secret' \
     || { echo "FAIL xweather wiring missing: $pat"; exit 1; }
 done
 echo "PASS xweather Safe wiring present"
+
+
+# Lightning v3.30 wiring: risk-gated poll, cap, 15 km alert, dedupe.
+for pat in 'lightningRiskLevel' 'lightningPollDue' 'LIGHTNING_MONTH_CAP=1300' \
+           'parseLightningClosest' 'lightningAlertText' 'radius=15km' \
+           'new Alert("lightning",3' 'lightningLastPollAt' \
+           '20\*60\*1000L'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL lightning wiring missing: $pat"; exit 1; }
+done
+# The lightning poll must never retry (each poll costs 10 accesses).
+if grep -A2 'radius=15km' android/src/com/asif/abohawa/WeatherEngine.java \
+     | grep -q 'httpGetRetry'; then
+  echo "FAIL lightning poll must not retry"; exit 1
+fi
+grep -q 'monthly lightning limit reached' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL lightning cap status missing in Safe"; exit 1; }
+echo "PASS lightning wiring present"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

@@ -304,6 +304,173 @@ public class WeatherEngine {
     }
     static boolean isThunder(int c){return c==95||c==96||c==99;}
 
+    // ---- Lightning alerts (Xweather, keys saved by the user in Safe) ----
+    // Free plan: 15,000 accesses/month and the lightning endpoint costs
+    // 10x, so one poll is 10 accesses and the whole month allows about
+    // 1,500 polls. Polling all day would burn that in days, so the app
+    // polls ONLY when there is thunderstorm/rain risk, at most every
+    // 5 minutes in thunder risk (the free data covers the past
+    // 5 minutes) and every 10 minutes in rain-only risk, with a hard
+    // in-app cap of 1,300 polls a month (13,000 accesses, leaving room
+    // for Safe status checks). No retry: a retried poll would cost
+    // another 10 accesses. Alert: a real strike within 15 km, deduped
+    // 20 minutes by the normal alert path (popup + sound, Emergency).
+    static final int LIGHTNING_MONTH_CAP=1300;
+    // 2 = thunderstorm now or within 2 hours, 1 = rain risk only.
+    static int lightningRiskLevel(int code,boolean thunderNext,
+            boolean nowRaining,int rainProbNext,int minutelyProb,double gustNext){
+        if(isThunder(code)||thunderNext) return 2;
+        if(nowRaining||rainProbNext>=70||minutelyProb>=70
+                ||(rainProbNext>=50&&gustNext>=40)) return 1;
+        return 0;
+    }
+    static boolean lightningPollDue(long nowMs,long lastPollMs,int risk,
+            int monthCount,String xweatherStatus){
+        if(risk<=0) return false;
+        if("401".equals(xweatherStatus)||"429".equals(xweatherStatus)) return false;
+        if(monthCount>=LIGHTNING_MONTH_CAP) return false;
+        long interval=risk>=2?5*60*1000L:10*60*1000L;
+        return nowMs-lastPollMs>=interval;
+    }
+    static int lightningMonthKey(long nowMs){
+        Calendar c=Calendar.getInstance(); c.setTimeInMillis(nowMs);
+        return c.get(Calendar.YEAR)*100+c.get(Calendar.MONTH);
+    }
+    // Xweather error kind from a response body: "ok" (success, or
+    // warn_no_data = pair accepted, no strikes nearby), "401", "429"
+    // or "err". Pure, unit-tested.
+    static String lightningErrorKind(String json){
+        try{
+            JSONObject root=new JSONObject(json);
+            JSONObject err=root.optJSONObject("error");
+            return lightningErrorKindFrom(root.optBoolean("success",false),
+                err!=null?err.optString("code",""):"");
+        }catch(Exception e){ return "err"; }
+    }
+    static String lightningErrorKindFrom(boolean success,String code){
+        if(success) return "ok";
+        if(code==null) code="";
+        if(code.contains("warn_no_data")) return "ok";
+        if(code.contains("invalid")||code.contains("unauthorized")
+                ||code.contains("auth")) return "401";
+        if(code.contains("maxhits")||code.contains("limit")
+                ||code.contains("429")) return "429";
+        return "err";
+    }
+    // Nearest fresh strike within 15 km from a lightning/closest
+    // response. Returns {distanceKm, bearingDeg or -1, ageSec,
+    // countWithin15km} or null. Strikes older than 15 minutes (or
+    // implausibly future-dated) are ignored, so stale data can never
+    // raise a false alarm. Pure, unit-tested.
+    static double[] parseLightningClosest(String json,long nowMs){
+        try{
+            JSONObject root=new JSONObject(json);
+            if(!root.optBoolean("success",false)) return null;
+            JSONArray resp=root.optJSONArray("response");
+            if(resp==null) return null;
+            double[] dist=new double[resp.length()];
+            double[] bearing=new double[resp.length()];
+            long[] age=new long[resp.length()];
+            int n=0;
+            for(int i=0;i<resp.length();i++){
+                JSONObject o=resp.optJSONObject(i); if(o==null) continue;
+                JSONObject rel=o.optJSONObject("relativeTo");
+                if(rel==null||rel.isNull("distanceKM")) continue;
+                JSONObject ob=o.optJSONObject("ob");
+                long ageSec=-9999;
+                if(ob!=null){
+                    long ts=ob.optLong("timestamp",0);
+                    if(ts>0) ageSec=nowMs/1000-ts;
+                    else if(!ob.isNull("age")) ageSec=ob.optLong("age",-9999);
+                }
+                dist[n]=rel.optDouble("distanceKM",-1);
+                bearing[n]=rel.isNull("bearing")?-1:rel.optDouble("bearing",-1);
+                age[n]=ageSec; n++;
+            }
+            double[] d2=new double[n]; double[] b2=new double[n]; long[] a2=new long[n];
+            System.arraycopy(dist,0,d2,0,n);
+            System.arraycopy(bearing,0,b2,0,n);
+            System.arraycopy(age,0,a2,0,n);
+            return nearestLightning(d2,b2,a2);
+        }catch(Exception e){ return null; }
+    }
+    // Pure selection: nearest strike within 15 km and 15 minutes old.
+    static double[] nearestLightning(double[] distKm,double[] bearingDeg,long[] ageSec){
+        double bestDist=-1,bestBearing=-1,bestAge=0; int count=0;
+        for(int i=0;i<distKm.length;i++){
+            if(distKm[i]<0||distKm[i]>15) continue;
+            if(ageSec[i]<-120||ageSec[i]>15*60) continue;
+            count++;
+            if(bestDist<0||distKm[i]<bestDist){
+                bestDist=distKm[i]; bestAge=ageSec[i];
+                bestBearing=i<bearingDeg.length?bearingDeg[i]:-1;
+            }
+        }
+        if(bestDist<0) return null;
+        return new double[]{bestDist,bestBearing,bestAge,count};
+    }
+    static String lightningAlertText(double distKm,double bearingDeg,int count){
+        String near="about "+Math.max(1,Math.round(distKm))+" km"
+            +(bearingDeg>=0?" "+directionName(bearingDeg):" away");
+        String head=count>1
+            ?count+" lightning strikes within 15 km. Nearest "+near+"."
+            :"Lightning strike "+near+" in the last few minutes.";
+        return head+" Stay indoors, away from open fields, trees and water.";
+    }
+    // One gated lightning poll; returns the alert to merge into the
+    // normal dedupe/notify path, or null. Silent when keys are absent,
+    // there is no storm/rain risk, the interval/cap blocks it, or no
+    // strike is within 15 km. Keys are read from Safe prefs only and
+    // sent only to Xweather over HTTPS; never logged.
+    static Alert lightningAlert(Context ctx,double lat,double lon,int code,
+            boolean thunderNext,boolean nowRaining,int rainProbNext,
+            int minutelyProb,double gustNext){
+        try{
+            SharedPreferences pr=p(ctx);
+            String id=pr.getString("xweatherClientId","");
+            String secret=pr.getString("xweatherClientSecret","");
+            if(id==null||secret==null||id.length()<8||secret.length()<8) return null;
+            int risk=lightningRiskLevel(code,thunderNext,nowRaining,
+                rainProbNext,minutelyProb,gustNext);
+            long now=System.currentTimeMillis();
+            int monthKey=lightningMonthKey(now);
+            int monthCount=pr.getInt("lightningPollMonth",0)==monthKey
+                ?pr.getInt("lightningPollCount",0):0;
+            if(!lightningPollDue(now,pr.getLong("lightningLastPollAt",0),risk,
+                    monthCount,pr.getString("xweatherStatus",""))) return null;
+            // Record the poll BEFORE fetching: a failed poll still costs
+            // accesses and must still throttle the next attempt.
+            pr.edit().putLong("lightningLastPollAt",now)
+                .putInt("lightningPollMonth",monthKey)
+                .putInt("lightningPollCount",monthCount+1).apply();
+            String url="https://data.api.xweather.com/lightning/closest?p="
+                +lat+","+lon+"&radius=15km&limit=10&format=json"
+                +"&client_id="+URLEncoder.encode(id,"UTF-8")
+                +"&client_secret="+URLEncoder.encode(secret,"UTF-8");
+            String body=httpGet(url); // no retry: each poll costs 10 accesses
+            String kind=lightningErrorKind(body);
+            if("ok".equals(kind)) pr.edit().putString("xweatherStatus","ok").apply();
+            else if("401".equals(kind)||"429".equals(kind))
+                pr.edit().putString("xweatherStatus",kind).apply();
+            double[] hit=parseLightningClosest(body,now);
+            if(hit==null) return null;
+            return new Alert("lightning",3,
+                lightningAlertText(hit[0],hit[1],(int)hit[3]));
+        }catch(Exception e){
+            // Definitive HTTP auth/limit answers stop further polling
+            // until the keys are re-saved in Safe; transient network
+            // failures keep the last known status and just throttle.
+            try{
+                String m=e.getMessage()==null?"":e.getMessage();
+                if(m.contains("401")||m.contains("403"))
+                    p(ctx).edit().putString("xweatherStatus","401").apply();
+                else if(m.contains("429"))
+                    p(ctx).edit().putString("xweatherStatus","429").apply();
+            }catch(Exception e2){}
+            return null;
+        }
+    }
+
     public static void ensureChannel(Context ctx){
         if(Build.VERSION.SDK_INT>=26){
             NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -1335,6 +1502,10 @@ public class WeatherEngine {
             boolean nowRaining=isRainCode(code)||precip>=0.1;
 
             List<Alert> alerts=new ArrayList<>();
+            // Real lightning within 15 km (Xweather, risk-gated poll).
+            Alert lightning=lightningAlert(ctx,lat,lon,code,thunderNext,
+                nowRaining,rainProbNext,minutelyProbNext,gustNext);
+            if(lightning!=null) alerts.add(lightning);
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
@@ -1390,7 +1561,7 @@ public class WeatherEngine {
             long now=System.currentTimeMillis();
             for(Alert a:alerts){
                 long window=("rain_start".equals(a.key)||"temp_swing".equals(a.key))
-                    ?6*3600*1000L:2*3600*1000L;
+                    ?6*3600*1000L:"lightning".equals(a.key)?20*60*1000L:2*3600*1000L;
                 long lastT=pr.getLong("alert_"+a.key,0);
                 int lastSev=pr.getInt("alertsev_"+a.key,0);
                 if(now-lastT<window && a.sev<=lastSev) continue;
