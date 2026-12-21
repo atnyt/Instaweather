@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -59,7 +59,7 @@ public class MainActivity extends Activity{
     BroadcastReceiver locReceiver=null;
     final Handler netHandler=new Handler(Looper.getMainLooper());
     boolean autoRefreshing=false;
-    int searchGen=0; int lastUiHash=0;
+    int searchGen=0; final Object searchLock=new Object(); int lastUiHash=0;
     boolean routeMode=true; TextView modeRouteTv, modeSearchTv, departPill;
     LinearLayout recentBox; final Handler searchHandler=new Handler(Looper.getMainLooper());
     Runnable liveRunnable;
@@ -875,6 +875,7 @@ public class MainActivity extends Activity{
         if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
         if(weatherApiStatusTv!=null) weatherApiStatusTv.setText(apiKeyStatusText("WeatherAPI","weatherApiKey","weatherApiStatus"));
         if(openWeatherStatusTv!=null) openWeatherStatusTv.setText(apiKeyStatusText("OpenWeather","openWeatherKey","openWeatherStatus"));
+        if(barikoiStatusTv!=null) barikoiStatusTv.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
     }
     // Safe page: separate page, API key options live here only.
     void buildSafePage(){
@@ -913,6 +914,13 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showApiKeyDialog(ow,"OpenWeather","openWeatherKey","openWeatherStatus"); }}));
         ow.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(ow);
+        cardBox.addView(menuDivider());
+        final TextView bk=tv(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"),12,SUB,1);
+        barikoiStatusTv=bk;
+        cardBox.addView(menuRow("Barikoi key",new View.OnClickListener(){
+            public void onClick(View v){ showBarikoiKeyDialog(bk); }}));
+        bk.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(bk);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -988,6 +996,53 @@ public class MainActivity extends Activity{
                         .remove("extraVoteAt").remove("extraVoteCache").apply();
                     status.setText(apiKeyStatusText(label,pref,statusPref));
                     showPopup(label+" key removed");
+                }});
+        }
+        b.setNegativeButton("Cancel",null);
+        b.show();
+    }
+
+    // Barikoi key entry: Bangladesh place search. Stored only in this
+    // phone's private SharedPreferences ("barikoiKey"), never uploaded.
+    // Saving tests the key once (1 autocomplete call) so the Safe line
+    // shows working / key not accepted right away.
+    void showBarikoiKeyDialog(final TextView status){
+        final EditText input=new EditText(this);
+        input.setHint(pr.getString("barikoiKey","").length()>0
+            ?"Saved - paste a new key to replace":"Paste your Barikoi API key");
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle("Barikoi API key");
+        b.setMessage("Makes Bangladesh place search accurate, like Google Maps. It stays on this phone only and is never uploaded.");
+        b.setView(input);
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                final String key=input.getText().toString().trim();
+                if(key.length()<8){ showPopup("Key looks too short"); return; }
+                pr.edit().putString("barikoiKey",key)
+                    .remove("barikoiStatus").remove("searchCache").apply();
+                status.setText("Barikoi: checking...");
+                showPopup("Barikoi key saved");
+                new Thread(new Runnable(){public void run(){
+                    barikoiFetch("dhaka",key);
+                    runOnUiThread(new Runnable(){public void run(){
+                        status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
+                    }});
+                }}).start();
+            }});
+        if(pr.getString("barikoiKey","").length()>0){
+            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove("barikoiKey").remove("barikoiStatus")
+                        .remove("searchCache").apply();
+                    status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
+                    showPopup("Barikoi key removed");
                 }});
         }
         b.setNegativeButton("Cancel",null);
@@ -1243,9 +1298,9 @@ public class MainActivity extends Activity{
             public void afterTextChanged(Editable e){
                 if(liveRunnable!=null) searchHandler.removeCallbacks(liveRunnable);
                 final String q=e.toString().trim();
-                if(q.length()<2){ searchResults.removeAllViews(); refreshRecent(); return; }
+                if(q.length()<3){ searchResults.removeAllViews(); refreshRecent(); return; }
                 liveRunnable=new Runnable(){public void run(){ searchPlace(true); }};
-                searchHandler.postDelayed(liveRunnable,200);
+                searchHandler.postDelayed(liveRunnable,250);
             }});
         searchInput.setLayoutParams(new LinearLayout.LayoutParams(
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
@@ -1424,80 +1479,224 @@ public class MainActivity extends Activity{
         if(departPill!=null) departPill.setBackground(pillBg(false));
         if(searchInput!=null) searchInput.setHint(route?"Route destination":"Search place");
     }
+    // ---- Place search ----
+    // Barikoi Autocomplete first for Bangladesh when a key is saved in
+    // Safe: accurate specific places, instant while typing. The free
+    // plan is 3000 calls/month, so results are cached per query on the
+    // phone and a monthly counter stops Barikoi before the limit.
+    // Without a key, or when Barikoi finds nothing, Open-Meteo
+    // geocoding answers (Bangladesh first, then global, in parallel).
+    // Nominatim live autocomplete was removed: its public policy
+    // forbids client autocomplete.
+    JSONArray searchCacheGet(String mode,String q){
+        synchronized(searchLock){
+            try{
+                JSONObject all=new JSONObject(pr.getString("searchCache","{}"));
+                JSONObject e=all.optJSONObject(mode+":"+q.toLowerCase(Locale.ENGLISH));
+                if(e==null) return null;
+                JSONArray r=e.optJSONArray("r"); if(r==null) return null;
+                long age=System.currentTimeMillis()-e.optLong("t",0);
+                long ttl=r.length()>0?30L*24*3600*1000:24L*3600*1000;
+                return age<ttl?r:null;
+            }catch(Exception ex){ return null; }
+        }
+    }
+    void searchCachePut(String mode,String q,JSONArray results){
+        synchronized(searchLock){
+            try{
+                JSONObject all=new JSONObject(pr.getString("searchCache","{}"));
+                JSONObject e=new JSONObject();
+                e.put("t",System.currentTimeMillis()); e.put("r",results);
+                all.put(mode+":"+q.toLowerCase(Locale.ENGLISH),e);
+                while(all.length()>80){
+                    String oldest=null; long ot=Long.MAX_VALUE;
+                    java.util.Iterator<String> it=all.keys();
+                    while(it.hasNext()){ String k=it.next();
+                        long t=all.optJSONObject(k)==null?0:all.optJSONObject(k).optLong("t",0);
+                        if(t<ot){ ot=t; oldest=k; } }
+                    if(oldest==null) break;
+                    all.remove(oldest);
+                }
+                pr.edit().putString("searchCache",all.toString()).apply();
+            }catch(Exception ex){}
+        }
+    }
+    double parseCoord(JSONObject o,String k){
+        double v=o.optDouble(k,999);
+        if(v!=999) return v;
+        try{ return Double.parseDouble(o.optString(k,"").trim()); }
+        catch(Exception e){ return 999; }
+    }
+    // Returns results (possibly empty), or null on error / limit guard.
+    JSONArray barikoiFetch(String q,String key){
+        if(key==null||key.length()<8) return null;
+        String month=new SimpleDateFormat("yyyy-MM",Locale.ENGLISH).format(new Date());
+        synchronized(searchLock){
+            String c=pr.getString("barikoiCalls","");
+            int n=0;
+            if(c.startsWith(month+":")){
+                try{ n=Integer.parseInt(c.substring(8)); }catch(Exception e){}
+            }
+            if(n>=2900) return null; // stay under the 3000/month free plan
+            pr.edit().putString("barikoiCalls",month+":"+(n+1)).apply();
+        }
+        try{
+            String url="https://barikoi.xyz/v2/api/search/autocomplete?api_key="
+                +URLEncoder.encode(key,"UTF-8")+"&q="+URLEncoder.encode(q,"UTF-8");
+            JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
+            int st=root.optInt("status",200);
+            if(st>=400) throw new Exception("HTTP "+st);
+            JSONArray places=root.optJSONArray("places");
+            JSONArray out=new JSONArray();
+            if(places!=null) for(int i=0;i<places.length()&&out.length()<8;i++){
+                JSONObject o=places.optJSONObject(i); if(o==null) continue;
+                String addr=o.optString("address","").trim();
+                double la=parseCoord(o,"latitude"), lo=parseCoord(o,"longitude");
+                if(addr.length()==0||la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0)) continue;
+                String city=o.optString("city","").trim();
+                String first=addr.split(",")[0].trim();
+                String place=first+(city.length()>0&&!first.equalsIgnoreCase(city)
+                    ?", "+city:"");
+                JSONObject r=new JSONObject();
+                r.put("display_name",addr); r.put("place_name",place);
+                r.put("lat",la); r.put("lon",lo);
+                out.put(r);
+            }
+            pr.edit().putString("barikoiStatus","ok").apply();
+            return out;
+        }catch(Exception e){
+            String m=e.getMessage()==null?"":e.getMessage();
+            String st=(m.contains("401")||m.contains("403"))?"401"
+                :(m.contains("429")?"429":"err");
+            pr.edit().putString("barikoiStatus",st).apply();
+            return null;
+        }
+    }
+    // Null on network/parse error, empty array when truly no match.
+    JSONArray openMeteoFetch(String url){
+        try{
+            JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
+            JSONArray arr=root.optJSONArray("results");
+            JSONArray out=new JSONArray();
+            if(arr!=null) for(int i=0;i<arr.length();i++){
+                JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                String name=o.optString("name","");
+                double la=o.optDouble("latitude",999), lo=o.optDouble("longitude",999);
+                if(name.length()==0||la<-90||la>90||lo<-180||lo>180) continue;
+                String admin=o.optString("admin2",o.optString("admin1",""));
+                String country=o.optString("country","");
+                String disp=name+(admin.length()>0?", "+admin:"")
+                    +(country.length()>0?", "+country:"");
+                String place=name+(admin.length()>0?", "+admin
+                    :(country.length()>0?", "+country:""));
+                JSONObject r=new JSONObject();
+                r.put("display_name",disp); r.put("place_name",place);
+                r.put("lat",la); r.put("lon",lo);
+                out.put(r);
+            }
+            return out;
+        }catch(Exception e){ return null; }
+    }
+    JSONArray openMeteoSearch(final String q){
+        String enc;
+        try{ enc=URLEncoder.encode(q,"UTF-8"); }catch(Exception e){ return null; }
+        final String[] urls={
+            "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en&countryCode=BD",
+            "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en"};
+        final JSONArray[] parts=new JSONArray[2];
+        Thread[] ts=new Thread[2];
+        for(int i=0;i<2;i++){
+            final int idx=i;
+            ts[i]=new Thread(new Runnable(){public void run(){
+                parts[idx]=openMeteoFetch(urls[idx]); }});
+            ts[i].start();
+        }
+        long deadline=System.currentTimeMillis()+5000;
+        for(int i=0;i<2;i++){
+            long wait=deadline-System.currentTimeMillis();
+            if(wait>0){ try{ ts[i].join(wait); }catch(Exception e){} }
+        }
+        if(parts[0]==null&&parts[1]==null) return null;
+        JSONArray out=new JSONArray();
+        java.util.HashSet<String> seen=new java.util.HashSet<>();
+        for(int i=0;i<2;i++){
+            if(parts[i]==null) continue;
+            for(int j=0;j<parts[i].length()&&out.length()<8;j++){
+                JSONObject o=parts[i].optJSONObject(j); if(o==null) continue;
+                String k=o.optString("place_name","").toLowerCase(Locale.ENGLISH)
+                    +"|"+Math.round(o.optDouble("lat",0)*100)
+                    +"|"+Math.round(o.optDouble("lon",0)*100);
+                if(seen.add(k)) out.put(o);
+            }
+        }
+        return out;
+    }
+    void showSearchResults(JSONArray results,boolean live){
+        searchResults.removeAllViews();
+        if(results==null||results.length()==0){
+            if(!live) searchResults.addView(tv(
+                "No place found. Check the name and internet.",14,MUTED,1));
+            return;
+        }
+        for(int i=0;i<results.length();i++){
+            final JSONObject o=results.optJSONObject(i); if(o==null) continue;
+            final String display=o.optString("display_name","");
+            final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
+            if(display.length()==0||la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0)) continue;
+            String pn=o.optString("place_name","");
+            if(pn.length()==0){
+                String[] pp=display.split(",");
+                pn=pp.length>=2?pp[0].trim()+", "+pp[1].trim():display;
+            }
+            final String place=pn;
+            Button b=btn(display);
+            b.setTextSize(13);
+            b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
+            b.setPadding(dp(14),dp(6),dp(14),dp(6));
+            b.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+            b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+                selectPlace(place,la,lo);
+            }});
+            searchResults.addView(b);
+        }
+    }
     void searchPlace(final boolean live){
         final String q=searchInput.getText().toString().trim();
         if(q.length()==0){ if(!live) showPopup("Type a place name first"); return; }
+        final String key=pr.getString("barikoiKey","");
+        final boolean useBarikoi=key.length()>=8&&q.length()>=3
+            &&!"401".equals(pr.getString("barikoiStatus",""));
+        final String mode=useBarikoi?"b":"o";
+        JSONArray cached=searchCacheGet(mode,q);
+        if(cached!=null){ ++searchGen; showSearchResults(cached,live); return; }
         final int gen=++searchGen;
         searchResults.removeAllViews();
         if(!live) searchResults.addView(tv("Searching...",14,MUTED,1));
         new Thread(new Runnable(){public void run(){
-            final JSONArray results=new JSONArray();
-            String err=null;
-            try{
-                // Bangladesh first (like Google Maps): BD geocoding, then
-                // global geocoding, then Nominatim BD for small places.
-                String enc=URLEncoder.encode(q,"UTF-8");
-                java.util.LinkedHashMap<String,JSONObject> merged=new java.util.LinkedHashMap<>();
-                String[] urls={
-                    "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en&countryCode=BD",
-                    "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en",
-                    "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=bd&accept-language=en&q="+enc};
-                for(String url:urls){
-                    try{
-                        JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
-                        JSONArray arr=root.optJSONArray("results");
-                        if(arr!=null) for(int i=0;i<arr.length();i++){
-                            JSONObject o=arr.optJSONObject(i); if(o==null) continue;
-                            String name=o.optString("name","");
-                            double la=o.optDouble("latitude",999), lo=o.optDouble("longitude",999);
-                            if(name.length()==0||la>90||lo>180) continue;
-                            String admin=o.optString("admin2",o.optString("admin1",""));
-                            String country=o.optString("country","");
-                            String disp=name+(admin.length()>0?", "+admin:"")+(country.length()>0?", "+country:"");
-                            JSONObject r=new JSONObject();
-                            r.put("display_name",disp); r.put("lat",la); r.put("lon",lo);
-                            merged.put(name.toLowerCase(Locale.ENGLISH),r);
-                        }
-                    }catch(Exception e){}
-                    try{
-                        JSONArray arr=new JSONArray(WeatherEngine.httpGet(url));
-                        for(int i=0;i<arr.length();i++){
-                            JSONObject o=arr.optJSONObject(i); if(o==null) continue;
-                            String disp=o.optString("display_name","");
-                            if(disp.length()==0) continue;
-                            String key=disp.split(",")[0].trim().toLowerCase(Locale.ENGLISH);
-                            if(!merged.containsKey(key)) merged.put(key,o);
-                        }
-                    }catch(Exception e){}
+            JSONArray results=null;
+            boolean barikoiAnswered=false;
+            if(useBarikoi){
+                results=barikoiFetch(q,key);
+                if(results!=null&&results.length()>0) barikoiAnswered=true;
+                else results=null;
+            }
+            if(results==null){
+                results=openMeteoSearch(q);
+                if(results!=null){
+                    searchCachePut("o",q,results);
+                    // Barikoi truly found nothing: remember under its mode
+                    // too, so foreign queries do not burn free calls.
+                    if(useBarikoi&&"ok".equals(pr.getString("barikoiStatus","")))
+                        searchCachePut("b",q,results);
                 }
-                for(JSONObject o:merged.values()){ if(results.length()<8) results.put(o); }
-            }catch(Exception e){ err=e.getMessage(); }
-            final String ferr=err;
+            }else if(barikoiAnswered){
+                searchCachePut("b",q,results);
+            }
+            final JSONArray fres=results;
             runOnUiThread(new Runnable(){public void run(){
                 if(gen!=searchGen) return; // newer search wins
-                searchResults.removeAllViews();
-                if(ferr!=null||results.length()==0){
-                    if(!live) searchResults.addView(tv("No place found. Check the name and internet.",14,MUTED,1));
-                    return;
-                }
-                for(int i=0;i<results.length();i++){
-                    final JSONObject o=results.optJSONObject(i); if(o==null) continue;
-                    final String display=o.optString("display_name","");
-                    final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
-                    if(display.length()==0||la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0)) continue;
-                    Button b=btn(display);
-                    b.setTextSize(13);
-                    b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
-                    b.setPadding(dp(14),dp(6),dp(14),dp(6));
-                    b.setLayoutParams(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
-                    b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
-                        String[] parts=display.split(",");
-                        String place=parts.length>=2?parts[0].trim()+", "+parts[1].trim():display;
-                        selectPlace(place,la,lo);
-                    }});
-                    searchResults.addView(b);
-                }
+                showSearchResults(fres,live);
             }});
         }}).start();
     }
