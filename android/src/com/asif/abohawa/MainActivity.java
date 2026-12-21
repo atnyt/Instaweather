@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -67,7 +67,7 @@ public class MainActivity extends Activity{
     final Handler netHandler=new Handler(Looper.getMainLooper());
     boolean autoRefreshing=false;
     int searchGen=0; final Object searchLock=new Object(); int lastUiHash=0;
-    boolean routeMode=true; TextView modeRouteTv, modeSearchTv, departPill;
+    boolean routeMode=true; String googleSession=null; TextView modeRouteTv, modeSearchTv, departPill;
     LinearLayout recentBox; final Handler searchHandler=new Handler(Looper.getMainLooper());
     Runnable liveRunnable;
     static final java.util.Map<String,Typeface> TF_CACHE=new java.util.HashMap<>();
@@ -916,6 +916,7 @@ public class MainActivity extends Activity{
         if(openWeatherStatusTv!=null) openWeatherStatusTv.setText(apiKeyStatusText("OpenWeather","openWeatherKey","openWeatherStatus"));
         if(barikoiStatusTv!=null) barikoiStatusTv.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
         if(xweatherStatusTv!=null) xweatherStatusTv.setText(xweatherStatusText());
+        if(googleStatusTv!=null) googleStatusTv.setText(googleStatusText());
     }
     // Safe page: separate page, API key options live here only.
     void buildSafePage(){
@@ -970,6 +971,13 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showXweatherDialog(xw,true); }}));
         xw.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(xw);
+        cardBox.addView(menuDivider());
+        final TextView gg=tv(googleStatusText(),12,SUB,1);
+        googleStatusTv=gg;
+        cardBox.addView(menuRow("Google Demo Key",new View.OnClickListener(){
+            public void onClick(View v){ showGoogleKeyDialog(gg); }}));
+        gg.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(gg);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -1162,6 +1170,77 @@ public class MainActivity extends Activity{
                 :(m.contains("429")?"429":"err");
             pr.edit().putString("xweatherStatus",st).apply();
         }
+    }
+
+    // Google Demo Key entry: free Maps Demo Key (100 calls/day per
+    // API, no billing). Adds a Google Weather Fog/Cloudy vote and
+    // Google Places place search; both fall back to the existing
+    // sources when the key is missing, rejected or out of daily
+    // quota. Stored only in this phone's private SharedPreferences
+    // ("googleDemoKey"), never uploaded. Saving tests it once
+    // against Google Weather so the Safe line shows the truth.
+    String googleStatusText(){
+        if(pr.getString("googleDemoKey","").length()==0)
+            return "Google: off (optional Demo Key)";
+        String st=pr.getString("googleStatus","");
+        if("cap".equals(st)) return "Google: daily demo limit reached, back tomorrow";
+        if("ok".equals(st)) return "Google: working (Weather "
+            +WeatherEngine.googleCallsToday(pr,"googleWeatherCalls")
+            +"/"+WeatherEngine.GOOGLE_DAY_CAP+" today)";
+        if("400".equals(st)||"401".equals(st)||"403".equals(st))
+            return "Google: key not accepted";
+        if("429".equals(st)) return "Google: daily demo limit used";
+        if(st!=null&&st.length()>0) return "Google: not answering";
+        return "Google: on, not checked yet";
+    }
+    void showGoogleKeyDialog(final TextView status){
+        final EditText input=new EditText(this);
+        input.setHint(pr.getString("googleDemoKey","").length()>0
+            ?"Saved - paste a new key to replace":"Paste your Google Demo Key");
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle("Google Demo Key");
+        b.setMessage("Free key from developers.google.com/maps/demo-key. "
+            +"Adds Google Weather and Google place search. "
+            +"It stays on this phone only and is never uploaded.");
+        b.setView(input);
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                String key=input.getText().toString().trim();
+                if(key.length()<8){ showPopup("Key looks too short"); return; }
+                pr.edit().putString("googleDemoKey",key)
+                    .remove("googleStatus").remove("googleVoteAt")
+                    .remove("googleVoteCache").remove("extraVoteAt")
+                    .remove("extraVoteCache").remove("searchCache").apply();
+                status.setText("Google: checking...");
+                showPopup("Google Demo Key saved");
+                new Thread(new Runnable(){public void run(){
+                    double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
+                    WeatherEngine.googleSkyFetch(pr,lat,lon,new double[]{-1,-1,0},true);
+                    runOnUiThread(new Runnable(){public void run(){
+                        status.setText(googleStatusText());
+                    }});
+                }}).start();
+            }});
+        if(pr.getString("googleDemoKey","").length()>0){
+            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove("googleDemoKey").remove("googleStatus")
+                        .remove("googleVoteAt").remove("googleVoteCache")
+                        .remove("extraVoteAt").remove("extraVoteCache")
+                        .remove("searchCache").apply();
+                    status.setText(googleStatusText());
+                    showPopup("Google Demo Key removed");
+                }});
+        }
+        b.setNegativeButton("Cancel",null);
+        b.show();
     }
 
     // Barikoi key entry: Bangladesh place search. Stored only in this
@@ -2238,6 +2317,115 @@ public class MainActivity extends Activity{
             return null;
         }
     }
+    // Google Places Autocomplete (New) with the Demo Key. Predictions
+    // carry no coordinates, so results keep place_id and the tap
+    // fetches Place Details for lat/lon. Daily guard 90 (demo limit
+    // 100/day); null on error/limit so Barikoi/Open-Meteo take over.
+    JSONArray googleFetch(String q,String key){
+        if(key==null||key.length()<8) return null;
+        if(!WeatherEngine.googleCallAllowed(pr,"googlePlacesCalls")){
+            pr.edit().putString("googleStatus","cap").apply();
+            return null;
+        }
+        try{
+            if(googleSession==null)
+                googleSession=java.util.UUID.randomUUID().toString();
+            JSONObject body=new JSONObject();
+            body.put("input",q);
+            body.put("sessionToken",googleSession);
+            body.put("regionCode","bd");
+            body.put("languageCode","en");
+            JSONObject bias=new JSONObject();
+            JSONObject circle=new JSONObject();
+            JSONObject center=new JSONObject();
+            center.put("latitude",(double)pr.getFloat("lat",23.8103f));
+            center.put("longitude",(double)pr.getFloat("lon",90.4125f));
+            circle.put("center",center); circle.put("radius",50000.0);
+            bias.put("circle",circle);
+            body.put("locationBias",bias);
+            String resp=WeatherEngine.httpGooglePlaces(
+                "https://places.googleapis.com/v1/places:autocomplete",
+                body.toString(),key,
+                "suggestions.placePrediction.placeId,"
+                +"suggestions.placePrediction.text,"
+                +"suggestions.placePrediction.structuredFormat");
+            JSONArray sugg=new JSONObject(resp).optJSONArray("suggestions");
+            JSONArray out=new JSONArray();
+            if(sugg!=null) for(int i=0;i<sugg.length()&&out.length()<8;i++){
+                JSONObject s=sugg.optJSONObject(i); if(s==null) continue;
+                JSONObject pp=s.optJSONObject("placePrediction");
+                if(pp==null) continue;
+                String pid=pp.optString("placeId","");
+                JSONObject text=pp.optJSONObject("text");
+                String disp=text!=null?text.optString("text","").trim():"";
+                if(pid.length()==0||disp.length()==0) continue;
+                String place=disp.split(",")[0].trim();
+                JSONObject sf=pp.optJSONObject("structuredFormat");
+                if(sf!=null){
+                    JSONObject mt=sf.optJSONObject("mainText");
+                    if(mt!=null&&mt.optString("text","").trim().length()>0)
+                        place=mt.optString("text","").trim();
+                    JSONObject st2=sf.optJSONObject("secondaryText");
+                    String sec=st2!=null?st2.optString("text","").trim():"";
+                    if(sec.length()>0){
+                        String city=sec.split(",")[0].trim();
+                        if(city.length()>0&&!place.equalsIgnoreCase(city))
+                            place=place+", "+city;
+                    }
+                }
+                JSONObject r=new JSONObject();
+                r.put("display_name",disp); r.put("place_name",place);
+                r.put("place_id",pid); r.put("lat",999); r.put("lon",999);
+                out.put(r);
+            }
+            if(!"ok".equals(pr.getString("googleStatus","")))
+                pr.edit().putString("googleStatus","ok").apply();
+            return out;
+        }catch(Exception e){
+            String m=e.getMessage()==null?"":e.getMessage();
+            if(m.contains("400")||m.contains("401")||m.contains("403"))
+                pr.edit().putString("googleStatus","403").apply();
+            else if(m.contains("429"))
+                pr.edit().putString("googleStatus","429").apply();
+            return null;
+        }
+    }
+    // Tap on a Google prediction: one Place Details call for the
+    // coordinates, then the normal selectPlace flow. Failure keeps
+    // the current place and says so; nothing silently changes.
+    void googleSelect(final String place,final String placeId){
+        final String key=pr.getString("googleDemoKey","");
+        showPopup("Loading place...");
+        new Thread(new Runnable(){public void run(){
+            double la=999, lo=999; String name=place;
+            try{
+                if(key.length()>=8
+                        &&WeatherEngine.googleCallAllowed(pr,"googlePlacesCalls")){
+                    String url="https://places.googleapis.com/v1/places/"
+                        +URLEncoder.encode(placeId,"UTF-8")
+                        +(googleSession!=null?"?sessionToken="
+                            +URLEncoder.encode(googleSession,"UTF-8"):"");
+                    JSONObject root=new JSONObject(WeatherEngine.httpGooglePlaces(
+                        url,null,key,"id,displayName,formattedAddress,location"));
+                    JSONObject loc=root.optJSONObject("location");
+                    if(loc!=null){
+                        la=loc.optDouble("latitude",999);
+                        lo=loc.optDouble("longitude",999);
+                    }
+                    JSONObject dn=root.optJSONObject("displayName");
+                    if(dn!=null&&dn.optString("text","").trim().length()>0)
+                        name=dn.optString("text","").trim();
+                }
+            }catch(Exception e){}
+            googleSession=null; // session ends at selection
+            final double fla=la, flo=lo; final String fname=name;
+            runOnUiThread(new Runnable(){public void run(){
+                if(fla>=-90&&fla<=90&&flo>=-180&&flo<=180&&!(fla==0&&flo==0))
+                    selectPlace(fname,fla,flo);
+                else showPopup("Google place failed. Check internet and try again");
+            }});
+        }}).start();
+    }
     // Null on network/parse error, empty array when truly no match.
     JSONArray openMeteoFetch(String url){
         try{
@@ -2308,7 +2496,9 @@ public class MainActivity extends Activity{
             final JSONObject o=results.optJSONObject(i); if(o==null) continue;
             final String display=o.optString("display_name","");
             final double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
-            if(display.length()==0||la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0)) continue;
+            final String pid=o.optString("place_id","");
+            if(display.length()==0) continue;
+            if(pid.length()==0&&(la<-90||la>90||lo<-180||lo>180||(la==0&&lo==0))) continue;
             String pn=o.optString("place_name","");
             if(pn.length()==0){
                 String[] pp=display.split(",");
@@ -2322,7 +2512,8 @@ public class MainActivity extends Activity{
             b.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
             b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
-                selectPlace(place,la,lo);
+                if(pid.length()>0) googleSelect(place,pid);
+                else selectPlace(place,la,lo);
             }});
             searchResults.addView(b);
         }
@@ -2331,9 +2522,13 @@ public class MainActivity extends Activity{
         final String q=searchInput.getText().toString().trim();
         if(q.length()==0){ if(!live) showPopup("Type a place name first"); return; }
         final String key=pr.getString("barikoiKey","");
+        final String gkey=pr.getString("googleDemoKey","");
+        final boolean useGoogle=gkey.length()>=8&&q.length()>=3
+            &&!"403".equals(pr.getString("googleStatus",""))
+            &&!"429".equals(pr.getString("googleStatus",""));
         final boolean useBarikoi=key.length()>=8&&q.length()>=3
             &&!"401".equals(pr.getString("barikoiStatus",""));
-        final String mode=useBarikoi?"b":"o";
+        final String mode=useGoogle?"g":(useBarikoi?"b":"o");
         JSONArray cached=searchCacheGet(mode,q);
         if(cached!=null){ ++searchGen; showSearchResults(cached,live); return; }
         final int gen=++searchGen;
@@ -2341,8 +2536,13 @@ public class MainActivity extends Activity{
         if(!live) searchResults.addView(tv("Searching...",14,MUTED,1));
         new Thread(new Runnable(){public void run(){
             JSONArray results=null;
-            boolean barikoiAnswered=false;
-            if(useBarikoi){
+            boolean barikoiAnswered=false, googleAnswered=false;
+            if(useGoogle){
+                results=googleFetch(q,gkey);
+                if(results!=null&&results.length()>0) googleAnswered=true;
+                else results=null;
+            }
+            if(results==null&&useBarikoi){
                 results=barikoiFetch(q,key);
                 if(results!=null&&results.length()>0) barikoiAnswered=true;
                 else results=null;
@@ -2356,6 +2556,8 @@ public class MainActivity extends Activity{
                     if(useBarikoi&&"ok".equals(pr.getString("barikoiStatus","")))
                         searchCachePut("b",q,results);
                 }
+            }else if(googleAnswered){
+                searchCachePut("g",q,results);
             }else if(barikoiAnswered){
                 searchCachePut("b",q,results);
             }

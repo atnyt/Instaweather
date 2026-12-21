@@ -381,6 +381,31 @@ public class SelfCheck{
         ok(bg.getLong(null)>fg.getLong(null),
            "background deadline longer than foreground");
 
+        // Google Demo Key v3.32 pure logic: daily guard, fog flag,
+        // agreed sky from key-API votes.
+        Method gCap=we.getDeclaredMethod("googleUnderCap",int.class);
+        gCap.setAccessible(true);
+        ok((Boolean)gCap.invoke(null,0)&&(Boolean)gCap.invoke(null,89)
+           &&!(Boolean)gCap.invoke(null,90)&&!(Boolean)gCap.invoke(null,100),
+           "google daily guard stops at 90 of 100");
+        Method gFog=we.getDeclaredMethod("googleFogFlag",String.class,double.class);
+        gFog.setAccessible(true);
+        ok((Boolean)gFog.invoke(null,"CLEAR",500.0)
+           &&!(Boolean)gFog.invoke(null,"FOG",5000.0)
+           &&(Boolean)gFog.invoke(null,"FOG",-1.0)
+           &&!(Boolean)gFog.invoke(null,"HAZE",-1.0),
+           "google fog only under 1km visibility");
+        Method gSky=we.getDeclaredMethod("googleAgreedSky",double[].class);
+        gSky.setAccessible(true);
+        ok(close((Double)gSky.invoke(null,new double[]{-1,-1,-1}),-1),
+           "google agreed sky no votes");
+        ok(close((Double)gSky.invoke(null,new double[]{3,-1,-1}),2),
+           "google agreed sky single vote capped partly");
+        ok(close((Double)gSky.invoke(null,new double[]{3,2,-1}),2),
+           "google agreed sky two votes lower");
+        ok(close((Double)gSky.invoke(null,new double[]{3,3,1}),3),
+           "google agreed sky three votes middle");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

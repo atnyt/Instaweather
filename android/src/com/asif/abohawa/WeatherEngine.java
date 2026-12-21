@@ -574,6 +574,149 @@ public class WeatherEngine {
         }
         throw last;
     }
+    // ---- v3.32 Google Demo Key (optional, Safe: googleDemoKey) ----
+    // Free Maps Demo Key: 100 calls/day per API, no billing. The app
+    // guards itself at 90/day per API (Weather and Places counted
+    // separately) and always falls back to the existing sources, so
+    // the demo limit or Google ending the demo never breaks weather
+    // or search. Key stays only in this phone's private prefs.
+    static final int GOOGLE_DAY_CAP=90;
+    static boolean googleUnderCap(int count){ return count<GOOGLE_DAY_CAP; }
+    static String googleDayKey(long now){
+        return new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH).format(new Date(now));
+    }
+    // Counts one call against today's guard; false = do not call.
+    static synchronized boolean googleCallAllowed(SharedPreferences pr,String pref){
+        String day=googleDayKey(System.currentTimeMillis());
+        String c=pr.getString(pref,"");
+        int n=0;
+        if(c.startsWith(day+":")){
+            try{ n=Integer.parseInt(c.substring(11)); }catch(Exception e){}
+        }
+        if(!googleUnderCap(n)) return false;
+        pr.edit().putString(pref,day+":"+(n+1)).apply();
+        return true;
+    }
+    static int googleCallsToday(SharedPreferences pr,String pref){
+        String c=pr.getString(pref,"");
+        if(!c.startsWith(googleDayKey(System.currentTimeMillis())+":")) return 0;
+        try{ return Integer.parseInt(c.substring(11)); }catch(Exception e){ return 0; }
+    }
+    // Fog vote only on measured visibility under 1 km (same rule as
+    // every other source); a FOG condition type with no visibility
+    // reading also counts, HAZE never does.
+    static boolean googleFogFlag(String type,double visM){
+        if(visM>=0) return visM<1000;
+        return type!=null&&type.toUpperCase(Locale.ENGLISH).contains("FOG");
+    }
+    // Agreed sky from key-API votes: one vote raises at most to
+    // Partly Cloudy (2); two or more raise to their agreed level
+    // (lower of two, middle of three). -1 = no vote.
+    static double googleAgreedSky(double[] skies){
+        java.util.List<Double> v=new java.util.ArrayList<>();
+        for(double s:skies) if(s>=0) v.add(s);
+        if(v.isEmpty()) return -1;
+        if(v.size()==1) return Math.min(v.get(0),2);
+        java.util.Collections.sort(v);
+        return v.get(v.size()-2);
+    }
+    // Google Weather current conditions as one Fog/Cloudy vote row
+    // {sky, visM, fogFlag}. Cached 30 min per place (max ~48 calls a
+    // day, well inside the demo guard). force=true skips the cache
+    // (Safe save check). Returns true when Google answered.
+    static boolean googleSkyFetch(SharedPreferences pr,double lat,double lon,
+            double[] row,boolean force){
+        String key=pr.getString("googleDemoKey","");
+        if(key==null||key.length()<8) return false;
+        long now=System.currentTimeMillis();
+        if(!force&&now-pr.getLong("googleVoteAt",0)<30*60*1000L
+                &&Math.abs(lat-pr.getFloat("googleVoteLat",0))<0.02
+                &&Math.abs(lon-pr.getFloat("googleVoteLon",0))<0.02){
+            try{
+                String[] parts=pr.getString("googleVoteCache","").split(",");
+                if(parts.length==3){
+                    row[0]=Double.parseDouble(parts[0]);
+                    row[1]=Double.parseDouble(parts[1]);
+                    row[2]=Double.parseDouble(parts[2]);
+                    return row[0]>=0||row[1]>=0;
+                }
+            }catch(Exception e){}
+        }
+        if(!googleCallAllowed(pr,"googleWeatherCalls")){
+            pr.edit().putString("googleStatus","cap").apply();
+            return false;
+        }
+        try{
+            String url="https://weather.googleapis.com/v1/currentConditions:lookup?key="
+                +URLEncoder.encode(key,"UTF-8")
+                +"&location.latitude="+lat+"&location.longitude="+lon
+                +"&unitsSystem=METRIC";
+            JSONObject root=new JSONObject(httpGet(url));
+            if(!root.isNull("cloudCover"))
+                row[0]=cloudCode(0,root.optDouble("cloudCover",-1));
+            JSONObject vis=root.optJSONObject("visibility");
+            if(vis!=null&&!vis.isNull("distance")){
+                double d=vis.optDouble("distance",-1);
+                String unit=vis.optString("unit","KILOMETERS");
+                row[1]="MILES".equals(unit)?d*1609.34:d*1000;
+            }
+            JSONObject cond=root.optJSONObject("weatherCondition");
+            String type=cond!=null?cond.optString("type",""):"";
+            if(googleFogFlag(type,row[1])) row[2]=1;
+            pr.edit().putString("googleStatus","ok")
+                .putLong("googleVoteAt",now)
+                .putFloat("googleVoteLat",(float)lat)
+                .putFloat("googleVoteLon",(float)lon)
+                .putString("googleVoteCache",row[0]+","+row[1]+","+row[2])
+                .apply();
+            return true;
+        }catch(Exception e){
+            String m=e.getMessage()==null?"":e.getMessage();
+            String st=m.startsWith("HTTP ")?m.substring(5):"error";
+            pr.edit().putString("googleStatus",st).apply();
+            return false;
+        }
+    }
+    // Places API (New) request with the demo key in the header (never
+    // in a logged URL). body=null means GET (Place Details).
+    static String httpGooglePlaces(String url,String body,String key,String fieldMask)
+            throws Exception{
+        HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
+        con.setConnectTimeout(8000); con.setReadTimeout(10000);
+        con.setRequestProperty("Accept-Encoding","gzip");
+        con.setRequestProperty("User-Agent","Instaweather/3.7 (personal weather app)");
+        con.setRequestProperty("X-Goog-Api-Key",key);
+        if(fieldMask!=null) con.setRequestProperty("X-Goog-FieldMask",fieldMask);
+        if(body!=null){
+            con.setRequestMethod("POST");
+            con.setRequestProperty("Content-Type","application/json");
+            con.setDoOutput(true);
+            OutputStream os=con.getOutputStream();
+            os.write(body.getBytes("UTF-8")); os.close();
+        }
+        InputStream in=null;
+        try{
+            int rc=con.getResponseCode();
+            if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
+            in=con.getInputStream();
+            String enc=con.getContentEncoding();
+            if(enc!=null&&enc.toLowerCase(Locale.US).contains("gzip"))
+                in=new java.util.zip.GZIPInputStream(in);
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[8192]; int n;
+            long deadline=System.currentTimeMillis()+25000;
+            while((n=in.read(buf))>0){
+                out.write(buf,0,n);
+                if(out.size()>4*1024*1024) throw new Exception("response too large");
+                if(System.currentTimeMillis()>deadline) throw new Exception("request timed out");
+            }
+            return out.toString("UTF-8");
+        }finally{
+            try{if(in!=null)in.close();}catch(Exception e){}
+            try{con.disconnect();}catch(Exception e){}
+        }
+    }
+
     // v3.31 refresh speed: side fetches run in parallel with the main
     // fetch and are joined against one deadline. Foreground (pull /
     // app open) waits at most ~9 s total for side data; background
@@ -1039,9 +1182,9 @@ public class WeatherEngine {
             }catch(Exception e){}
         }
         // per source: {sky -1..3, visM -1 unknown, fogFlag}
-        final double[][] src={{-1,-1,0},{-1,-1,0},{-1,-1,0}}; // BMD, WeatherAPI, OpenWeather
+        final double[][] src={{-1,-1,0},{-1,-1,0},{-1,-1,0},{-1,-1,0}}; // BMD, WeatherAPI, OpenWeather, Google
         final boolean[] bmdFreshNear={false};
-        Thread[] th=new Thread[3];
+        Thread[] th=new Thread[4];
         th[0]=new Thread(new Runnable(){public void run(){
             try{
                 SimpleDateFormat utc=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.ENGLISH);
@@ -1133,6 +1276,11 @@ public class WeatherEngine {
                 pr.edit().putString("openWeatherStatus",m.startsWith("HTTP ")?m.substring(5):"error").apply();
             }
         }});
+        th[3]=new Thread(new Runnable(){public void run(){
+            // Google Weather vote (Demo Key in Safe, 30-min cache,
+            // 90/day guard inside). No key = silent skip.
+            googleSkyFetch(pr,lat,lon,src[3],false);
+        }});
         for(Thread t:th) t.start();
         long deadline=System.currentTimeMillis()+3500;
         for(Thread t:th){
@@ -1148,9 +1296,8 @@ public class WeatherEngine {
         // Partly Cloudy. Votes never lower the existing sky here.
         double sky=-1;
         if(src[0][0]>=0) sky=src[0][0];
-        if(src[1][0]>=0&&src[2][0]>=0) sky=Math.max(sky,Math.min(src[1][0],src[2][0]));
-        else if(src[1][0]>=0) sky=Math.max(sky,Math.min(src[1][0],2));
-        else if(src[2][0]>=0) sky=Math.max(sky,Math.min(src[2][0],2));
+        double agreed=googleAgreedSky(new double[]{src[1][0],src[2][0],src[3][0]});
+        if(agreed>=0) sky=Math.max(sky,agreed);
         pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
             .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
             .putString("extraVoteCache",sky+","+fog).apply();

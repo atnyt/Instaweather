@@ -120,6 +120,23 @@ grep -q 'NetJobService.schedule(app)' android/src/com/asif/abohawa/BootReceiver.
   || { echo "FAIL netjob arm missing in BootReceiver"; exit 1; }
 echo "PASS refresh/netjob/stale wiring present"
 
+# Google Demo Key v3.32 wiring: Safe row, Weather vote, Places
+# autocomplete + details, daily guard, fallback order.
+for pat in 'Google Demo Key' 'googleDemoKey' 'googleStatusText()' \
+           'showGoogleKeyDialog' 'places.googleapis.com/v1/places:autocomplete' \
+           'googleFetch' 'googleSelect' 'googlePlacesCalls'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL google wiring missing in MainActivity: $pat"; exit 1; }
+done
+for pat in 'GOOGLE_DAY_CAP=90' 'googleCallAllowed' 'googleSkyFetch' \
+           'weather.googleapis.com/v1/currentConditions:lookup' \
+           'googleWeatherCalls' 'httpGooglePlaces' 'googleAgreedSky' \
+           'googleFogFlag'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL google wiring missing in WeatherEngine: $pat"; exit 1; }
+done
+echo "PASS google demo key wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

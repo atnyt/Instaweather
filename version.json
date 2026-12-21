@@ -1,6 +1,6 @@
 {
-  "versionCode": 51,
-  "versionName": "3.31",
+  "versionCode": 52,
+  "versionName": "3.32",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.31: Refresh is much faster (all weather sources load together, no more one-by-one waiting), net coming back refreshes saved-place data right away, and old data now shows how old it is. Accuracy rules unchanged."
+  "notes": "v3.32: Optional Google Demo Key in Safe (free, no billing). With it, Google Weather joins the Fog/Cloudy votes and Google Places powers place search, guarded at 90 calls a day per API with automatic fallback to the existing sources. Without a key nothing changes."
 }
