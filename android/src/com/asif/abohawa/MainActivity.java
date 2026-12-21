@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv, pushStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -293,6 +293,8 @@ public class MainActivity extends Activity{
         super.onCreate(saved);
         pr=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
         WeatherEngine.ensureChannel(this);
+        PushReceiver.ensureChannel(this);
+        if(pr.getString("fcmToken","").length()==0) PushReceiver.register(this);
         requestPerms();
         Scheduler.schedule(this);
 
@@ -984,6 +986,7 @@ public class MainActivity extends Activity{
         if(barikoiStatusTv!=null) barikoiStatusTv.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
         if(xweatherStatusTv!=null) xweatherStatusTv.setText(xweatherStatusText());
         if(googleStatusTv!=null) googleStatusTv.setText(googleStatusText());
+        if(pushStatusTv!=null) pushStatusTv.setText(pushStatusText());
     }
     // Safe page: separate page, API key options live here only.
     void buildSafePage(){
@@ -1045,6 +1048,13 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showGoogleKeyDialog(gg); }}));
         gg.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(gg);
+        cardBox.addView(menuDivider());
+        final TextView pu=tv(pushStatusText(),12,SUB,1);
+        pushStatusTv=pu;
+        cardBox.addView(menuRow("Server push token",new View.OnClickListener(){
+            public void onClick(View v){ showPushDialog(pu); }}));
+        pu.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(pu);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -1237,6 +1247,65 @@ public class MainActivity extends Activity{
                 :(m.contains("429")?"429":"err");
             pr.edit().putString("xweatherStatus",st).apply();
         }
+    }
+
+
+    // Server push token (v3.34 test): direct FCM registration via
+    // Google services on the phone, no extra app/library. Token
+    // stays in private prefs; tap copies it for the Cloudflare
+    // DEVICE_TOKEN secret. Never send the token to chat/GitHub.
+    String pushStatusText(){
+        if(pr.getString("fcmToken","").length()>0){
+            long last=pr.getLong("fcmLastPushAt",0);
+            return last>0 ? "Server push: token ready, last push received"
+                          : "Server push: token ready, tap to copy";
+        }
+        String err=pr.getString("fcmError","");
+        if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry";
+        return "Server push: registering, tap to check";
+    }
+    void showPushDialog(final TextView status){
+        final String token=pr.getString("fcmToken","");
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle("Server push token");
+        if(token.length()>0){
+            b.setMessage("Token ready. Copy it and paste it into the "
+                +"Cloudflare DEVICE_TOKEN secret yourself. "
+                +"Do not send it to anyone in chat.");
+            b.setPositiveButton("Copy token",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    android.content.ClipboardManager cm=
+                        (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+                    if(cm!=null) cm.setPrimaryClip(
+                        android.content.ClipData.newPlainText("fcmToken",token));
+                    showPopup("Token copied");
+                }});
+            b.setNeutralButton("Register again",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove("fcmToken").remove("fcmError").apply();
+                    PushReceiver.register(MainActivity.this);
+                    status.setText(pushStatusText());
+                    showPopup("Registering again");
+                }});
+        }else{
+            b.setMessage("No token yet. Register asks Google services "
+                +"on this phone for one. If it keeps failing, server "
+                +"push cannot reach this phone.");
+            b.setPositiveButton("Register",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove("fcmError").apply();
+                    PushReceiver.register(MainActivity.this);
+                    status.setText(pushStatusText());
+                    showPopup("Registering");
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable(){public void run(){
+                            status.setText(pushStatusText());
+                        }},6000);
+                }});
+        }
+        b.setNegativeButton("Close",null);
+        b.show();
     }
 
     // Google Demo Key entry: free Maps Demo Key (100 calls/day per

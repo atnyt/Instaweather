@@ -171,6 +171,31 @@ grep -q '0.63+0.34' android/src/com/asif/abohawa/PremiumViews.java \
   || { echo "FAIL moon slight brightness missing"; exit 1; }
 echo "PASS audit fixes v3.33 wiring present"
 
+
+# Server push v3.34 wiring: direct FCM registration, Safe token
+# copy, receiver + channel, no API key in source.
+for pat in 'Server push token' 'pushStatusText()' 'showPushDialog' \
+           'fcmToken' 'PushReceiver.register' 'Copy token'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL push wiring missing in MainActivity: $pat"; exit 1; }
+done
+for pat in 'com.google.android.c2dm.intent.REGISTER' \
+           'com.google.android.c2dm.intent.REGISTRATION' \
+           'com.google.android.c2dm.intent.RECEIVE' \
+           'registration_id' 'fcmLastPushAt' 'SENDER_ID'; do
+  grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
+    || { echo "FAIL push wiring missing in PushReceiver: $pat"; exit 1; }
+done
+for pat in 'PushReceiver' 'c2dm.permission.RECEIVE' 'c2dm.permission.SEND' \
+           'default_notification_channel_id'; do
+  grep -q "$pat" android/AndroidManifest.xml \
+    || { echo "FAIL push wiring missing in manifest: $pat"; exit 1; }
+done
+if grep -rEn 'AIza[0-9A-Za-z_-]{20,}' android/src/ server-push/ ; then
+  echo "FAIL Google API key in source"; exit 1
+fi
+echo "PASS server push wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
