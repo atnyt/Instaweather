@@ -182,7 +182,7 @@ done
 for pat in 'com.google.android.c2dm.intent.REGISTER' \
            'com.google.android.c2dm.intent.REGISTRATION' \
            'com.google.android.c2dm.intent.RECEIVE' \
-           'registration_id' 'fcmLastPushAt' 'SENDER_ID'; do
+           'registration_id' 'fcmLastPushAt' 'SENDER_ID' '"scope", "GCM"' 'X-subscription' 'X-subtype' 'fcmTries'; do
   grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
     || { echo "FAIL push wiring missing in PushReceiver: $pat"; exit 1; }
 done

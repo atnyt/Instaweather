@@ -12,7 +12,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.os.Build;
 
-// Server push test (v3.34): direct FCM registration through the
+// Server push test (v3.35): direct FCM registration through the
 // Google services already on the phone (microG/container), with no
 // extra library and no extra app. The token is stored only in this
 // phone's private prefs; Asif copies it from Settings -> Safe into
@@ -53,9 +53,19 @@ public class PushReceiver extends BroadcastReceiver {
             Intent intent = new Intent("com.google.android.c2dm.intent.REGISTER");
             intent.setPackage("com.google.android.gms");
             PendingIntent app = PendingIntent.getBroadcast(ctx, 0,
-                new Intent(), PendingIntent.FLAG_IMMUTABLE);
+                new Intent().setPackage(ctx.getPackageName()),
+                PendingIntent.FLAG_IMMUTABLE);
             intent.putExtra("app", app);
+            // Full legacy registration extras (microG/GMS): v3.34
+            // sent only "sender" and got SERVICE_NOT_AVAILABLE.
+            // scope/subscription/subtype must all carry the sender
+            // ID, exactly as the Firebase/GCM client libraries do.
+            intent.putExtra("scope", "GCM");
             intent.putExtra("sender", SENDER_ID);
+            intent.putExtra("subscription", SENDER_ID);
+            intent.putExtra("subtype", SENDER_ID);
+            intent.putExtra("X-subscription", SENDER_ID);
+            intent.putExtra("X-subtype", SENDER_ID);
             ctx.startService(intent);
             prefs(ctx).edit().putLong("fcmRegisterAt",
                 System.currentTimeMillis()).apply();
@@ -81,7 +91,20 @@ public class PushReceiver extends BroadcastReceiver {
                   .putLong("fcmTokenAt", System.currentTimeMillis());
             } else {
                 ed.putString("fcmError", error != null ? error : "no token");
+                int tries = prefs(ctx).getInt("fcmTries", 0) + 1;
+                ed.putInt("fcmTries", tries);
+                ed.apply();
+                if ("SERVICE_NOT_AVAILABLE".equals(error) && tries < 4) {
+                    final Context app = ctx.getApplicationContext();
+                    final long wait = tries == 1 ? 5000 : tries == 2 ? 15000 : 45000;
+                    new Thread(new Runnable() { public void run() {
+                        try { Thread.sleep(wait); } catch (Exception ignored) {}
+                        register(app);
+                    }}).start();
+                }
+                return;
             }
+            ed.remove("fcmTries");
             ed.apply();
             return;
         }

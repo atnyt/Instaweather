@@ -1,6 +1,6 @@
 {
-  "versionCode": 54,
-  "versionName": "3.34",
+  "versionCode": 55,
+  "versionName": "3.35",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.34: Server push test. Direct FCM registration through Google services on the phone, no extra app and no extra library. Settings > Safe > Server push token shows token ready / not registered and copies the token for the Cloudflare DEVICE_TOKEN secret. Push alerts use the same sound + popup alert path. Test: swipe-remove the app, lock the screen, server test push must still arrive with sound."
+  "notes": "v3.35: Server push registration fix. v3.34 sent only the sender extra and Google services answered SERVICE_NOT_AVAILABLE; now sends the full legacy registration extras (scope GCM, sender, subscription, subtype, X-subscription, X-subtype) exactly as the Firebase client libraries do, and auto-retries with backoff (5s, 15s, 45s). Settings > Safe > Server push token should turn token ready; then copy the token into the Cloudflare DEVICE_TOKEN secret yourself, never in chat."
 }
