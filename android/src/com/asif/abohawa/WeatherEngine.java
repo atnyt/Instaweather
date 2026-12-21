@@ -514,6 +514,147 @@ public class WeatherEngine {
         if(cover<75) return 2;
         return 3;
     }
+
+    // ---- v3.23 extra Fog/Cloudy votes ----
+    // BMD WIS2 SYNOP (wis2node.bmd.gov.bd, free, no key): nearest BMD
+    // station's measured visibility + total cloud cover. Reports are
+    // 3-hourly, so a report up to 4 h old still votes, but only within
+    // 60 km. WeatherAPI.com / OpenWeather classic free vote only when
+    // the user saved their own key in Safe (weatherApiKey /
+    // openWeatherKey); no key = silent skip, never a hardcoded key.
+    // Returns {skyRaise 0-3 or -1, fog 1/0}. Fog needs measured
+    // visibility under 1 km: BMD alone only when fresh (<=2 h) and
+    // near (<=40 km), otherwise two sources must agree.
+    static double[] extraSkyVote(Context ctx,final double lat,final double lon){
+        final SharedPreferences pr=p(ctx);
+        long now=System.currentTimeMillis();
+        if(now-pr.getLong("extraVoteAt",0)<10*60*1000L
+                &&Math.abs(lat-pr.getFloat("extraVoteLat",0))<0.02
+                &&Math.abs(lon-pr.getFloat("extraVoteLon",0))<0.02){
+            String c=pr.getString("extraVoteCache","");
+            try{
+                String[] parts=c.split(",");
+                if(parts.length==2) return new double[]{Double.parseDouble(parts[0]),Double.parseDouble(parts[1])};
+            }catch(Exception e){}
+        }
+        // per source: {sky -1..3, visM -1 unknown, fogFlag}
+        final double[][] src={{-1,-1,0},{-1,-1,0},{-1,-1,0}}; // BMD, WeatherAPI, OpenWeather
+        final boolean[] bmdFreshNear={false};
+        Thread[] th=new Thread[3];
+        th[0]=new Thread(new Runnable(){public void run(){
+            try{
+                SimpleDateFormat utc=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.ENGLISH);
+                utc.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String since=utc.format(new Date(System.currentTimeMillis()-6*3600*1000L));
+                String url="https://wis2node.bmd.gov.bd/oapi/collections/urn:wmo:md:bd-bmd:synop/items"
+                    +"?limit=600&sortby=-reportTime&f=json&bbox="
+                    +String.format(Locale.ENGLISH,"%.3f,%.3f,%.3f,%.3f",lon-0.7,lat-0.6,lon+0.7,lat+0.6)
+                    +"&datetime="+URLEncoder.encode(since+"/..","UTF-8");
+                JSONArray feats=new JSONObject(httpGet(url)).optJSONArray("features");
+                if(feats==null) return;
+                // station -> {distM, reportMs, visM, cloudPct, fogDesc}
+                Map<String,double[]> stations=new HashMap<>();
+                for(int i=0;i<feats.length();i++){
+                    JSONObject f=feats.optJSONObject(i); if(f==null) continue;
+                    JSONObject props=f.optJSONObject("properties");
+                    JSONObject geom=f.optJSONObject("geometry");
+                    if(props==null||geom==null) continue;
+                    String name=props.optString("name","");
+                    if(!name.equals("horizontal_visibility")&&!name.equals("cloud_cover_total")
+                            &&!name.equals("present_weather")) continue;
+                    JSONArray co=geom.optJSONArray("coordinates");
+                    if(co==null||co.length()<2) continue;
+                    double slo=co.optDouble(0,999), sla=co.optDouble(1,999);
+                    if(!validLatLon(sla,slo)) continue;
+                    long rep=0;
+                    try{ rep=utc.parse(props.optString("reportTime","")).getTime(); }catch(Exception e){}
+                    if(rep<=0||System.currentTimeMillis()-rep>4*3600*1000L) continue;
+                    float[] d=new float[1];
+                    Location.distanceBetween(lat,lon,sla,slo,d);
+                    if(d[0]>60000) continue;
+                    String id=props.optString("wigos_station_identifier","");
+                    double[] st=stations.get(id);
+                    if(st==null||rep>st[1]){ st=new double[]{d[0],rep,-1,-1,0}; stations.put(id,st); }
+                    if(rep<st[1]) continue; // only the station's newest report
+                    if(name.equals("horizontal_visibility")&&!props.isNull("value"))
+                        st[2]=props.optDouble("value",-1);
+                    else if(name.equals("cloud_cover_total")&&!props.isNull("value"))
+                        st[3]=props.optDouble("value",-1);
+                    else if(name.equals("present_weather")
+                            &&props.optString("description","").toUpperCase(Locale.ENGLISH).contains("FOG"))
+                        st[4]=1;
+                }
+                double[] best=null;
+                for(double[] st:stations.values())
+                    if((st[2]>=0||st[3]>=0)&&(best==null||st[0]<best[0])) best=st;
+                if(best==null){ pr.edit().putString("bmdStatus","nodata").apply(); return; }
+                if(best[3]>=0) src[0][0]=cloudCode(0,best[3]);
+                src[0][1]=best[2];
+                if(best[2]>=0&&best[2]<1000) src[0][2]=1;
+                bmdFreshNear[0]=best[0]<=40000
+                    &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
+                pr.edit().putString("bmdStatus","ok").apply();
+            }catch(Exception e){ pr.edit().putString("bmdStatus","error").apply(); }
+        }});
+        th[1]=new Thread(new Runnable(){public void run(){
+            String key=pr.getString("weatherApiKey","");
+            if(key==null||key.length()<8) return;
+            try{
+                String url="https://api.weatherapi.com/v1/current.json?key="
+                    +URLEncoder.encode(key,"UTF-8")+"&q="+lat+","+lon+"&aqi=no";
+                JSONObject cur=new JSONObject(httpGet(url)).optJSONObject("current");
+                if(cur==null) throw new Exception("nodata");
+                if(!cur.isNull("cloud")) src[1][0]=cloudCode(0,cur.optDouble("cloud",-1));
+                if(!cur.isNull("vis_km")) src[1][1]=cur.optDouble("vis_km",-1)*1000;
+                if(src[1][1]>=0&&src[1][1]<1000) src[1][2]=1;
+                pr.edit().putString("weatherApiStatus","ok").apply();
+            }catch(Exception e){
+                String m=e.getMessage()==null?"":e.getMessage();
+                pr.edit().putString("weatherApiStatus",m.startsWith("HTTP ")?m.substring(5):"error").apply();
+            }
+        }});
+        th[2]=new Thread(new Runnable(){public void run(){
+            String key=pr.getString("openWeatherKey","");
+            if(key==null||key.length()<8) return;
+            try{
+                // Classic free Current Weather only, never One Call.
+                String url="https://api.openweathermap.org/data/2.5/weather?lat="+lat+"&lon="+lon
+                    +"&appid="+URLEncoder.encode(key,"UTF-8")+"&units=metric";
+                JSONObject root=new JSONObject(httpGet(url));
+                JSONObject clouds=root.optJSONObject("clouds");
+                if(clouds!=null&&!clouds.isNull("all"))
+                    src[2][0]=cloudCode(0,clouds.optDouble("all",-1));
+                if(!root.isNull("visibility")) src[2][1]=root.optDouble("visibility",-1);
+                if(src[2][1]>=0&&src[2][1]<1000) src[2][2]=1;
+                pr.edit().putString("openWeatherStatus","ok").apply();
+            }catch(Exception e){
+                String m=e.getMessage()==null?"":e.getMessage();
+                pr.edit().putString("openWeatherStatus",m.startsWith("HTTP ")?m.substring(5):"error").apply();
+            }
+        }});
+        for(Thread t:th) t.start();
+        long deadline=System.currentTimeMillis()+3500;
+        for(Thread t:th){
+            long wait=deadline-System.currentTimeMillis();
+            if(wait<=0) break;
+            try{ t.join(wait); }catch(Exception e){}
+        }
+        int fogVotes=0;
+        for(double[] v:src) if(v[2]==1) fogVotes++;
+        double fog=(fogVotes>=2||(src[0][2]==1&&bmdFreshNear[0]))?1:0;
+        // Sky raise: measured BMD may raise alone; the two key APIs
+        // raise to their agreed (lower) sky, a single one at most to
+        // Partly Cloudy. Votes never lower the existing sky here.
+        double sky=-1;
+        if(src[0][0]>=0) sky=src[0][0];
+        if(src[1][0]>=0&&src[2][0]>=0) sky=Math.max(sky,Math.min(src[1][0],src[2][0]));
+        else if(src[1][0]>=0) sky=Math.max(sky,Math.min(src[1][0],2));
+        else if(src[2][0]>=0) sky=Math.max(sky,Math.min(src[2][0],2));
+        pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
+            .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
+            .putString("extraVoteCache",sky+","+fog).apply();
+        return new double[]{sky,fog};
+    }
     // Route weather (destination + midpoint if far). Same emergency rules
     // and same alert style as home. Cached for offline emergency use.
     static List<Alert> routeAlerts(Context ctx,double homeLat,double homeLon){
@@ -741,9 +882,12 @@ public class WeatherEngine {
             // Measured station sky wins over model sky (never over rain).
             if(code<=3){
                 double[] ms=metarSky(lat,lon);
-                if(ms[1]==1) code=45; // real fog observed nearby (vis < 1 km)
-                else if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
-                else if(ms[0]==3) code=3;
+                double[] extra=extraSkyVote(ctx,lat,lon); // BMD + optional key APIs
+                if(ms[1]==1||extra[1]==1) code=45; // real fog observed nearby (vis < 1 km)
+                else{
+                    if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
+                    if(extra[0]>code) code=(int)extra[0];
+                }
             }
             // Stable status: Fog<->Cloudy small flips hold 30 minutes so the
             // pill does not jump back and forth. Big changes (rain/storm)

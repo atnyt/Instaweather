@@ -1,6 +1,6 @@
 {
-  "versionCode": 42,
-  "versionName": "3.22",
+  "versionCode": 43,
+  "versionName": "3.23",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.22 Search Bangladesh first, faster live results like Google Maps."
+  "notes": "v3.23 Fog/Cloudy votes: BMD station data plus optional WeatherAPI and OpenWeather keys in Safe."
 }

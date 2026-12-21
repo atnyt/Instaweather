@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -873,8 +873,10 @@ public class MainActivity extends Activity{
     void openSafe(){
         showPanel(safeScroll);
         if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
+        if(weatherApiStatusTv!=null) weatherApiStatusTv.setText(apiKeyStatusText("WeatherAPI","weatherApiKey","weatherApiStatus"));
+        if(openWeatherStatusTv!=null) openWeatherStatusTv.setText(apiKeyStatusText("OpenWeather","openWeatherKey","openWeatherStatus"));
     }
-    // Safe page: separate page, Rainbow API options live here only.
+    // Safe page: separate page, API key options live here only.
     void buildSafePage(){
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -897,6 +899,20 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showRainbowKeyDialog(rb); }}));
         rb.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(rb);
+        cardBox.addView(menuDivider());
+        final TextView wa=tv(apiKeyStatusText("WeatherAPI","weatherApiKey","weatherApiStatus"),12,SUB,1);
+        weatherApiStatusTv=wa;
+        cardBox.addView(menuRow("WeatherAPI key",new View.OnClickListener(){
+            public void onClick(View v){ showApiKeyDialog(wa,"WeatherAPI","weatherApiKey","weatherApiStatus"); }}));
+        wa.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(wa);
+        cardBox.addView(menuDivider());
+        final TextView ow=tv(apiKeyStatusText("OpenWeather","openWeatherKey","openWeatherStatus"),12,SUB,1);
+        openWeatherStatusTv=ow;
+        cardBox.addView(menuRow("OpenWeather key",new View.OnClickListener(){
+            public void onClick(View v){ showApiKeyDialog(ow,"OpenWeather","openWeatherKey","openWeatherStatus"); }}));
+        ow.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(ow);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -921,6 +937,61 @@ public class MainActivity extends Activity{
         if("429".equals(st)) return "Rainbow: monthly limit used";
         if(st!=null&&st.length()>0) return "Rainbow: not answering";
         return "Rainbow: on, not checked yet";
+    }
+    // Optional Fog/Cloudy vote keys (WeatherAPI / OpenWeather classic
+    // free). Stored only in this phone's private SharedPreferences,
+    // read by WeatherEngine; no key = that vote silently stays off.
+    String apiKeyStatusText(String label,String pref,String statusPref){
+        if(pr.getString(pref,"").length()==0) return label+": off (optional key)";
+        String st=pr.getString(statusPref,"");
+        if("ok".equals(st)) return label+": working";
+        if("401".equals(st)||"403".equals(st)) return label+": key not accepted";
+        if("429".equals(st)) return label+": limit used";
+        if(st!=null&&st.length()>0) return label+": not answering";
+        return label+": on, not checked yet";
+    }
+    void showApiKeyDialog(final TextView status,final String label,
+            final String pref,final String statusPref){
+        final EditText input=new EditText(this);
+        input.setHint(pr.getString(pref,"").length()>0
+            ?"Saved - paste a new key to replace":"Paste your "+label+" API key");
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle(label+" API key");
+        b.setMessage("Optional. Helps Fog/Cloudy accuracy. It stays on this phone only and is never uploaded.");
+        b.setView(input);
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                String key=input.getText().toString().trim();
+                if(key.length()<8){ showPopup("Key looks too short"); return; }
+                pr.edit().putString(pref,key)
+                    .remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply();
+                status.setText(label+": checking...");
+                showPopup(label+" key saved");
+                closePanels();
+                runCheck();
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(new Runnable(){public void run(){
+                        status.setText(apiKeyStatusText(label,pref,statusPref));
+                    }},12000);
+            }});
+        if(pr.getString(pref,"").length()>0){
+            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove(pref).remove(statusPref)
+                        .remove("extraVoteAt").remove("extraVoteCache").apply();
+                    status.setText(apiKeyStatusText(label,pref,statusPref));
+                    showPopup(label+" key removed");
+                }});
+        }
+        b.setNegativeButton("Cancel",null);
+        b.show();
     }
     void showRainbowKeyDialog(final TextView status){
         final EditText input=new EditText(this);
