@@ -718,6 +718,18 @@ public class MainActivity extends Activity{
             }catch(Exception e){ notif=false; }
             sb.append("\n").append(notif?"\u2713 Notifications allowed"
                                          :"! Notifications blocked - allow them in phone Settings");
+            boolean exact=false;
+            try{ exact=Scheduler.canExact(MainActivity.this); }catch(Exception e){}
+            sb.append("\n").append(exact?"\u2713 Exact alarm allowed (3-min checks on time)"
+                                         :"! Exact alarm blocked - allow Alarms & reminders for Instaweather");
+            boolean battOk=false;
+            try{
+                PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+                battOk=pm!=null&&(Build.VERSION.SDK_INT<23
+                    ||pm.isIgnoringBatteryOptimizations(getPackageName()));
+            }catch(Exception e){}
+            sb.append("\n").append(battOk?"\u2713 Battery unrestricted"
+                                         :"! Battery optimized - set Instaweather battery to Unrestricted");
             int aqiNow=pr.getInt("lastAqi",-1);
             sb.append("\n").append(aqiNow>=0?"\u00B7 AQI "+aqiNow:"\u00B7 AQI not checked yet");
             long laAt=pr.getLong("lastAlertAt",0);
@@ -1137,27 +1149,48 @@ public class MainActivity extends Activity{
             th[2]=new Thread(new Runnable(){public void run(){
                 box[2]=salatFetch(tomorrow,lat,lon,1,null); }}); // next Fajr = Isha end
             for(Thread t:th) t.start();
-            for(Thread t:th){ try{ t.join(30000); }catch(Exception e){} }
+            long joinDeadline=System.currentTimeMillis()+20000;
+            for(Thread t:th){
+                long wait=joinDeadline-System.currentTimeMillis();
+                if(wait<=0) break;
+                try{ t.join(wait); }catch(Exception e){}
+            }
             String out=null;
             JSONObject h=box[0];
             if(h!=null&&hm(h,"Fajr").length()==5){
                 String shafiAsr=hm(box[1],"Asr");
-                if(shafiAsr.length()!=5) shafiAsr=hm(h,"Asr");
                 String nextFajr=hm(box[2],"Fajr");
+                // Partial failure (Shafi or tomorrow missing) must NOT be
+                // cached all day with substituted times: show it once,
+                // retry on next open. Cache only a complete result.
+                boolean complete=shafiAsr.length()==5&&nextFajr.length()==5
+                    &&hm(h,"Sunrise").length()==5&&hm(h,"Dhuhr").length()==5
+                    &&hm(h,"Asr").length()==5&&hm(h,"Maghrib").length()==5
+                    &&hm(h,"Isha").length()==5;
+                if(shafiAsr.length()!=5) shafiAsr=hm(h,"Asr");
                 if(nextFajr.length()!=5) nextFajr=hm(h,"Fajr");
                 out="Fajr "+hm(h,"Fajr")+" "+hm(h,"Sunrise")
                   +"\nDhuhr "+hm(h,"Dhuhr")+" "+shafiAsr
                   +"\nAsr "+hm(h,"Asr")+" "+hm(h,"Maghrib")
                   +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
                   +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
-                pr.edit().putString("salatCache",cacheKey+"\n"+out).apply();
+                if(complete) pr.edit().putString("salatCache",cacheKey+"\n"+out)
+                    .putString("salatCacheLast",out).apply();
             }
             final String fout=out;
             runOnUiThread(new Runnable(){public void run(){
                 if(fout!=null) showSalat(place,fout);
                 else{
-                    salatBody.removeAllViews();
-                    salatBody.addView(tv("Could not load. Check internet.",13,MUTED,1));
+                    // Total fetch failure: last complete day is better
+                    // than nothing (times move ~1 min/day), clearly told.
+                    String last=pr.getString("salatCacheLast","");
+                    if(last.length()>0){
+                        showSalat(place,last);
+                        showPopup("Offline: last saved Salat times");
+                    }else{
+                        salatBody.removeAllViews();
+                        salatBody.addView(tv("Could not load. Check internet.",13,MUTED,1));
+                    }
                 }
             }});
         }}).start();
@@ -1427,6 +1460,8 @@ public class MainActivity extends Activity{
         }}).start();
     }
     void refreshRouteLines(){
+        if(WeatherEngine.routeExpired(pr,System.currentTimeMillis()))
+            WeatherEngine.clearRoute(pr);
         if(routeInfoTv!=null){
             String rn=pr.getString("routeName","");
             routeInfoTv.setText(rn.length()>0

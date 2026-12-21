@@ -325,9 +325,31 @@ public class WeatherEngine {
     // ---- v3.3: route destination (priority emergency updates) ----
     public static void saveRoute(Context ctx,double lat,double lon,String name){
         if(!validLatLon(lat,lon)||name==null||name.length()==0) return;
+        // A new route must not inherit the old route's departure time,
+        // departure dedupe, emergency dedupe, or offline cache.
         p(ctx).edit().putFloat("routeLat",(float)lat).putFloat("routeLon",(float)lon)
             .putString("routeName",name).putLong("routeSetAt",System.currentTimeMillis())
-            .remove("routeCache").apply();
+            .remove("routeCache").remove("routeDepartAt").remove("departAlertFor")
+            .remove("alert_route_emergency").remove("alertsev_route_emergency")
+            .remove("alert_route_departure").remove("alertsev_route_departure")
+            .apply();
+    }
+    // Route expiry: 3 hours after the set departure, else 24 hours
+    // after the route was set. An old route must not alert forever.
+    static boolean routeExpired(SharedPreferences pr,long now){
+        if(!pr.contains("routeLat")) return false;
+        long departAt=pr.getLong("routeDepartAt",0);
+        if(departAt>0) return now>departAt+3*3600*1000L;
+        long setAt=pr.getLong("routeSetAt",0);
+        return setAt>0&&now>setAt+24*3600*1000L;
+    }
+    static void clearRoute(SharedPreferences pr){
+        pr.edit().remove("routeLat").remove("routeLon").remove("routeName")
+            .remove("routeSetAt").remove("routeDepartAt").remove("departAlertFor")
+            .remove("routeCache")
+            .remove("alert_route_emergency").remove("alertsev_route_emergency")
+            .remove("alert_route_departure").remove("alertsev_route_departure")
+            .apply();
     }
     static String httpGetKey(String url,String key) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
@@ -354,6 +376,28 @@ public class WeatherEngine {
     // so the 5-minute check chain uses about 4,320 calls a month, well
     // under the 10,000 free-plan limit. Last result is kept in
     // rainbowStatus so Settings can show whether Rainbow really answers.
+    // Pure helper (unit-tested by tests/selfcheck): build 4 now-aligned
+    // 15-minute buckets (mm) from per-minute precipRate rows (mm/h).
+    // Returns null when coverage of the next 60 minutes is sparse
+    // (<30 minute-rows), so the caller falls back to Open-Meteo
+    // instead of trusting a near-empty Rainbow answer.
+    static double[] rainbowBucketsFromMinutes(long[] tsSec,double[] rates,long nowSec){
+        if(tsSec==null||rates==null) return null;
+        double[] b=new double[4];
+        boolean[] seen=new boolean[60];
+        int covered=0;
+        for(int i=0;i<tsSec.length&&i<rates.length;i++){
+            long minute=(tsSec[i]-nowSec)/60;
+            if(tsSec[i]<nowSec&&nowSec-tsSec[i]<60) minute=0; // current minute row
+            if(minute<0||minute>=60) continue;
+            if(!seen[(int)minute]){ seen[(int)minute]=true; covered++; }
+            double rate=rates[i];
+            if(rate<0||Double.isNaN(rate)) rate=0;
+            b[(int)minute/15]+=rate/60.0; // mm/h for 1 minute -> mm
+        }
+        if(covered<30) return null; // sparse: Open-Meteo is safer
+        return b;
+    }
     static double[] rainbowBuckets(Context ctx,double lat,double lon){
         android.content.SharedPreferences pr=p(ctx);
         String key=pr.getString("rainbowKey","");
@@ -365,12 +409,22 @@ public class WeatherEngine {
                 &&Math.abs(lon-pr.getFloat("rainbowCacheLon",0))<0.02){
             String cached=pr.getString("rainbowCache","");
             if(cached==null||cached.length()==0) return null;
+            // v2 cache holds raw minute rows, so a cache read minutes
+            // later is TIME-SHIFTED to now instead of pretending the
+            // fetch moment is still "now" (rain up to 10 min late).
+            if(!cached.startsWith("m2:")) return null; // old format: fall back this once, v2 written after expiry
             try{
-                String[] parts=cached.split(",");
-                if(parts.length!=4) return null;
-                double[] b=new double[4];
-                for(int i=0;i<4;i++) b[i]=Double.parseDouble(parts[i]);
-                return b;
+                String[] rows=cached.substring(3).split(";");
+                long[] ts=new long[rows.length]; double[] rt=new double[rows.length];
+                int n=0;
+                for(String row:rows){
+                    int c=row.indexOf(':'); if(c<0) continue;
+                    ts[n]=Long.parseLong(row.substring(0,c));
+                    rt[n]=Double.parseDouble(row.substring(c+1)); n++;
+                }
+                long[] ts2=new long[n]; double[] rt2=new double[n];
+                System.arraycopy(ts,0,ts2,0,n); System.arraycopy(rt,0,rt2,0,n);
+                return rainbowBucketsFromMinutes(ts2,rt2,now/1000);
             }catch(Exception e){ return null; }
         }
         try{
@@ -378,28 +432,35 @@ public class WeatherEngine {
             JSONObject root=new JSONObject(httpGetKey(url,key));
             JSONArray data=root.optJSONArray("forecast");
             if(data==null||data.length()==0) throw new Exception("nodata");
-            double[] b=new double[4];
             long nowSec=now/1000;
-            int used=0;
+            StringBuilder cache=new StringBuilder("m2:");
+            long[] ts=new long[data.length()]; double[] rt=new double[data.length()];
+            int n=0;
             for(int i=0;i<data.length();i++){
                 JSONObject o=data.optJSONObject(i); if(o==null) continue;
-                long ts=o.optLong("timestampBegin",0);
-                if(ts==0) continue;
-                long minute=(ts-nowSec)/60;
-                if(minute<-1||minute>=60) continue;
-                if(minute<0) minute=0;
+                long t=o.optLong("timestampBegin",0);
+                if(t==0) continue;
                 double rate=o.optDouble("precipRate",0);
-                b[(int)minute/15]+=rate/60.0; // mm/h for 1 minute -> mm
-                used++;
+                if(rate<0||Double.isNaN(rate)) rate=0;
+                ts[n]=t; rt[n]=rate; n++;
+                // Cache rows covering now..now+70min so time-shifting
+                // still has a full next hour near cache expiry.
+                if(t>=nowSec-60&&t<nowSec+70*60){
+                    if(cache.length()>3) cache.append(';');
+                    cache.append(t).append(':').append(rate);
+                }
             }
-            if(used==0) throw new Exception("nodata");
+            if(n==0) throw new Exception("nodata");
+            long[] ts2=new long[n]; double[] rt2=new double[n];
+            System.arraycopy(ts,0,ts2,0,n); System.arraycopy(rt,0,rt2,0,n);
+            double[] b=rainbowBucketsFromMinutes(ts2,rt2,nowSec);
             pr.edit().putLong("rainbowCacheAt",now)
                 .putFloat("rainbowCacheLat",(float)lat)
                 .putFloat("rainbowCacheLon",(float)lon)
-                .putString("rainbowCache",b[0]+","+b[1]+","+b[2]+","+b[3])
-                .putString("rainbowStatus","ok")
+                .putString("rainbowCache",b==null?"":cache.toString())
+                .putString("rainbowStatus",b==null?"nodata":"ok")
                 .putLong("rainbowStatusAt",now).apply();
-            return b;
+            return b; // null when sparse -> Open-Meteo fallback
         }catch(Exception e){
             String msg=e.getMessage()==null?"":e.getMessage();
             String status=msg.startsWith("HTTP ")?msg.substring(5)
@@ -661,6 +722,9 @@ public class WeatherEngine {
         List<Alert> out=new ArrayList<>();
         SharedPreferences pr=p(ctx);
         if(!pr.contains("routeLat")) return out;
+        if(routeExpired(pr,System.currentTimeMillis())){ clearRoute(pr); return out; }
+        if(pr.getLong("routeSetAt",0)==0&&pr.getLong("routeDepartAt",0)==0)
+            pr.edit().putLong("routeSetAt",System.currentTimeMillis()).apply();
         double rLat=pr.getFloat("routeLat",0), rLon=pr.getFloat("routeLon",0);
         String rName=pr.getString("routeName","destination");
         if(!validLatLon(rLat,rLon)) return out;
@@ -669,7 +733,8 @@ public class WeatherEngine {
         List<double[]> pts=new ArrayList<>();
         pts.add(new double[]{rLat,rLon});
         if(d[0]>15000) pts.add(new double[]{(homeLat+rLat)/2,(homeLon+rLon)/2});
-        boolean emerg=false; String worst="";
+        boolean emerg=false; String worst=""; boolean anyRouteOk=false;
+        double lastRouteTemp=0; int lastRouteCode=3;
         // Departure-time check: only in the 3 hours before the set
         // departure, look at the forecast AT departure hour (+1h).
         // Emergency only, never a routine notification.
@@ -738,15 +803,24 @@ public class WeatherEngine {
                 else if(g>=40) why="Strong wind on your route to "+rName+". Gusts about "+Math.round(g)+" km/h.";
                 else if(prob>=80) why="Rain is very likely on your route to "+rName+" in the next 2 hours ("+prob+"%).";
                 if(why!=null){ emerg=true; worst=why+" Now "+Math.round(t)+"°C, "+conditionBn(c)+"."; }
-                if(pt==pts.get(0)){
-                    try{
-                        JSONObject cache=new JSONObject();
-                        cache.put("name",rName); cache.put("temp",t); cache.put("code",c);
-                        cache.put("emergency",emerg); cache.put("why",worst);
-                        cache.put("at",System.currentTimeMillis());
-                        pr.edit().putString("routeCache",cache.toString()).apply();
-                    }catch(Exception e){}
-                }
+                anyRouteOk=true;
+                lastRouteTemp=t; lastRouteCode=c;
+            }catch(Exception e){}
+        }
+        // Offline cache written AFTER destination + midpoint are both
+        // evaluated, so a midpoint emergency is cached too (before, only
+        // the destination was cached, before the midpoint even ran).
+        // If every fetch failed, keep the previous cache untouched.
+        if(anyRouteOk){
+            try{
+                JSONObject cache=new JSONObject();
+                cache.put("name",rName); cache.put("temp",lastRouteTemp);
+                cache.put("code",lastRouteCode);
+                cache.put("emergency",emerg); cache.put("why",worst);
+                cache.put("at",System.currentTimeMillis());
+                cache.put("destLat",rLat); cache.put("destLon",rLon);
+                if(pts.size()>1){ cache.put("midLat",pts.get(1)[0]); cache.put("midLon",pts.get(1)[1]); }
+                pr.edit().putString("routeCache",cache.toString()).apply();
             }catch(Exception e){}
         }
         if(emerg) out.add(new Alert("route_emergency",3,worst));
@@ -764,7 +838,7 @@ public class WeatherEngine {
             long now=System.currentTimeMillis();
             if(now-pr.getLong("lastOfflineAlert",0)<2*3600*1000L) return;
             String body=null;
-            String rc=pr.getString("routeCache","");
+            String rc=routeExpired(pr,now)?"":pr.getString("routeCache","");
             if(rc.length()>0){
                 JSONObject c=new JSONObject(rc);
                 if(c.optBoolean("emergency",false)&&now-c.optLong("at",0)<6*3600*1000L)
@@ -806,7 +880,7 @@ public class WeatherEngine {
         try{ r=checkInner(ctx); }catch(Exception e){ r="error"; p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply(); }
         // Offline label in UI: true only when the last fetch really failed.
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
-        if("error".equals(r)) offlineEmergency(ctx);
+        if("error".equals(r)){ offlineEmergency(ctx); NetJobService.schedule(ctx); }
         if(background){
             String result="alert".equals(r)?"Alert sent"
                 :"ok".equals(r)?"OK, no sudden change"
@@ -927,8 +1001,11 @@ public class WeatherEngine {
             if(idx+3<hTemp.length()&&!hTemp.isNull(idx+3)) tempIn3h=hTemp.optDouble(idx+3,temp);
 
             // Open-Meteo precipitation at time T is the sum of the PRECEDING
-            // 15 minutes (T-15..T). So the next hour is the first 4 buckets
-            // with time AFTER now; store 8 (next 2 hours) with times+prob.
+            // 15 minutes (T-15..T), clock-aligned (:00/:15/:30/:45). The
+            // ring means "next 60 minutes from NOW", so clock buckets are
+            // prorated by overlap into 4 NOW-aligned 15-minute segments;
+            // taking the first 4 clock buckets showed rain up to ~14
+            // minutes late. rainBuckets8 keeps the raw clock buckets.
             double minutelyRain=0; int minutelyProbNext=0;
             JSONArray rainBuckets=new JSONArray();   // first 4 = next 60 min (ring)
             JSONArray rainBuckets8=new JSONArray();  // 8 x {time,mm,prob}
@@ -939,6 +1016,7 @@ public class WeatherEngine {
                     JSONArray mp=m.optJSONArray("precipitation");
                     JSONArray mprob=m.optJSONArray("precipitation_probability");
                     if(mt!=null&&mp!=null){
+                        // Raw clock buckets for rainBuckets8 (next 2h).
                         int mi=-1;
                         for(int i=0;i<mt.length();i++){
                             if(mt.optString(i,"").compareTo(curTime)>0){mi=i;break;}
@@ -946,23 +1024,45 @@ public class WeatherEngine {
                         if(mi>=0) for(int i=mi;i<Math.min(mi+8,mp.length());i++){
                             double v=mp.isNull(i)?0:mp.optDouble(i,0);
                             int prob=(mprob!=null&&i<mprob.length()&&!mprob.isNull(i))?mprob.optInt(i,0):0;
-                            minutelyRain+=v;
-                            minutelyProbNext=Math.max(minutelyProbNext,prob);
-                            if(i<mi+4) rainBuckets.put(v);
                             JSONObject b=new JSONObject();
                             b.put("time",mt.optString(i,"")); b.put("mm",v); b.put("prob",prob);
                             rainBuckets8.put(b);
                         }
+                        // Now-aligned prorating for the ring + totals.
+                        long nowMs=System.currentTimeMillis();
+                        double[] aligned=new double[4];
+                        for(int i=0;i<mt.length()&&i<mp.length();i++){
+                            long endMs=parseIsoMs(mt.optString(i,""));
+                            if(endMs<=0) continue;
+                            long startMs=endMs-15*60*1000L;
+                            if(endMs<=nowMs||startMs>=nowMs+60*60*1000L) continue;
+                            double v=mp.isNull(i)?0:mp.optDouble(i,0);
+                            int prob=(mprob!=null&&i<mprob.length()&&!mprob.isNull(i))?mprob.optInt(i,0):0;
+                            if(prob>minutelyProbNext&&endMs>nowMs) minutelyProbNext=prob;
+                            for(int s=0;s<4;s++){
+                                long segStart=nowMs+s*15*60*1000L;
+                                long segEnd=segStart+15*60*1000L;
+                                long ov=Math.min(endMs,segEnd)-Math.max(startMs,segStart);
+                                if(ov>0) aligned[s]+=v*(ov/(15.0*60*1000L));
+                            }
+                        }
+                        for(double v:aligned){ rainBuckets.put(v); minutelyRain+=v; }
                     }
                 }
             }catch(Exception e){}
 
             double[] rb=rainbowBuckets(ctx,lat,lon);
             if(rb!=null){
-                rainBuckets=new JSONArray();
-                minutelyRain=0;
-                for(double v:rb){ rainBuckets.put(v); minutelyRain+=v; }
-                if(minutelyRain>=0.5) minutelyProbNext=Math.max(minutelyProbNext,80);
+                double rbTotal=0; for(double v:rb) rbTotal+=v;
+                // A completely dry Rainbow hour must not erase a clearly
+                // wet Open-Meteo hour (sparse/local miss); keep the
+                // model buckets then. Otherwise Rainbow (1-min) wins.
+                if(!(rbTotal<0.05&&minutelyRain>=1.0)){
+                    rainBuckets=new JSONArray();
+                    minutelyRain=0;
+                    for(double v:rb){ rainBuckets.put(v); minutelyRain+=v; }
+                    if(minutelyRain>=0.5) minutelyProbNext=Math.max(minutelyProbNext,80);
+                }
             }
             JSONObject daily=root.optJSONObject("daily");
             if(daily==null) daily=new JSONObject();

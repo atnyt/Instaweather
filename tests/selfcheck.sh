@@ -1,0 +1,49 @@
+#!/bin/bash
+# Automated self-check: run before every Instaweather publish.
+# 1) version consistency  2) no hardcoded keys  3) pure-logic tests
+set -e
+cd "$(dirname "$0")/.."
+export JAVA_HOME="$HOME/workspace/tools/jdk-17.0.21.1+2"
+export PATH="$JAVA_HOME/bin:$PATH"
+AJAR="$HOME/workspace/tools/android-sdk/platforms/android-34/android.jar"
+
+VC=$(grep -o 'versionCode": *[0-9]*' version.json | grep -o '[0-9]*')
+VN=$(grep -o 'versionName": *"[^"]*"' version.json | cut -d'"' -f3)
+grep -q "android:versionCode=\"$VC\" android:versionName=\"$VN\"" android/AndroidManifest.xml \
+  || { echo "FAIL manifest version != version.json ($VC/$VN)"; exit 1; }
+grep -q -- "--version-code $VC --version-name $VN" android/build.sh \
+  || { echo "FAIL build.sh version != version.json"; exit 1; }
+grep -q "SELF_CODE=$VC" android/src/com/asif/abohawa/UpdateManager.java \
+  || { echo "FAIL SELF_CODE != version.json"; exit 1; }
+grep -q "SELF_NAME=\"$VN\"" android/src/com/asif/abohawa/UpdateManager.java \
+  || { echo "FAIL SELF_NAME != version.json"; exit 1; }
+echo "PASS version consistent $VN code $VC"
+
+# No hardcoded API keys: long hex/base64 literals assigned to key vars,
+# or key= with a literal value in source.
+if grep -rEn '(api_key=|key=)[A-Za-z0-9_-]{16,}' android/src/ ; then
+  echo "FAIL possible hardcoded key in URL"; exit 1;
+fi
+if grep -rEn '"[0-9a-f]{32}"' android/src/ ; then
+  echo "FAIL possible hardcoded hex key"; exit 1;
+fi
+echo "PASS no hardcoded keys"
+
+grep -q 'NetJobService' android/AndroidManifest.xml \
+  || { echo "FAIL NetJobService not in manifest"; exit 1; }
+echo "PASS NetJobService declared"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/gen/com/asif/abohawa"
+cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
+package com.asif.abohawa;
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; } }
+JAVA
+find android/src -name '*.java' > "$TMP/sources.txt"
+echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJAR" \
+  -d "$TMP/classes" @"$TMP/sources.txt"
+javac -encoding UTF-8 -cp "$AJAR:$TMP/classes" -d "$TMP/classes" tests/SelfCheck.java
+java -cp "$AJAR:$TMP/classes" SelfCheck
+echo "ALL_SELFCHECKS_OK"

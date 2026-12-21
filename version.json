@@ -1,6 +1,6 @@
 {
-  "versionCode": 44,
-  "versionName": "3.24",
+  "versionCode": 45,
+  "versionName": "3.25",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.24 Barikoi place search: accurate Bangladesh places while typing, key in Safe. Open-Meteo fallback."
+  "notes": "v3.25 bug fixes: rain timing corrected, route expiry + offline midpoint, net-return refresh with app closed, Salat partial-failure fix, Self-test exact alarm + battery."
 }
