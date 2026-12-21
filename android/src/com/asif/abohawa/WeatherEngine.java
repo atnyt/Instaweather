@@ -40,28 +40,183 @@ public class WeatherEngine {
         return "Changing Weather";
     }
     static boolean isRainCode(int c){return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;}
-    // Moon phase by calculation (no API): known new moon
-    // 2000-01-06 18:14 UTC, synodic month 29.53058867 days.
-    static double moonAgeDays(long epochMs){
-        double days=(epochMs-947182440000L)/86400000.0;
-        double age=days%29.53058867;
-        return age<0?age+29.53058867:age;
+    // Moon phase by calculation (no API), Meeus low-precision series
+    // (Astronomical Algorithms ch. 25 Sun + ch. 47 Moon, largest terms).
+    // The old mean-synodic age was up to ~2 percent off (21 Dec 2026 it
+    // said 92%, real illumination ~90%); this tracks the real elongation
+    // and puts full/new instants within a few minutes. TT-UTC (~1 min)
+    // is ignored, far below the percent rounding.
+    static double norm360(double x){ x%=360; return x<0?x+360:x; }
+    // {elongationDeg 0..360 (Moon ecliptic longitude minus Sun's),
+    //  illuminated fraction 0..1 of the visible disk}
+    static double[] moonElongIllum(long epochMs){
+        double jd=epochMs/86400000.0+2440587.5;
+        double T=(jd-2451545.0)/36525.0;
+        // Sun apparent longitude.
+        double L0=norm360(280.46646+T*(36000.76983+0.0003032*T));
+        double Msun=357.52911+T*(35999.05029-0.0001537*T);
+        double mr=Math.toRadians(Msun);
+        double sunLon=L0+(1.914602-T*(0.004817+0.000014*T))*Math.sin(mr)
+            +(0.019993-0.000101*T)*Math.sin(2*mr)+0.000289*Math.sin(3*mr)
+            -0.00569-0.00478*Math.sin(Math.toRadians(125.04-1934.136*T));
+        // Moon mean elements.
+        double Lp=norm360(218.3164477+481267.88123421*T-0.0015786*T*T
+            +T*T*T/538841-T*T*T*T/65194000);
+        double D=norm360(297.8501921+445267.1114034*T-0.0018819*T*T
+            +T*T*T/545868-T*T*T*T/113065209);
+        double M=norm360(357.5291092+35900.0502909*T-0.0001536*T*T
+            +T*T*T/24490000);
+        double Mp=norm360(134.9633964+477198.8675055*T+0.0087414*T*T
+            +T*T*T/69699-T*T*T*T/14712000);
+        double F=norm360(93.2720950+483202.0175233*T-0.0036539*T*T
+            -T*T*T/3526000+T*T*T*T/863310000);
+        double E=1-0.002516*T-0.0000074*T*T;
+        double d=Math.toRadians(D), m=Math.toRadians(M),
+               mp=Math.toRadians(Mp), f=Math.toRadians(F);
+        // Largest longitude terms {D,M,M',F,coef 1e-6 deg} (Table 47.A).
+        int[][] lt={{0,0,1,0,6288774},{2,0,-1,0,1274027},{2,0,0,0,658314},
+            {0,0,2,0,213618},{0,1,0,0,-185116},{0,0,0,2,-114332},
+            {2,0,-2,0,58793},{2,-1,-1,0,57066},{2,0,1,0,53322},
+            {2,-1,0,0,45758},{0,1,-1,0,-40923},{1,0,0,0,-34720},
+            {0,1,1,0,-30383},{2,0,0,-2,15327},{0,0,1,2,-12528},
+            {0,0,1,-2,10980},{4,0,-1,0,10675},{0,0,3,0,10034},
+            {4,0,-2,0,8548},{2,1,-1,0,-7888},{2,1,0,0,-6766},
+            {1,0,-1,0,-5163},{1,1,0,0,4987},{2,-1,1,0,4036},
+            {2,0,2,0,3994},{4,0,0,0,3861},{2,0,-3,0,3665},
+            {0,1,-2,0,-2689},{2,0,-1,2,-2602},{2,-1,-2,0,2390},
+            {1,0,1,0,-2348},{2,-2,0,0,2236},{0,1,2,0,-2120},
+            {0,2,0,0,-2069},{2,-2,-1,0,2048},{2,0,1,-2,-1773},
+            {2,0,0,2,-1495},{4,-1,-1,0,1215},{0,0,2,2,-1110},
+            {3,0,-1,0,-892},{2,1,1,0,-810},{4,-1,-2,0,759},
+            {0,2,-1,0,-713},{2,2,-1,0,-700},{2,1,-2,0,691},
+            {2,-1,0,-2,596},{4,0,1,0,549},{0,0,4,0,537},
+            {4,-1,0,0,520},{1,0,-2,0,-487},{2,1,0,-2,-399},
+            {0,0,2,-2,-381},{1,1,1,0,351},{3,-2,-1,0,-340},
+            {4,0,-3,0,330},{2,-1,2,0,327},{0,2,1,0,-323},
+            {1,1,-1,0,299},{2,0,3,0,294}};
+        double sl=0;
+        for(int[] t:lt) sl+=t[4]*Math.pow(E,Math.abs(t[1]))
+            *Math.sin(t[0]*d+t[1]*m+t[2]*mp+t[3]*f);
+        double moonLon=Lp+sl/1e6;
+        // Largest latitude terms, for the elongation's true angle.
+        int[][] bt={{0,0,0,1,5128122},{0,0,1,1,280602},{0,0,1,-1,277693},
+            {2,0,0,-1,173237},{2,0,-1,1,55413},{2,0,-1,-1,46271},
+            {2,0,0,1,32573},{0,0,2,1,17198},{2,0,1,-1,9266},
+            {0,0,2,-1,8822}};
+        double sb=0;
+        for(int[] t:bt) sb+=t[4]*Math.pow(E,Math.abs(t[1]))
+            *Math.sin(t[0]*d+t[1]*m+t[2]*mp+t[3]*f);
+        double moonLat=sb/1e6;
+        double theta=norm360(moonLon-sunLon);
+        double cosPsi=Math.cos(Math.toRadians(theta))
+            *Math.cos(Math.toRadians(moonLat));
+        double illum=(1-cosPsi)/2;
+        if(illum<0) illum=0; if(illum>1) illum=1;
+        return new double[]{theta,illum};
+    }
+    static double moonIllumFraction(long epochMs){
+        return moonElongIllum(epochMs)[1];
     }
     static int moonPercent(long epochMs){
-        double age=moonAgeDays(epochMs);
-        double illum=(1-Math.cos(2*Math.PI*age/29.53058867))/2;
-        return (int)Math.round(illum*100);
+        return (int)Math.round(moonIllumFraction(epochMs)*100);
+    }
+    // Waxing = elongation under 180 (lit side grows, right side lit in
+    // the northern hemisphere); waning = past full, left side lit.
+    static boolean moonWaxing(long epochMs){
+        return moonElongIllum(epochMs)[0]<180;
     }
     static String moonName(long epochMs){
-        double a=moonAgeDays(epochMs);
-        if(a<1.5||a>28.03) return "New Moon";
-        if(a<6.38) return "Waxing Crescent";
-        if(a<8.38) return "First Quarter";
-        if(a<13.77) return "Waxing Gibbous";
-        if(a<16.77) return "Full Moon";
-        if(a<21.15) return "Waning Gibbous";
-        if(a<23.15) return "Last Quarter";
+        double th=moonElongIllum(epochMs)[0];
+        if(th<18||th>342) return "New Moon";
+        if(th<78) return "Waxing Crescent";
+        if(th<102) return "First Quarter";
+        if(th<168) return "Waxing Gibbous";
+        if(th<205) return "Full Moon";
+        if(th<258) return "Waning Gibbous";
+        if(th<282) return "Last Quarter";
         return "Waning Crescent";
+    }
+    // Sun direction for drawing the disk: z toward the viewer is
+    // 2k-1 for illuminated fraction k, x is +right when waxing and
+    // -left when waning. The terminator this makes (normal . sun = 0)
+    // is an ellipse whose lit area is exactly k of the disk.
+    static double moonSunZ(double illum){ return 2*illum-1; }
+    static double moonSunX(double illum,boolean waxing){
+        double z=moonSunZ(illum);
+        double x=Math.sqrt(Math.max(0,1-z*z));
+        return waxing?x:-x;
+    }
+    // Instant of the full (kind 1) or new (kind 2) moon nearest to
+    // nowMs, searched within +-36h; 0 when none is in that window.
+    // Elongation grows ~0.5 deg/h, so a 3h scan + bisection is exact.
+    static long moonEventInstantNear(long nowMs,int kind){
+        double target=kind==1?180:0;
+        long step=3L*3600*1000;
+        long t0=nowMs-36L*3600*1000;
+        double prev=moonSignedDiff(t0,target);
+        for(long t=t0+step;t<=nowMs+36L*3600*1000;t+=step){
+            double cur=moonSignedDiff(t,target);
+            if(prev<0&&cur>=0){
+                long lo=t-step, hi=t;
+                for(int i=0;i<40;i++){
+                    long mid=(lo+hi)/2;
+                    if(moonSignedDiff(mid,target)<0) lo=mid; else hi=mid;
+                }
+                return (lo+hi)/2;
+            }
+            prev=cur;
+        }
+        return 0;
+    }
+    static double moonSignedDiff(long epochMs,double target){
+        double diff=norm360(moonElongIllum(epochMs)[0]-target);
+        return diff>180?diff-360:diff;
+    }
+    // Full/new moon notification decision (pure): evening only
+    // (17:00-21:59 local, no night spam), event within +-30h so the
+    // evening the moon actually looks full/new is the one told, and
+    // never twice for the same event (dedupe key = event hour).
+    // Returns 0 none, 1 full, 2 new.
+    static int moonNotifyKind(long nowMs,int localHour,
+                              long lastFullKey,long lastNewKey){
+        if(localHour<17||localHour>21) return 0;
+        for(int kind=1;kind<=2;kind++){
+            long ev=moonEventInstantNear(nowMs,kind);
+            if(ev==0) continue;
+            if(Math.abs(ev-nowMs)>30L*3600*1000) continue;
+            long key=ev/3600000L;
+            if(kind==1&&key==lastFullKey) continue;
+            if(kind==2&&key==lastNewKey) continue;
+            return kind;
+        }
+        return 0;
+    }
+    // Checked from the background path only; calculation needs no
+    // network, so it runs even when the weather fetch failed. Same
+    // sound channel and delivered-only dedupe as the weather alerts.
+    // Supermoon/eclipse labels are deliberately not claimed: their
+    // definitions vary and a wrong special label is worse than none.
+    static void moonEventCheck(Context ctx){
+        try{
+            SharedPreferences pr=p(ctx);
+            long now=System.currentTimeMillis();
+            int hour=Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+            int kind=moonNotifyKind(now,hour,
+                pr.getLong("moonFullKey",0),pr.getLong("moonNewKey",0));
+            if(kind==0) return;
+            long ev=moonEventInstantNear(now,kind);
+            if(ev==0) return;
+            String title=kind==1?"Full Moon tonight":"New Moon tonight";
+            String body=kind==1
+                ?"Tonight the Moon is full (100% lit). Look up after sunset."
+                :"Tonight is the new moon (0% lit). The Moon will not be visible.";
+            if(notifyAlert(ctx,title,body,kind==1?1201:1202)){
+                SharedPreferences.Editor ed=pr.edit()
+                    .putLong("lastAlertAt",now).putString("lastAlertText",body);
+                ed.putLong(kind==1?"moonFullKey":"moonNewKey",ev/3600000L);
+                ed.apply();
+            }
+        }catch(Exception e){}
     }
     // Slippy-map tile math for the RainViewer radar page.
     static double tileXFrac(double lon,int z){ return (lon+180)/360*(1<<z); }
@@ -966,6 +1121,7 @@ public class WeatherEngine {
         // Offline label in UI: true only when the last fetch really failed.
         p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if("error".equals(r)){ offlineEmergency(ctx); NetJobService.schedule(ctx); }
+        if(background) moonEventCheck(ctx);
         if(background){
             String result="alert".equals(r)?"Alert sent"
                 :"ok".equals(r)?"OK, no sudden change"

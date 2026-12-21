@@ -49,6 +49,7 @@ public class MainActivity extends Activity{
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     boolean selfTestOpen=false;
     LinearLayout salatBody;
+    PremiumViews.MoonView moonView;
     LinearLayout searchResults;
     EditText searchInput;
     PremiumViews.MinuteRingView ringView;
@@ -421,6 +422,7 @@ public class MainActivity extends Activity{
             v.setAlpha(1f); v.setTranslationY(0);
         }
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) startRadarAnim();
+        if(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE&&moonView!=null) moonView.startBreathing();
         UpdateManager.checkOnResume(this,new Runnable(){public void run(){
             runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
         }});
@@ -444,11 +446,13 @@ public class MainActivity extends Activity{
         }
         if(pullSpinner!=null) pullSpinner.stopSpin();
         stopRadarAnim();
+        if(moonView!=null) moonView.stopBreathing();
         super.onDestroy();
     }
     protected void onPause(){
         super.onPause(); unregisterAutoRefresh(); resumed=false;
         stopRadarAnim();
+        if(moonView!=null) moonView.stopBreathing();
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
         if(ringView!=null) ringView.cancelAnim();
         if(pullSpinner!=null&&!pullRefreshing) pullSpinner.stopSpin();
@@ -637,6 +641,7 @@ public class MainActivity extends Activity{
     // ---------- panels (4-dot / menu / search) ----------
     void closePanels(){
         stopRadarAnim();
+        if(moonView!=null) moonView.stopBreathing();
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
         if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
@@ -829,6 +834,9 @@ public class MainActivity extends Activity{
         salatBody.addView(tv("Loading...",13,MUTED,1));
         salatPanel.addView(salatBody);
         salatScroll=panelShell(salatPanel,192,Gravity.RIGHT);
+        // Bottom inset 8->5dp offsets the 26dp moon row (old text line
+        // was ~23dp with padding): panel height does not grow.
+        salatPanel.setPadding(dp(12),dp(7),dp(12),dp(5));
 
     }
     // Separate Settings page: pure black, small premium rows, serial.
@@ -1254,13 +1262,36 @@ public class MainActivity extends Activity{
             salatBody.addView(row);
             if(i<lines.length-1) salatBody.addView(menuDivider());
         }
-        // One quiet line: moon phase by calculation, no API.
+        // One quiet line: living moon + phase by calculation, no API.
+        // Same row height as before, text one line at the same 12sp,
+        // panel does not grow (see bottom inset in buildMenu).
         salatBody.addView(menuDivider());
         long nowMs=System.currentTimeMillis();
-        TextView moon=tv("Moon \u00B7 "+WeatherEngine.moonName(nowMs)
+        if(moonView!=null) moonView.stopBreathing();
+        LinearLayout moonRow=new LinearLayout(this);
+        moonRow.setOrientation(LinearLayout.HORIZONTAL);
+        moonRow.setGravity(Gravity.CENTER_VERTICAL);
+        moonView=new PremiumViews.MoonView(this);
+        moonView.setPhase(WeatherEngine.moonIllumFraction(nowMs),
+                          WeatherEngine.moonWaxing(nowMs));
+        moonView.setLayoutParams(new LinearLayout.LayoutParams(dp(26),dp(26)));
+        moonRow.addView(moonView);
+        TextView moon=tv(WeatherEngine.moonName(nowMs)
             +" \u00B7 "+WeatherEngine.moonPercent(nowMs)+"%",12,MUTED,1);
-        moon.setPadding(dp(1),dp(5),dp(1),dp(2));
-        salatBody.addView(moon);
+        moon.setSingleLine(true);
+        moon.setEllipsize(TextUtils.TruncateAt.END);
+        // Longest name ("Waning Crescent \u00B7 100%") must stay one line
+        // in the 192dp panel: shrink a little only if it ever needs to.
+        moon.setAutoSizeTextTypeUniformWithConfiguration(
+            10,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout.LayoutParams moonLp=new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
+        moonLp.setMargins(dp(7),0,0,0);
+        moon.setLayoutParams(moonLp);
+        moonRow.addView(moon);
+        salatBody.addView(moonRow);
+        if(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
+            moonView.startBreathing();
     }
 
     // ---------- RainViewer radar page ----------
@@ -1451,7 +1482,7 @@ public class MainActivity extends Activity{
         try{
             con=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
             con.setConnectTimeout(6000); con.setReadTimeout(6000);
-            con.setRequestProperty("User-Agent","Instaweather/3.27 (personal weather app)");
+            con.setRequestProperty("User-Agent","Instaweather/3.28 (personal weather app)");
             if(con.getResponseCode()==200){
                 java.io.InputStream in=con.getInputStream();
                 java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();

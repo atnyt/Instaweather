@@ -65,22 +65,109 @@ public class SelfCheck{
         ok((Boolean)isRain.invoke(null,61)&&!(Boolean)isRain.invoke(null,3),
            "rain code check");
 
-        // Moon phase: 2026-12-24 ~full, 2026-12-09 ~new (UTC noon).
+        // Moon phase (Meeus): exact event instants Dec 2026 (UTC):
+        // new 9 Dec 00:52, first quarter 17 Dec 05:43,
+        // full 24 Dec 01:28, last quarter 30 Dec 19:00.
         Method moonPct=we.getDeclaredMethod("moonPercent",long.class);
         Method moonName=we.getDeclaredMethod("moonName",long.class);
+        Method moonIllum=we.getDeclaredMethod("moonIllumFraction",long.class);
+        Method moonWax=we.getDeclaredMethod("moonWaxing",long.class);
+        Method moonSunX=we.getDeclaredMethod("moonSunX",double.class,boolean.class);
+        Method moonSunZ=we.getDeclaredMethod("moonSunZ",double.class);
         moonPct.setAccessible(true); moonName.setAccessible(true);
-        long dec24=1798113600000L; // 2026-12-24T12:00Z approx check below
+        moonIllum.setAccessible(true); moonWax.setAccessible(true);
+        moonSunX.setAccessible(true); moonSunZ.setAccessible(true);
         java.text.SimpleDateFormat iso=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm'Z'");
         iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
-        dec24=iso.parse("2026-12-24T12:00Z").getTime();
+        long dec24=iso.parse("2026-12-24T12:00Z").getTime();
         long dec9=iso.parse("2026-12-09T12:00Z").getTime();
         long dec21=iso.parse("2026-12-21T10:41Z").getTime();
+        long tNew=iso.parse("2026-12-09T00:52Z").getTime();
+        long tFQ=iso.parse("2026-12-17T05:43Z").getTime();
+        long tFull=iso.parse("2026-12-24T01:28Z").getTime();
+        long tLQ=iso.parse("2026-12-30T19:00Z").getTime();
         ok((Integer)moonPct.invoke(null,dec24)>=98,"moon near full 24 Dec");
         ok("Full Moon".equals(moonName.invoke(null,dec24)),"moon name Full Moon");
         ok((Integer)moonPct.invoke(null,dec9)<=2,"moon near new 9 Dec");
         ok("New Moon".equals(moonName.invoke(null,dec9)),"moon name New Moon");
+        // Meeus percent: 21 Dec 10:41Z real illumination ~90%
+        // (the old synodic calc said 92%).
         int p21=(Integer)moonPct.invoke(null,dec21);
-        ok(p21>=88&&p21<=96,"moon 21 Dec about 92 percent ("+p21+")");
+        ok(p21>=89&&p21<=91,"moon 21 Dec about 90 percent ("+p21+")");
+        ok("Waxing Gibbous".equals(moonName.invoke(null,dec21)),
+           "moon name Waxing Gibbous 21 Dec");
+        // 0% new / 100% full / 50% quarters at the exact instants.
+        ok((Integer)moonPct.invoke(null,tNew)==0,"moon 0 percent at new");
+        ok((Double)moonIllum.invoke(null,tNew)<0.01,"moon illum ~0 at new");
+        ok((Integer)moonPct.invoke(null,tFull)==100,"moon 100 percent at full");
+        ok((Double)moonIllum.invoke(null,tFull)>0.99,"moon illum ~1 at full");
+        int pFQ=(Integer)moonPct.invoke(null,tFQ);
+        int pLQ=(Integer)moonPct.invoke(null,tLQ);
+        ok(pFQ>=49&&pFQ<=51,"moon ~50 percent first quarter ("+pFQ+")");
+        ok(pLQ>=49&&pLQ<=51,"moon ~50 percent last quarter ("+pLQ+")");
+        // Waxing lit right, waning lit left (northern hemisphere).
+        ok((Boolean)moonWax.invoke(null,tFQ),"first quarter waxing");
+        ok(!(Boolean)moonWax.invoke(null,tLQ),"last quarter waning");
+        ok((Double)moonSunX.invoke(null,0.5,true)>0.99,
+           "waxing quarter sun from right, right half lit");
+        ok((Double)moonSunX.invoke(null,0.5,false)<-0.99,
+           "waning quarter sun from left, left half lit");
+        ok(close((Double)moonSunZ.invoke(null,0.0),-1),"new moon sun behind");
+        ok(close((Double)moonSunZ.invoke(null,1.0),1),"full moon sun in front");
+        ok(close((Double)moonSunZ.invoke(null,0.5),0),"quarter sun side-on");
+        // Percent text always matches the lit fraction the view draws.
+        for(long t:new long[]{tNew,tFQ,dec21,tFull,tLQ,dec9,dec24}){
+            double ill=(Double)moonIllum.invoke(null,t);
+            int pct=(Integer)moonPct.invoke(null,t);
+            ok(Math.abs(ill*100-pct)<=0.5,
+               "percent matches lit fraction at "+new java.util.Date(t));
+            ok(ill>=0&&ill<=1,"illum in range at "+new java.util.Date(t));
+        }
+        // Event finder lands within 30 min of the published instants.
+        Method evNear=we.getDeclaredMethod("moonEventInstantNear",long.class,int.class);
+        evNear.setAccessible(true);
+        long evFull=(Long)evNear.invoke(null,tFull,1);
+        long evNew=(Long)evNear.invoke(null,tNew,2);
+        ok(Math.abs(evFull-tFull)<=30*60*1000L,
+           "full event instant found ("+((evFull-tFull)/60000)+" min off)");
+        ok(Math.abs(evNew-tNew)<=30*60*1000L,
+           "new event instant found ("+((evNew-tNew)/60000)+" min off)");
+        ok((Long)evNear.invoke(null,dec21,1)==0,
+           "no full event within 36h of 21 Dec");
+        // Notification decision: evening only, once per event.
+        Method notifyKind=we.getDeclaredMethod("moonNotifyKind",
+            long.class,int.class,long.class,long.class);
+        notifyKind.setAccessible(true);
+        // 23 Dec 18:00 Dhaka = 12:00Z, full is 24 Dec 01:28Z.
+        long eveBeforeFull=iso.parse("2026-12-23T12:00Z").getTime();
+        ok((Integer)notifyKind.invoke(null,eveBeforeFull,18,0L,0L)==1,
+           "full moon notify evening before");
+        long fullKey=evFull/3600000L;
+        ok((Integer)notifyKind.invoke(null,eveBeforeFull,18,fullKey,0L)==0,
+           "full moon notify deduped same event");
+        // Evening after full, still in window, dedupe still blocks.
+        long eveAfterFull=iso.parse("2026-12-24T12:00Z").getTime();
+        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,fullKey,0L)==0,
+           "full moon notify deduped next evening");
+        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,0L,0L)==1,
+           "full moon notify if evening before was missed");
+        // No night spam, no daytime.
+        ok((Integer)notifyKind.invoke(null,eveBeforeFull,2,0L,0L)==0,
+           "no moon notify at night");
+        ok((Integer)notifyKind.invoke(null,eveBeforeFull,12,0L,0L)==0,
+           "no moon notify at midday");
+        ok((Integer)notifyKind.invoke(null,eveBeforeFull,22,0L,0L)==0,
+           "no moon notify after 22:00");
+        // 8 Dec 18:00 Dhaka = 12:00Z, new is 9 Dec 00:52Z.
+        long eveBeforeNew=iso.parse("2026-12-08T12:00Z").getTime();
+        ok((Integer)notifyKind.invoke(null,eveBeforeNew,18,0L,0L)==2,
+           "new moon notify evening before");
+        long newKey=evNew/3600000L;
+        ok((Integer)notifyKind.invoke(null,eveBeforeNew,18,0L,newKey)==0,
+           "new moon notify deduped same event");
+        // Ordinary evening far from any event: silent.
+        ok((Integer)notifyKind.invoke(null,dec21,18,0L,0L)==0,
+           "no moon notify on ordinary evening");
 
         // Radar tile math: Munshiganj z7 -> x96 y55.
         Method tx=we.getDeclaredMethod("tileXFrac",double.class,int.class);

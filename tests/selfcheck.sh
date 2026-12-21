@@ -41,6 +41,28 @@ for pat in 'radarZoom=7' 'stopRadarAnim();' 'TILE_TTL_OSM' 'TILE_TTL_RADAR' \
 done
 echo "PASS radar wiring present"
 
+# Moon v3.28 wiring: compact view in Salat line, breathing start/stop
+# paths, background full/new check, no blur/shadow-layer glow.
+for pat in 'MoonView' 'moonView.startBreathing()' 'moonView.stopBreathing()' \
+           'setAutoSizeTextTypeUniformWithConfiguration' 'dp(26),dp(26)'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL moon wiring missing in MainActivity: $pat"; exit 1; }
+done
+for pat in 'class MoonView' 'RadialGradient' 'MARIA' 'moonSunX' \
+           'stopBreathing' 'onDetachedFromWindow'; do
+  grep -q "$pat" android/src/com/asif/abohawa/PremiumViews.java \
+    || { echo "FAIL moon wiring missing in PremiumViews: $pat"; exit 1; }
+done
+if grep -q 'new BlurMaskFilter\|\.setShadowLayer(' android/src/com/asif/abohawa/PremiumViews.java; then
+  echo "FAIL moon glow must not use BlurMaskFilter/shadow layer"; exit 1;
+fi
+for pat in 'moonEventCheck' 'moonNotifyKind' 'moonFullKey' 'moonNewKey' \
+           'moonIllumFraction' 'if(background) moonEventCheck'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL moon wiring missing in WeatherEngine: $pat"; exit 1; }
+done
+echo "PASS moon wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

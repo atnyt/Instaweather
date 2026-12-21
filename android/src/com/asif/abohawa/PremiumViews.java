@@ -99,6 +99,136 @@ public class PremiumViews {
         cv.restore();
     }
 
+    // ---------- real phase moon (Salat panel line) ----------
+    // Compact living moon: the disk is rendered once into a cached
+    // bitmap (per-pixel sphere shading, supersampled 2x), so the lit
+    // area is exactly the illuminated fraction the text shows, the
+    // terminator is the true ellipse, waxing lights the right side
+    // and waning the left (northern hemisphere). Maria sit at their
+    // real places and are clipped by the same shading, so a mare on
+    // the dark side only shows as faint earthshine. The same face
+    // always faces us: no rotation, ever. Only the soft white glow
+    // breathes (~4s), drawn as a RadialGradient each frame - no
+    // BlurMaskFilter, no shadow layer - and only this view redraws.
+    public static class MoonView extends View{
+        double illum=1; boolean waxing=true;
+        float glow=0.5f;
+        ValueAnimator anim=null;
+        Bitmap cache=null; int cacheSize=0;
+        double cacheIllum=-1; boolean cacheWaxing=true;
+        final Paint p=paint();
+        public MoonView(Context c){ super(c); }
+        public void setPhase(double illum,boolean waxing){
+            this.illum=Math.max(0,Math.min(1,illum));
+            this.waxing=waxing;
+            invalidate();
+        }
+        public void startBreathing(){
+            if(anim!=null) return;
+            anim=ValueAnimator.ofFloat(0f,1f);
+            anim.setDuration(2000); // 2s up + 2s down = ~4s breath
+            anim.setRepeatMode(ValueAnimator.REVERSE);
+            anim.setRepeatCount(ValueAnimator.INFINITE);
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
+                public void onAnimationUpdate(ValueAnimator a){
+                    glow=(Float)a.getAnimatedValue();
+                    invalidate(0,0,getWidth(),getHeight()); // moon rect only
+                }});
+            anim.start();
+        }
+        public void stopBreathing(){
+            if(anim!=null){ anim.cancel(); anim=null; }
+            glow=0.5f;
+        }
+        protected void onDetachedFromWindow(){
+            stopBreathing();
+            super.onDetachedFromWindow();
+        }
+        // Maria {x,y,rx,ry} in disk radii, north up, as seen from the
+        // northern hemisphere: Imbrium NW, Serenitatis NE,
+        // Tranquillitatis E, Nubium SW. Tycho is the bright point S.
+        static final float[][] MARIA={
+            {-0.23f,-0.54f,0.30f,0.24f},
+            { 0.27f,-0.47f,0.19f,0.17f},
+            { 0.52f,-0.15f,0.25f,0.21f},
+            {-0.27f, 0.36f,0.21f,0.19f}};
+        static float smooth(float a,float b,float x){
+            float t=Math.max(0,Math.min(1,(x-a)/(b-a)));
+            return t*t*(3-2*t);
+        }
+        Bitmap renderDisk(int size){
+            int ss=2, n=size*ss;
+            int[] px=new int[n*n];
+            double sx=WeatherEngine.moonSunX(illum,waxing);
+            double sz=WeatherEngine.moonSunZ(illum);
+            // Disk fills 82% of the view; the rest is room for glow.
+            double r=n*0.41, cx=n/2.0, cy=n/2.0;
+            for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+                double nx=(x+0.5-cx)/r, ny=(y+0.5-cy)/r;
+                double d2=nx*nx+ny*ny;
+                if(d2>=1){ px[y*n+x]=0; continue; }
+                double nz=Math.sqrt(1-d2);
+                // Albedo: bright highlands, darker maria, bright Tycho.
+                double albedo=0.92;
+                for(float[] mare:MARIA){
+                    double ex=(nx-mare[0])/mare[2], ey=(ny-mare[1])/mare[3];
+                    double dist=Math.sqrt(ex*ex+ey*ey);
+                    albedo*=1-0.32*smooth(1.18f,0.30f,(float)dist);
+                }
+                double tx=nx+0.14, ty=ny-0.69;
+                double td=Math.sqrt(tx*tx+ty*ty);
+                albedo+=0.30*smooth(0.06f,0.015f,(float)td); // Tycho point
+                albedo+=0.06*smooth(0.40f,0.05f,(float)td); // its rays
+                if(albedo>1.15) albedo=1.15;
+                double diffuse=nx*sx+nz*sz; // sun has no y tilt here
+                double lit=smooth(-0.035f,0.035f,(float)diffuse);
+                // Lit side: compressed diffuse (the real Moon is fairly
+                // even) + limb darkening toward the edge.
+                double shade=(0.58+0.34*Math.max(0,diffuse))
+                    *(0.78+0.22*nz);
+                double bright=albedo*shade;
+                // Dark side: faint earthshine, maria barely visible.
+                double dark=(0.55+0.45*albedo)*0.075*(0.7+0.3*nz);
+                double v=dark+(bright-dark)*lit;
+                int g=(int)Math.round(Math.max(0,Math.min(1,v))*255);
+                // Soft rim so the disk edge is not a hard pixel step.
+                int a=(int)Math.round(255*smooth(1.0f,0.965f,(float)Math.sqrt(d2)));
+                px[y*n+x]=Color.argb(a,g,g,g);
+            }
+            Bitmap big=Bitmap.createBitmap(px,n,n,Bitmap.Config.ARGB_8888);
+            Bitmap small=Bitmap.createScaledBitmap(big,size,size,true);
+            if(small!=big) big.recycle();
+            return small;
+        }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(), h=getHeight();
+            if(w==0||h==0) return;
+            int size=Math.min(w,h);
+            float cx=w/2f, cy=h/2f;
+            // Breathing glow: strength follows how much moon is lit,
+            // so a new moon barely glows and a full moon glows most.
+            float strength=(0.25f+0.75f*(float)illum)*(0.55f+0.45f*glow);
+            int a0=(int)(52*strength), a1=(int)(18*strength);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new RadialGradient(cx,cy,size*0.5f,
+                new int[]{Color.argb(a0,255,255,255),
+                          Color.argb(a1,255,255,255),
+                          Color.argb(0,255,255,255)},
+                new float[]{0f,0.62f,1f},Shader.TileMode.CLAMP));
+            cv.drawCircle(cx,cy,size*0.5f,p);
+            p.setShader(null);
+            if(cache==null||cacheSize!=size
+               ||Math.abs(cacheIllum-illum)>0.0005||cacheWaxing!=waxing){
+                Bitmap fresh=renderDisk(size);
+                if(cache!=null) cache.recycle();
+                cache=fresh; cacheSize=size;
+                cacheIllum=illum; cacheWaxing=waxing;
+            }
+            p.setFilterBitmap(true);
+            cv.drawBitmap(cache,cx-size/2f,cy-size/2f,p);
+        }
+    }
+
     static void drop(Canvas cv, Paint p, float cx, float cy, float r){
         Path path=new Path();
         path.moveTo(cx,cy-r*1.5f);
