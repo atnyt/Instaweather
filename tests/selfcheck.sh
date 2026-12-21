@@ -33,6 +33,14 @@ grep -q 'NetJobService' android/AndroidManifest.xml \
   || { echo "FAIL NetJobService not in manifest"; exit 1; }
 echo "PASS NetJobService declared"
 
+# Radar v3.27 wiring: zoom pills, animation stop paths, tile cache TTLs.
+for pat in 'radarZoom=7' 'stopRadarAnim();' 'TILE_TTL_OSM' 'TILE_TTL_RADAR' \
+           'nearestRain' 'Math.min(13,past.length())'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL radar wiring missing: $pat"; exit 1; }
+done
+echo "PASS radar wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

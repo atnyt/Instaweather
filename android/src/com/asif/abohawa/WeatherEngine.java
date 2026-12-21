@@ -69,6 +69,62 @@ public class WeatherEngine {
         double r=Math.toRadians(lat);
         return (1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*(1<<z);
     }
+    // Ground km covered by one 256px tile pixel at this latitude/zoom.
+    static double kmPerPixel(double lat,int z){
+        return 40075.016686*Math.cos(Math.toRadians(lat))/(256.0*(1<<z));
+    }
+    // A radar pixel counts as real rain only when mostly opaque and
+    // clearly coloured. Smoothed tile edges are semi-transparent and
+    // faint ground-clutter echoes are near-grey; both are rejected so
+    // the nearest-rain distance is not fooled by false echo.
+    static boolean isRainPixel(int argb){
+        int a=(argb>>>24)&0xFF;
+        if(a<128) return false;
+        int r=(argb>>16)&0xFF, g=(argb>>8)&0xFF, b=argb&0xFF;
+        int mx=Math.max(r,Math.max(g,b)), mn=Math.min(r,Math.min(g,b));
+        return mx-mn>=28;
+    }
+    // 8-point compass name for a bearing (degrees clockwise from north).
+    static String directionName(double bearingDeg){
+        String[] names={"N","NE","E","SE","S","SW","W","NW"};
+        double b=bearingDeg%360; if(b<0) b+=360;
+        return names[(int)Math.floor((b+22.5)/45.0)%8];
+    }
+    // Nearest real rain in a sampled pixel grid. rain[] is row-major
+    // w*h, (userX,userY) the saved place in grid pixels, kmPerPx the
+    // ground size of one grid pixel. A lone pixel with fewer than 2
+    // rainy neighbours is treated as noise, not rain. Returns
+    // {distanceKm, bearingDeg} or null when no rain is in the grid.
+    static double[] nearestRain(boolean[] rain,int w,int h,
+                                double userX,double userY,double kmPerPx){
+        double bestKm=-1,bestBearing=0;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            if(!rain[y*w+x]) continue;
+            int nb=0;
+            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                if(dx==0&&dy==0) continue;
+                int nx=x+dx, ny=y+dy;
+                if(nx>=0&&nx<w&&ny>=0&&ny<h&&rain[ny*w+nx]) nb++;
+            }
+            if(nb<2) continue;
+            double eastKm=(x-userX)*kmPerPx;
+            double northKm=(userY-y)*kmPerPx;
+            double km=Math.hypot(eastKm,northKm);
+            if(bestKm<0||km<bestKm){
+                bestKm=km;
+                double br=Math.toDegrees(Math.atan2(eastKm,northKm));
+                bestBearing=br<0?br+360:br;
+            }
+        }
+        if(bestKm<0) return null;
+        return new double[]{bestKm,bestBearing};
+    }
+    // Disk tile cache freshness: entry younger than its TTL is used,
+    // anything older (or from the future) is refetched.
+    static boolean cacheFresh(long fileTimeMs,long nowMs,long ttlMs){
+        long age=nowMs-fileTimeMs;
+        return age>=0&&age<ttlMs;
+    }
     static long parseIsoMs(String iso){
         try{ return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.ENGLISH).parse(iso).getTime(); }
         catch(Exception e){ return 0; }

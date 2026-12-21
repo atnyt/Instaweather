@@ -41,6 +41,11 @@ public class MainActivity extends Activity{
     View menuScrim;
     ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll, radarScroll;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
+    int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
+    final Handler radarHandler=new Handler(Looper.getMainLooper());
+    Runnable radarStep=null; boolean radarPlaying=false;
+    java.util.List<Bitmap[][]> radarFrames=null;
+    long[] radarFrameTimes=null; int radarFrameIdx=0;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     boolean selfTestOpen=false;
     LinearLayout salatBody;
@@ -415,6 +420,7 @@ public class MainActivity extends Activity{
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
         }
+        if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) startRadarAnim();
         UpdateManager.checkOnResume(this,new Runnable(){public void run(){
             runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
         }});
@@ -424,6 +430,7 @@ public class MainActivity extends Activity{
            ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
+           ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
             closePanels(); return;
         }
@@ -436,10 +443,12 @@ public class MainActivity extends Activity{
             listener=null;
         }
         if(pullSpinner!=null) pullSpinner.stopSpin();
+        stopRadarAnim();
         super.onDestroy();
     }
     protected void onPause(){
         super.onPause(); unregisterAutoRefresh(); resumed=false;
+        stopRadarAnim();
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
         if(ringView!=null) ringView.cancelAnim();
         if(pullSpinner!=null&&!pullRefreshing) pullSpinner.stopSpin();
@@ -454,6 +463,7 @@ public class MainActivity extends Activity{
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
             ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
+            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
         if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
         switch(e.getActionMasked()){
@@ -626,6 +636,7 @@ public class MainActivity extends Activity{
 
     // ---------- panels (4-dot / menu / search) ----------
     void closePanels(){
+        stopRadarAnim();
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
         if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
@@ -1255,9 +1266,23 @@ public class MainActivity extends Activity{
     // ---------- RainViewer radar page ----------
     // Free, no key. Basemap tiles desaturated to keep the pure
     // black-white look; radar colour is the rain itself (real data).
+    // Past ~2 hours animate in a loop (up to 13 frames, 10 min apart),
+    // pausing longer on the latest frame. Zoom 5/6/7. Tiles are cached
+    // in memory (LRU) and on disk (OSM 30 days, radar frames 3 hours);
+    // the frame list is fetched fresh on every open and every frame is
+    // labelled with its own time, so old rain is never shown as now.
+    static final long TILE_TTL_OSM=30L*24*3600*1000;
+    static final long TILE_TTL_RADAR=3L*3600*1000;
+    static final long TILE_DISK_CAP=32L*1024*1024;
+    static final int TILE_MEM_CAP=24*1024*1024;
+    static final java.util.LinkedHashMap<String,Bitmap> TILE_MEM=
+        new java.util.LinkedHashMap<String,Bitmap>(64,0.75f,true);
+    static int tileMemBytes=0;
+
     class RadarView extends View{
         Bitmap[][] base=new Bitmap[3][3], rain=new Bitmap[3][3];
         double cxFrac=0.5, cyFrac=0.5; // saved place inside centre tile
+        String frameLabel=""; int frameIdx=-1, frameCount=0;
         RadarView(Context c){ super(c); }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
@@ -1285,6 +1310,42 @@ public class MainActivity extends Activity{
             Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
             dot.setColor(Color.WHITE);
             cv.drawCircle(px,py,dp(3),dot);
+            // Frame time pill, top-left: the exact time of the rain
+            // being shown, so an old frame never looks like "now".
+            if(frameLabel.length()>0){
+                Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                tp.setColor(Color.WHITE); tp.setTextSize(dp(12));
+                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                float tw=tp.measureText(frameLabel);
+                RectF pill=new RectF(dp(10),dp(10),dp(10)+tw+dp(20),dp(10)+dp(26));
+                Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                pp.setColor(Color.argb(175,0,0,0));
+                cv.drawRoundRect(pill,dp(13),dp(13),pp);
+                pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
+                pp.setColor(Color.argb(80,255,255,255));
+                cv.drawRoundRect(pill,dp(13),dp(13),pp);
+                cv.drawText(frameLabel,dp(20),dp(10)+dp(17),tp);
+            }
+            // Animation progress segments along the bottom edge.
+            if(frameCount>1&&frameIdx>=0){
+                float pad=dp(12), gap=dp(3);
+                float segW=(w-2*pad-gap*(frameCount-1))/frameCount;
+                float y0=h-dp(12);
+                Paint sp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                for(int i=0;i<frameCount;i++){
+                    sp.setColor(i==frameIdx?Color.WHITE:Color.argb(70,255,255,255));
+                    float x0=pad+i*(segW+gap);
+                    cv.drawRoundRect(new RectF(x0,y0,x0+segW,y0+dp(3)),dp(2),dp(2),sp);
+                }
+            }
+        }
+    }
+    void refreshRadarPills(){
+        for(int i=0;i<3;i++){
+            if(radarZoomPills[i]==null) continue;
+            boolean sel=(5+i)==radarZoom;
+            radarZoomPills[i].setBackground(pillBg(sel));
+            radarZoomPills[i].setTextColor(sel?Color.WHITE:SUB);
         }
     }
     void buildRadarPage(){
@@ -1302,6 +1363,25 @@ public class MainActivity extends Activity{
         head.addView(back);
         head.addView(tv("Radar",22,Color.WHITE,3));
         page.addView(head);
+        LinearLayout zoomRow=new LinearLayout(this);
+        zoomRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams zlp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+        zlp.setMargins(0,dp(10),0,0);
+        zoomRow.setLayoutParams(zlp);
+        for(int i=0;i<3;i++){
+            final int z=5+i;
+            TextView pill=modePill("Zoom "+z);
+            pill.setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){
+                    if(z==radarZoom) return;
+                    radarZoom=z; refreshRadarPills(); loadRadar();
+                }});
+            radarZoomPills[i]=pill;
+            zoomRow.addView(pill);
+        }
+        page.addView(zoomRow);
+        refreshRadarPills();
         radarView=new RadarView(this);
         float screenDp=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
@@ -1326,67 +1406,307 @@ public class MainActivity extends Activity{
         frame.addView(radarScroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
-    Bitmap fetchBitmap(String url){
+    // ---- tile cache: memory LRU + disk with TTL ----
+    java.io.File tileDiskFile(String url,String kind){
+        try{
+            byte[] d=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(url.getBytes("UTF-8"));
+            StringBuilder sb=new StringBuilder(kind).append('_');
+            for(byte b:d) sb.append(String.format(Locale.ENGLISH,"%02x",b));
+            java.io.File dir=new java.io.File(getCacheDir(),"radar_tiles");
+            if(!dir.exists()) dir.mkdirs();
+            return new java.io.File(dir,sb.append(".png").toString());
+        }catch(Exception e){ return null; }
+    }
+    void tileMemPut(String url,Bitmap bmp){
+        if(bmp==null) return;
+        synchronized(TILE_MEM){
+            Bitmap old=TILE_MEM.remove(url);
+            if(old!=null) tileMemBytes-=old.getByteCount();
+            TILE_MEM.put(url,bmp);
+            tileMemBytes+=bmp.getByteCount();
+            while(tileMemBytes>TILE_MEM_CAP&&TILE_MEM.size()>1){
+                java.util.Iterator<java.util.Map.Entry<String,Bitmap>> it=
+                    TILE_MEM.entrySet().iterator();
+                java.util.Map.Entry<String,Bitmap> eldest=it.next();
+                tileMemBytes-=eldest.getValue().getByteCount();
+                it.remove();
+            }
+        }
+    }
+    Bitmap fetchTile(String url,long ttlMs,String kind,boolean staleFallback){
+        synchronized(TILE_MEM){
+            Bitmap hit=TILE_MEM.get(url);
+            if(hit!=null&&!hit.isRecycled()) return hit;
+        }
+        java.io.File f=tileDiskFile(url,kind);
+        if(f!=null&&f.exists()
+           &&WeatherEngine.cacheFresh(f.lastModified(),System.currentTimeMillis(),ttlMs)){
+            Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath());
+            if(b!=null){ tileMemPut(url,b); return b; }
+            f.delete(); // corrupt cache entry
+        }
+        byte[] bytes=null;
         java.net.HttpURLConnection con=null;
         try{
             con=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
             con.setConnectTimeout(6000); con.setReadTimeout(6000);
-            con.setRequestProperty("User-Agent","Instaweather/3.26 (personal weather app)");
-            if(con.getResponseCode()!=200) return null;
-            return BitmapFactory.decodeStream(con.getInputStream());
-        }catch(Exception e){ return null; }
+            con.setRequestProperty("User-Agent","Instaweather/3.27 (personal weather app)");
+            if(con.getResponseCode()==200){
+                java.io.InputStream in=con.getInputStream();
+                java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+                byte[] buf=new byte[8192]; int n;
+                while((n=in.read(buf))>0) out.write(buf,0,n);
+                in.close();
+                bytes=out.toByteArray();
+            }
+        }catch(Exception e){ bytes=null; }
         finally{ if(con!=null) con.disconnect(); }
+        if(bytes!=null&&bytes.length>0){
+            Bitmap b=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+            if(b!=null){
+                if(f!=null){
+                    try{
+                        java.io.File tmp=new java.io.File(f.getAbsolutePath()+".tmp");
+                        java.io.FileOutputStream fos=new java.io.FileOutputStream(tmp);
+                        fos.write(bytes); fos.close();
+                        if(!tmp.renameTo(f)) tmp.delete();
+                    }catch(Exception e){}
+                }
+                tileMemPut(url,b);
+                return b;
+            }
+        }
+        // Network failed: an old basemap tile is still a true map, so
+        // it may be shown. Old rain is never substituted this way.
+        if(staleFallback&&f!=null&&f.exists()){
+            Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath());
+            if(b!=null){ tileMemPut(url,b); return b; }
+        }
+        return null;
+    }
+    void pruneTileDisk(){
+        try{
+            java.io.File dir=new java.io.File(getCacheDir(),"radar_tiles");
+            java.io.File[] files=dir.listFiles();
+            if(files==null) return;
+            long now=System.currentTimeMillis(), total=0;
+            java.util.List<java.io.File> keep=new java.util.ArrayList<>();
+            for(java.io.File f:files){
+                String name=f.getName();
+                long ttl=name.startsWith("osm_")?TILE_TTL_OSM:TILE_TTL_RADAR;
+                if(name.endsWith(".tmp")||!WeatherEngine.cacheFresh(f.lastModified(),now,ttl)){
+                    f.delete();
+                }else{ keep.add(f); total+=f.length(); }
+            }
+            java.util.Collections.sort(keep,new java.util.Comparator<java.io.File>(){
+                public int compare(java.io.File a,java.io.File b){
+                    return Long.compare(a.lastModified(),b.lastModified()); }});
+            for(java.io.File f:keep){
+                if(total<=TILE_DISK_CAP) break;
+                total-=f.length(); f.delete();
+            }
+        }catch(Exception e){}
+    }
+    Bitmap[] fetchTilesParallel(final String[] urls,final long ttlMs,
+                                final String kind,final boolean staleFallback){
+        final Bitmap[] out=new Bitmap[urls.length];
+        java.util.concurrent.ExecutorService pool=
+            java.util.concurrent.Executors.newFixedThreadPool(6);
+        java.util.List<java.util.concurrent.Future<?>> futs=
+            new java.util.ArrayList<>();
+        for(int i=0;i<urls.length;i++){
+            final int idx=i;
+            futs.add(pool.submit(new Runnable(){public void run(){
+                out[idx]=fetchTile(urls[idx],ttlMs,kind,staleFallback); }}));
+        }
+        for(java.util.concurrent.Future<?> fu:futs){
+            try{ fu.get(); }catch(Exception e){}
+        }
+        pool.shutdown();
+        return out;
+    }
+    // ---- animation ----
+    void stopRadarAnim(){
+        radarPlaying=false;
+        if(radarStep!=null) radarHandler.removeCallbacks(radarStep);
+    }
+    String radarTimeLabel(long tMs,boolean latest){
+        if(tMs<=0) return latest?"Latest":"";
+        return new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date(tMs))
+            +(latest?" \u00B7 Latest":"");
+    }
+    void showRadarFrame(int idx){
+        if(radarView==null||radarFrames==null||idx<0||idx>=radarFrames.size()) return;
+        radarFrameIdx=idx;
+        radarView.rain=radarFrames.get(idx);
+        radarView.frameIdx=idx;
+        radarView.frameCount=radarFrames.size();
+        long t=radarFrameTimes!=null&&idx<radarFrameTimes.length?radarFrameTimes[idx]:0;
+        radarView.frameLabel=radarTimeLabel(t,idx==radarFrames.size()-1);
+        radarView.invalidate();
+    }
+    void startRadarAnim(){
+        stopRadarAnim();
+        if(radarFrames==null||radarFrames.size()<2) return;
+        if(radarScroll==null||radarScroll.getVisibility()!=View.VISIBLE||!resumed) return;
+        radarPlaying=true;
+        if(radarStep==null){
+            radarStep=new Runnable(){public void run(){
+                if(!radarPlaying||radarFrames==null||radarFrames.size()<2) return;
+                if(radarScroll==null||radarScroll.getVisibility()!=View.VISIBLE||!resumed){
+                    radarPlaying=false; return;
+                }
+                int next=radarFrameIdx+1;
+                if(next>=radarFrames.size()) next=0;
+                showRadarFrame(next);
+                long delay=(next==radarFrames.size()-1)?1700:480;
+                radarHandler.postDelayed(radarStep,delay);
+            }};
+        }
+        // Latest frame is on screen first; hold it, then play from oldest.
+        radarHandler.postDelayed(radarStep,1700);
     }
     void openRadar(){
         showPanel(radarScroll);
+        if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) loadRadar();
+    }
+    void loadRadar(){
         final int gen=++radarGen;
+        stopRadarAnim();
         if(radarStatusTv!=null) radarStatusTv.setText("Loading radar...");
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
+        final String place=pr.getString("place","");
+        final int z=radarZoom;
         new Thread(new Runnable(){public void run(){
-            String status; boolean anyRain=false;
             try{
                 JSONObject root=new JSONObject(WeatherEngine.httpGet(
                     "https://api.rainviewer.com/public/weather-maps.json"));
                 String host=root.optString("host","https://tilecache.rainviewer.com");
                 JSONArray past=root.getJSONObject("radar").getJSONArray("past");
-                JSONObject last=past.getJSONObject(past.length()-1);
-                String path=last.getString("path");
-                long t=last.optLong("time",0)*1000L;
-                int z=7;
+                if(past.length()==0) throw new Exception("no frames");
+                int count=Math.min(13,past.length());
+                final String[] paths=new String[count];
+                final long[] times=new long[count];
+                for(int i=0;i<count;i++){
+                    JSONObject fr=past.getJSONObject(past.length()-count+i);
+                    paths[i]=fr.getString("path");
+                    times[i]=fr.optLong("time",0)*1000L;
+                }
                 double xf=WeatherEngine.tileXFrac(lon,z);
                 double yf=WeatherEngine.tileYFrac(lat,z);
                 int cx=(int)Math.floor(xf), cy=(int)Math.floor(yf);
-                final Bitmap[][] base=new Bitmap[3][3], rain=new Bitmap[3][3];
-                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
-                    base[dy+1][dx+1]=fetchBitmap("https://tile.openstreetmap.org/"
-                        +z+"/"+(cx+dx)+"/"+(cy+dy)+".png");
-                    rain[dy+1][dx+1]=fetchBitmap(host+path+"/256/"+z+"/"
-                        +(cx+dx)+"/"+(cy+dy)+"/2/1_1.png");
-                    Bitmap rb=rain[dy+1][dx+1];
-                    if(rb!=null){
-                        int[] px=new int[rb.getWidth()*rb.getHeight()];
-                        rb.getPixels(px,0,rb.getWidth(),0,0,rb.getWidth(),rb.getHeight());
-                        for(int p:px) if((p>>>24)!=0){ anyRain=true; break; }
+                final double fx=xf-cx, fy=yf-cy;
+                // Basemap + latest frame first, so the newest rain and
+                // the nearest-rain answer appear without waiting for
+                // the whole 2-hour preload.
+                String[] baseUrls=new String[9], latestUrls=new String[9];
+                int k=0;
+                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,k++){
+                    baseUrls[k]="https://tile.openstreetmap.org/"
+                        +z+"/"+(cx+dx)+"/"+(cy+dy)+".png";
+                    latestUrls[k]=host+paths[count-1]+"/256/"+z+"/"
+                        +(cx+dx)+"/"+(cy+dy)+"/2/1_1.png";
+                }
+                Bitmap[] baseFlat=fetchTilesParallel(baseUrls,TILE_TTL_OSM,"osm",true);
+                Bitmap[] latestFlat=fetchTilesParallel(latestUrls,TILE_TTL_RADAR,"rv",false);
+                final Bitmap[][] base=new Bitmap[3][3];
+                final Bitmap[][] latest=new Bitmap[3][3];
+                int latestMissing=0;
+                for(int i=0;i<9;i++){
+                    base[i/3][i%3]=baseFlat[i];
+                    latest[i/3][i%3]=latestFlat[i];
+                    if(latestFlat[i]==null) latestMissing++;
+                }
+                if(latestMissing==9) throw new Exception("rain tiles failed");
+                // Nearest real rain from the latest frame's pixels.
+                int step=2, gw=768/step, gh=768/step;
+                boolean[] grid=new boolean[gw*gh];
+                for(int ty=0;ty<3;ty++)for(int tx=0;tx<3;tx++){
+                    Bitmap rb=latest[ty][tx];
+                    if(rb==null) continue;
+                    int bw=rb.getWidth(), bh=rb.getHeight();
+                    int[] px=new int[bw*bh];
+                    rb.getPixels(px,0,bw,0,0,bw,bh);
+                    for(int py=0;py<bh;py+=step)for(int pxx=0;pxx<bw;pxx+=step){
+                        if(!WeatherEngine.isRainPixel(px[py*bw+pxx])) continue;
+                        int gx=(tx*256+pxx*256/bw)/step;
+                        int gy=(ty*256+py*256/bh)/step;
+                        if(gx<gw&&gy<gh) grid[gy*gw+gx]=true;
                     }
                 }
-                final double fx=xf-cx, fy=yf-cy;
-                final boolean rainSeen=anyRain;
-                String when=t>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
-                    .format(new Date(t)):"";
-                status=(rainSeen?"Rain on radar":"No rain on radar now")
-                    +(when.length()>0?" \u00B7 "+when:"")
-                    +" \u00B7 "+pr.getString("place","");
-                final String st=status;
+                double userGx=(1+fx)*256/step, userGy=(1+fy)*256/step;
+                double[] near=WeatherEngine.nearestRain(grid,gw,gh,userGx,userGy,
+                    WeatherEngine.kmPerPixel(lat,z)*step);
+                String nearText;
+                if(near==null||near[0]>300) nearText="No rain near";
+                else if(near[0]<3) nearText="Rain at your location";
+                else nearText="Nearest rain ~"+Math.round(near[0])+" km "
+                    +WeatherEngine.directionName(near[1]);
+                String when=times[count-1]>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                    .format(new Date(times[count-1])):"";
+                StringBuilder sb=new StringBuilder(nearText);
+                if(when.length()>0) sb.append(" \u00B7 ").append(when);
+                if(place.length()>0) sb.append(" \u00B7 ").append(place);
+                if(latestMissing>0) sb.append(" \u00B7 partial data");
+                final String st=sb.toString();
+                final java.util.List<Bitmap[][]> frames=
+                    new java.util.ArrayList<>();
+                for(int i=0;i<count;i++) frames.add(null);
+                frames.set(count-1,latest);
                 runOnUiThread(new Runnable(){public void run(){
                     if(gen!=radarGen||radarView==null) return;
-                    radarView.base=base; radarView.rain=rain;
+                    radarFrames=frames; radarFrameTimes=times;
+                    radarView.base=base;
                     radarView.cxFrac=fx; radarView.cyFrac=fy;
-                    radarView.invalidate();
+                    showRadarFrame(count-1);
                     if(radarStatusTv!=null) radarStatusTv.setText(st);
                 }});
+                // Preload the older frames, then start the loop.
+                if(count>1){
+                    String[] urls=new String[(count-1)*9];
+                    int u=0;
+                    for(int i=0;i<count-1;i++)
+                        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,u++)
+                            urls[u]=host+paths[i]+"/256/"+z+"/"
+                                +(cx+dx)+"/"+(cy+dy)+"/2/1_1.png";
+                    Bitmap[] flat=fetchTilesParallel(urls,TILE_TTL_RADAR,"rv",false);
+                    for(int i=0;i<count-1;i++){
+                        Bitmap[][] fr=new Bitmap[3][3];
+                        int got=0;
+                        for(int j=0;j<9;j++){
+                            fr[j/3][j%3]=flat[i*9+j];
+                            if(fr[j/3][j%3]!=null) got++;
+                        }
+                        if(got>0) frames.set(i,fr); // all-missing frame dropped
+                    }
+                    // Compact: drop failed frames, keep time order.
+                    final java.util.List<Bitmap[][]> kept=new java.util.ArrayList<>();
+                    java.util.List<Long> keptTimes=new java.util.ArrayList<>();
+                    for(int i=0;i<count;i++){
+                        if(frames.get(i)!=null){
+                            kept.add(frames.get(i)); keptTimes.add(times[i]);
+                        }
+                    }
+                    final long[] keptT=new long[keptTimes.size()];
+                    for(int i=0;i<keptT.length;i++) keptT[i]=keptTimes.get(i);
+                    runOnUiThread(new Runnable(){public void run(){
+                        if(gen!=radarGen||radarView==null) return;
+                        radarFrames=kept; radarFrameTimes=keptT;
+                        showRadarFrame(kept.size()-1);
+                        startRadarAnim();
+                    }});
+                }
+                pruneTileDisk();
             }catch(Exception e){
                 runOnUiThread(new Runnable(){public void run(){
                     if(gen!=radarGen) return;
+                    stopRadarAnim();
+                    if(radarView!=null&&radarView.frameLabel.contains("Latest")){
+                        radarView.frameLabel=radarView.frameLabel
+                            .replace(" \u00B7 Latest","");
+                        radarView.invalidate();
+                    }
                     if(radarStatusTv!=null)
                         radarStatusTv.setText("Radar not answering. Check internet.");
                 }});

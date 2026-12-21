@@ -1,6 +1,6 @@
 {
-  "versionCode": 46,
-  "versionName": "3.26",
+  "versionCode": 47,
+  "versionName": "3.27",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.26: Moon phase line in Salat (Full/New Moon + percent, calculated) and RainViewer radar map page (menu > Radar)."
+  "notes": "v3.27: Radar past 2 hours animation with frame times, nearest rain distance and direction, zoom 5/6/7, and tile cache for faster loading."
 }

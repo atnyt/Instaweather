@@ -89,6 +89,97 @@ public class SelfCheck{
         ok((int)Math.floor((Double)tx.invoke(null,90.527,7))==96,"radar tile x Munshiganj");
         ok((int)Math.floor((Double)ty.invoke(null,23.56,7))==55,"radar tile y Munshiganj");
 
+        // Radar zoom tile math at 5/6/7 (Munshiganj 23.56, 90.527):
+        // each zoom doubles the tile index of the previous one.
+        ok((int)Math.floor((Double)tx.invoke(null,90.527,5))==24,"radar tile x z5");
+        ok((int)Math.floor((Double)ty.invoke(null,23.56,5))==13,"radar tile y z5");
+        ok((int)Math.floor((Double)tx.invoke(null,90.527,6))==48,"radar tile x z6");
+        ok((int)Math.floor((Double)ty.invoke(null,23.56,6))==27,"radar tile y z6");
+        // Marker fraction stays inside the centre tile at every zoom.
+        for(int z=5;z<=7;z++){
+            double fx=(Double)tx.invoke(null,90.527,z);
+            double fy=(Double)ty.invoke(null,23.56,z);
+            ok(fx-Math.floor(fx)>=0&&fx-Math.floor(fx)<1
+               &&fy-Math.floor(fy)>=0&&fy-Math.floor(fy)<1,
+               "radar marker fraction in tile z"+z);
+        }
+        // km per pixel: z7 at Munshiganj ~1.12, halves each zoom in.
+        Method kpp=we.getDeclaredMethod("kmPerPixel",double.class,int.class);
+        kpp.setAccessible(true);
+        double k7=(Double)kpp.invoke(null,23.56,7);
+        double k5=(Double)kpp.invoke(null,23.56,5);
+        ok(k7>1.05&&k7<1.20,"km per pixel z7 ("+k7+")");
+        ok(Math.abs(k5-4*k7)<1e-9,"km per pixel z5 is 4x z7");
+
+        // Rain pixel threshold: opaque coloured = rain; transparent,
+        // semi-transparent edge and opaque grey clutter = not rain.
+        Method irp=we.getDeclaredMethod("isRainPixel",int.class);
+        irp.setAccessible(true);
+        ok((Boolean)irp.invoke(null,0xFF1E78D2),"opaque blue pixel is rain");
+        ok(!(Boolean)irp.invoke(null,0x00000000),"transparent pixel not rain");
+        ok(!(Boolean)irp.invoke(null,0x401E78D2),"faint edge pixel not rain");
+        ok(!(Boolean)irp.invoke(null,0xFF8A8A8A),"grey clutter pixel not rain");
+
+        // Direction names around the compass, incl. wrap past 360.
+        Method dn=we.getDeclaredMethod("directionName",double.class);
+        dn.setAccessible(true);
+        ok("N".equals(dn.invoke(null,0.0)),"direction 0 = N");
+        ok("NE".equals(dn.invoke(null,45.0)),"direction 45 = NE");
+        ok("E".equals(dn.invoke(null,90.0)),"direction 90 = E");
+        ok("S".equals(dn.invoke(null,180.0)),"direction 180 = S");
+        ok("SW".equals(dn.invoke(null,225.0)),"direction 225 = SW");
+        ok("NW".equals(dn.invoke(null,315.0)),"direction 315 = NW");
+        ok("N".equals(dn.invoke(null,359.0)),"direction 359 = N");
+        ok("N".equals(dn.invoke(null,22.4)),"direction 22.4 = N");
+        ok("NE".equals(dn.invoke(null,22.6)),"direction 22.6 = NE");
+
+        // Nearest rain: 3x3 rainy block NE of the user.
+        Method nr=we.getDeclaredMethod("nearestRain",
+            boolean[].class,int.class,int.class,double.class,double.class,double.class);
+        nr.setAccessible(true);
+        boolean[] grid=new boolean[100*100];
+        for(int y=38;y<=40;y++)for(int x=60;x<=62;x++) grid[y*100+x]=true;
+        double[] near=(double[])nr.invoke(null,grid,100,100,50.0,50.0,1.0);
+        // Closest block pixel (60,40): 10 km east, 10 km north.
+        ok(near!=null&&Math.abs(near[0]-Math.hypot(10,10))<1e-9,
+           "nearest rain distance NE block");
+        ok(near!=null&&"NE".equals(dn.invoke(null,near[1])),
+           "nearest rain bearing NE");
+        // Rain due south, nearer block wins over a farther one.
+        boolean[] grid2=new boolean[100*100];
+        for(int y=58;y<=60;y++)for(int x=49;x<=51;x++) grid2[y*100+x]=true;
+        for(int y=10;y<=12;y++)for(int x=49;x<=51;x++) grid2[y*100+x]=true;
+        double[] near2=(double[])nr.invoke(null,grid2,100,100,50.0,50.0,2.0);
+        ok(near2!=null&&Math.abs(near2[0]-16.0)<1e-9
+           &&"S".equals(dn.invoke(null,near2[1])),
+           "nearest rain picks closer south block, km scale applied");
+        // Empty grid and a lone noise pixel both give null.
+        ok(nr.invoke(null,new boolean[100*100],100,100,50.0,50.0,1.0)==null,
+           "nearest rain empty grid null");
+        boolean[] lone=new boolean[100*100]; lone[20*100+20]=true;
+        ok(nr.invoke(null,lone,100,100,50.0,50.0,1.0)==null,
+           "nearest rain lone noise pixel ignored");
+        // Rain on the user pixel itself -> 0 km.
+        boolean[] here=new boolean[100*100];
+        for(int y=49;y<=51;y++)for(int x=49;x<=51;x++) here[y*100+x]=true;
+        double[] near3=(double[])nr.invoke(null,here,100,100,50.0,50.0,1.0);
+        ok(near3!=null&&near3[0]==0,"nearest rain at user is 0 km");
+
+        // Tile cache TTL freshness.
+        Method cf=we.getDeclaredMethod("cacheFresh",long.class,long.class,long.class);
+        cf.setAccessible(true);
+        long day=24L*3600*1000;
+        ok((Boolean)cf.invoke(null,now*1000,now*1000+29*day,30*day),
+           "OSM tile fresh at 29 days");
+        ok(!(Boolean)cf.invoke(null,now*1000,now*1000+31*day,30*day),
+           "OSM tile stale at 31 days");
+        ok((Boolean)cf.invoke(null,now*1000,now*1000+2*3600*1000L,3*3600*1000L),
+           "radar tile fresh at 2 hours");
+        ok(!(Boolean)cf.invoke(null,now*1000,now*1000+4*3600*1000L,3*3600*1000L),
+           "radar tile stale at 4 hours");
+        ok(!(Boolean)cf.invoke(null,now*1000+60000,now*1000,3*3600*1000L),
+           "future-dated tile not fresh");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
