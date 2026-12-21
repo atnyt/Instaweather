@@ -65,6 +65,30 @@ public class SelfCheck{
         ok((Boolean)isRain.invoke(null,61)&&!(Boolean)isRain.invoke(null,3),
            "rain code check");
 
+        // Moon phase: 2026-12-24 ~full, 2026-12-09 ~new (UTC noon).
+        Method moonPct=we.getDeclaredMethod("moonPercent",long.class);
+        Method moonName=we.getDeclaredMethod("moonName",long.class);
+        moonPct.setAccessible(true); moonName.setAccessible(true);
+        long dec24=1798113600000L; // 2026-12-24T12:00Z approx check below
+        java.text.SimpleDateFormat iso=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm'Z'");
+        iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        dec24=iso.parse("2026-12-24T12:00Z").getTime();
+        long dec9=iso.parse("2026-12-09T12:00Z").getTime();
+        long dec21=iso.parse("2026-12-21T10:41Z").getTime();
+        ok((Integer)moonPct.invoke(null,dec24)>=98,"moon near full 24 Dec");
+        ok("Full Moon".equals(moonName.invoke(null,dec24)),"moon name Full Moon");
+        ok((Integer)moonPct.invoke(null,dec9)<=2,"moon near new 9 Dec");
+        ok("New Moon".equals(moonName.invoke(null,dec9)),"moon name New Moon");
+        int p21=(Integer)moonPct.invoke(null,dec21);
+        ok(p21>=88&&p21<=96,"moon 21 Dec about 92 percent ("+p21+")");
+
+        // Radar tile math: Munshiganj z7 -> x96 y55.
+        Method tx=we.getDeclaredMethod("tileXFrac",double.class,int.class);
+        Method ty=we.getDeclaredMethod("tileYFrac",double.class,int.class);
+        tx.setAccessible(true); ty.setAccessible(true);
+        ok((int)Math.floor((Double)tx.invoke(null,90.527,7))==96,"radar tile x Munshiganj");
+        ok((int)Math.floor((Double)ty.invoke(null,23.56,7))==55,"radar tile y Munshiganj");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

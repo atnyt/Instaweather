@@ -1,6 +1,6 @@
 {
-  "versionCode": 45,
-  "versionName": "3.25",
+  "versionCode": 46,
+  "versionName": "3.26",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.25 bug fixes: rain timing corrected, route expiry + offline midpoint, net-return refresh with app closed, Salat partial-failure fix, Self-test exact alarm + battery."
+  "notes": "v3.26: Moon phase line in Salat (Full/New Moon + percent, calculated) and RainViewer radar map page (menu > Radar)."
 }

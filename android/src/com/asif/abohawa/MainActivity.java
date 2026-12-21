@@ -39,7 +39,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll, radarScroll;
+    RadarView radarView; TextView radarStatusTv; int radarGen=0;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     boolean selfTestOpen=false;
     LinearLayout salatBody;
@@ -629,6 +630,7 @@ public class MainActivity extends Activity{
         if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
+        if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
         try{
@@ -799,10 +801,14 @@ public class MainActivity extends Activity{
         menuPanel.addView(menuRow("Settings",new View.OnClickListener(){
             public void onClick(View v){ openSettings(); }}));
         menuPanel.addView(menuDivider());
+        menuPanel.addView(menuRow("Radar",new View.OnClickListener(){
+            public void onClick(View v){ openRadar(); }}));
+        menuPanel.addView(menuDivider());
         menuPanel.addView(menuRow("Salat",new View.OnClickListener(){
             public void onClick(View v){ openSalat(); }}));
         menuScroll=panelShell(menuPanel,140,Gravity.RIGHT); // text-size pill
         buildSettingsPage();
+        buildRadarPage();
 
         // 4-dot menu: only Salat.
         LinearLayout salatPanel=new LinearLayout(this);
@@ -1237,6 +1243,155 @@ public class MainActivity extends Activity{
             salatBody.addView(row);
             if(i<lines.length-1) salatBody.addView(menuDivider());
         }
+        // One quiet line: moon phase by calculation, no API.
+        salatBody.addView(menuDivider());
+        long nowMs=System.currentTimeMillis();
+        TextView moon=tv("Moon \u00B7 "+WeatherEngine.moonName(nowMs)
+            +" \u00B7 "+WeatherEngine.moonPercent(nowMs)+"%",12,MUTED,1);
+        moon.setPadding(dp(1),dp(5),dp(1),dp(2));
+        salatBody.addView(moon);
+    }
+
+    // ---------- RainViewer radar page ----------
+    // Free, no key. Basemap tiles desaturated to keep the pure
+    // black-white look; radar colour is the rain itself (real data).
+    class RadarView extends View{
+        Bitmap[][] base=new Bitmap[3][3], rain=new Bitmap[3][3];
+        double cxFrac=0.5, cyFrac=0.5; // saved place inside centre tile
+        RadarView(Context c){ super(c); }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(), h=getHeight();
+            cv.drawColor(0xFF0A0A0A);
+            float tile=w/3f;
+            Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
+            ColorMatrix cm=new ColorMatrix();
+            cm.setSaturation(0);
+            ColorMatrix dark=new ColorMatrix(new float[]{
+                0.55f,0,0,0,0, 0,0.55f,0,0,0, 0,0,0.55f,0,0, 0,0,0,1,0});
+            cm.postConcat(dark);
+            bp.setColorFilter(new ColorMatrixColorFilter(cm));
+            Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
+            RectF dst=new RectF();
+            for(int y=0;y<3;y++)for(int x=0;x<3;x++){
+                dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
+                if(base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
+                if(rain[y][x]!=null) cv.drawBitmap(rain[y][x],null,dst,rp);
+            }
+            float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
+            Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
+            ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(dp(2));
+            ring.setColor(Color.WHITE);
+            cv.drawCircle(px,py,dp(9),ring);
+            Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
+            dot.setColor(Color.WHITE);
+            cv.drawCircle(px,py,dp(3),dot);
+        }
+    }
+    void buildRadarPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){closePanels();}});
+        head.addView(back);
+        head.addView(tv("Radar",22,Color.WHITE,3));
+        page.addView(head);
+        radarView=new RadarView(this);
+        float screenDp=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int side=dp((int)screenDp-36);
+        LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(side,side);
+        rlp.setMargins(0,dp(10),0,dp(8));
+        radarView.setLayoutParams(rlp);
+        radarView.setBackground(cardBg());
+        radarView.setClipToOutline(true);
+        page.addView(radarView);
+        radarStatusTv=tv("Loading radar...",12,SUB,1);
+        page.addView(radarStatusTv);
+        TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,SUB,1);
+        attr.setPadding(0,dp(2),0,0);
+        page.addView(attr);
+        radarScroll=new ScrollView(this);
+        radarScroll.setBackgroundColor(BLACK);
+        radarScroll.setVerticalScrollBarEnabled(false);
+        radarScroll.setVisibility(View.GONE);
+        radarScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(radarScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+    Bitmap fetchBitmap(String url){
+        java.net.HttpURLConnection con=null;
+        try{
+            con=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+            con.setConnectTimeout(6000); con.setReadTimeout(6000);
+            con.setRequestProperty("User-Agent","Instaweather/3.26 (personal weather app)");
+            if(con.getResponseCode()!=200) return null;
+            return BitmapFactory.decodeStream(con.getInputStream());
+        }catch(Exception e){ return null; }
+        finally{ if(con!=null) con.disconnect(); }
+    }
+    void openRadar(){
+        showPanel(radarScroll);
+        final int gen=++radarGen;
+        if(radarStatusTv!=null) radarStatusTv.setText("Loading radar...");
+        final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
+        new Thread(new Runnable(){public void run(){
+            String status; boolean anyRain=false;
+            try{
+                JSONObject root=new JSONObject(WeatherEngine.httpGet(
+                    "https://api.rainviewer.com/public/weather-maps.json"));
+                String host=root.optString("host","https://tilecache.rainviewer.com");
+                JSONArray past=root.getJSONObject("radar").getJSONArray("past");
+                JSONObject last=past.getJSONObject(past.length()-1);
+                String path=last.getString("path");
+                long t=last.optLong("time",0)*1000L;
+                int z=7;
+                double xf=WeatherEngine.tileXFrac(lon,z);
+                double yf=WeatherEngine.tileYFrac(lat,z);
+                int cx=(int)Math.floor(xf), cy=(int)Math.floor(yf);
+                final Bitmap[][] base=new Bitmap[3][3], rain=new Bitmap[3][3];
+                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                    base[dy+1][dx+1]=fetchBitmap("https://tile.openstreetmap.org/"
+                        +z+"/"+(cx+dx)+"/"+(cy+dy)+".png");
+                    rain[dy+1][dx+1]=fetchBitmap(host+path+"/256/"+z+"/"
+                        +(cx+dx)+"/"+(cy+dy)+"/2/1_1.png");
+                    Bitmap rb=rain[dy+1][dx+1];
+                    if(rb!=null){
+                        int[] px=new int[rb.getWidth()*rb.getHeight()];
+                        rb.getPixels(px,0,rb.getWidth(),0,0,rb.getWidth(),rb.getHeight());
+                        for(int p:px) if((p>>>24)!=0){ anyRain=true; break; }
+                    }
+                }
+                final double fx=xf-cx, fy=yf-cy;
+                final boolean rainSeen=anyRain;
+                String when=t>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                    .format(new Date(t)):"";
+                status=(rainSeen?"Rain on radar":"No rain on radar now")
+                    +(when.length()>0?" \u00B7 "+when:"")
+                    +" \u00B7 "+pr.getString("place","");
+                final String st=status;
+                runOnUiThread(new Runnable(){public void run(){
+                    if(gen!=radarGen||radarView==null) return;
+                    radarView.base=base; radarView.rain=rain;
+                    radarView.cxFrac=fx; radarView.cyFrac=fy;
+                    radarView.invalidate();
+                    if(radarStatusTv!=null) radarStatusTv.setText(st);
+                }});
+            }catch(Exception e){
+                runOnUiThread(new Runnable(){public void run(){
+                    if(gen!=radarGen) return;
+                    if(radarStatusTv!=null)
+                        radarStatusTv.setText("Radar not answering. Check internet.");
+                }});
+            }
+        }}).start();
     }
     String fmtHm(String hm){
         try{

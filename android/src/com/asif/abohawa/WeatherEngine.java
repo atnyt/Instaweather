@@ -40,6 +40,35 @@ public class WeatherEngine {
         return "Changing Weather";
     }
     static boolean isRainCode(int c){return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;}
+    // Moon phase by calculation (no API): known new moon
+    // 2000-01-06 18:14 UTC, synodic month 29.53058867 days.
+    static double moonAgeDays(long epochMs){
+        double days=(epochMs-947182440000L)/86400000.0;
+        double age=days%29.53058867;
+        return age<0?age+29.53058867:age;
+    }
+    static int moonPercent(long epochMs){
+        double age=moonAgeDays(epochMs);
+        double illum=(1-Math.cos(2*Math.PI*age/29.53058867))/2;
+        return (int)Math.round(illum*100);
+    }
+    static String moonName(long epochMs){
+        double a=moonAgeDays(epochMs);
+        if(a<1.5||a>28.03) return "New Moon";
+        if(a<6.38) return "Waxing Crescent";
+        if(a<8.38) return "First Quarter";
+        if(a<13.77) return "Waxing Gibbous";
+        if(a<16.77) return "Full Moon";
+        if(a<21.15) return "Waning Gibbous";
+        if(a<23.15) return "Last Quarter";
+        return "Waning Crescent";
+    }
+    // Slippy-map tile math for the RainViewer radar page.
+    static double tileXFrac(double lon,int z){ return (lon+180)/360*(1<<z); }
+    static double tileYFrac(double lat,int z){
+        double r=Math.toRadians(lat);
+        return (1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*(1<<z);
+    }
     static long parseIsoMs(String iso){
         try{ return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.ENGLISH).parse(iso).getTime(); }
         catch(Exception e){ return 0; }
