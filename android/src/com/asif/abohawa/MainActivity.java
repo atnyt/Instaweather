@@ -39,7 +39,7 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, safeScroll, radarScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, selfTestScroll, safeScroll, radarScroll;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -47,8 +47,6 @@ public class MainActivity extends Activity{
     java.util.List<Bitmap[][]> radarFrames=null;
     long[] radarFrameTimes=null; int radarFrameIdx=0;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
-    LinearLayout selfTestBox;
-    boolean selfTestOpen=false;
     LinearLayout salatBody;
     PremiumViews.MoonView moonView;
     LinearLayout searchResults;
@@ -445,6 +443,7 @@ public class MainActivity extends Activity{
     public void onBackPressed(){
         if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
            ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
+           ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
@@ -481,6 +480,7 @@ public class MainActivity extends Activity{
     public boolean dispatchTouchEvent(MotionEvent e){
         boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
             ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
+            ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
             ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
@@ -660,6 +660,7 @@ public class MainActivity extends Activity{
         if(moonView!=null) moonView.stopBreathing();
         if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
         if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
+        if(selfTestScroll!=null) selfTestScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
@@ -714,6 +715,13 @@ public class MainActivity extends Activity{
         if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
         refreshBgInfo();
     }
+    // Self-test is its own separate page like Safe (Asif, 22 Dec
+    // 2026) - never an inline expansion inside Settings.
+    void openSelfTest(){
+        showPanel(selfTestScroll);
+        refreshBgInfo();
+        runSelfTest();
+    }
     // One-tap proof everything works. No notification is sent.
     void runSelfTest(){
         if(selfTestTv==null) return;
@@ -755,7 +763,7 @@ public class MainActivity extends Activity{
             int[] chSt=WeatherEngine.channelState(MainActivity.this);
             String chProb=WeatherEngine.channelProblem(chSt[3]==1,chSt[0],chSt[1]==1);
             if("sound_off".equals(chProb))
-                sb.append("\n! Alert sound is OFF for Instaweather - turn sound on in Notification settings below");
+                sb.append("\n! Alert sound is OFF for Instaweather - turn sound on in Notification settings here");
             else if("importance_low".equals(chProb))
                 sb.append("\n! Alert importance is low - set Instaweather notifications to high/alerting");
             else if("no_popup".equals(chProb))
@@ -898,47 +906,7 @@ public class MainActivity extends Activity{
         // 22 Dec 2026). Every test and every phone-setting route
         // lives inside Self-test, including future tests.
         cardBox.addView(menuRow("Self-test",new View.OnClickListener(){
-            public void onClick(View v){
-                // Toggle: first tap opens results + test rows,
-                // second tap collapses back to the plain row.
-                selfTestOpen=!selfTestOpen;
-                if(selfTestBox!=null) selfTestBox.setVisibility(
-                    selfTestOpen?View.VISIBLE:View.GONE);
-                if(selfTestOpen) runSelfTest();
-            }}));
-        selfTestBox=new LinearLayout(this);
-        selfTestBox.setOrientation(LinearLayout.VERTICAL);
-        selfTestBox.setVisibility(View.GONE);
-        selfTestTv=tv("",12,SUB,1);
-        selfTestTv.setPadding(dp(4),0,0,dp(8));
-        selfTestBox.addView(selfTestTv);
-        bgInfoTv=tv("",12,SUB,1);
-        bgInfoTv.setPadding(dp(4),0,0,dp(4));
-        selfTestBox.addView(bgInfoTv);
-        lastAlertTv=tv("",12,SUB,1);
-        lastAlertTv.setPadding(dp(4),0,0,dp(8));
-        selfTestBox.addView(lastAlertTv);
-        selfTestBox.addView(menuDivider());
-        // Background test: same sound+popup path as a real alert,
-        // 10 seconds later, so it can be proven with the app closed
-        // and the screen locked.
-        selfTestBox.addView(menuRow("Background test",new View.OnClickListener(){
-            public void onClick(View v){
-                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                if(at>0) showPopup("Test alert in 10 seconds. Close the app and lock the screen now.");
-                else showPopup("Could not schedule the test. Allow exact alarms below.");
-                refreshBgInfo();
-            }}));
-        selfTestBox.addView(menuDivider());
-        selfTestBox.addView(menuRow("Notification settings",new View.OnClickListener(){
-            public void onClick(View v){ openNotifSettings(); }}));
-        selfTestBox.addView(menuDivider());
-        selfTestBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
-            public void onClick(View v){ openExactAlarmSettings(); }}));
-        selfTestBox.addView(menuDivider());
-        selfTestBox.addView(menuRow("Battery settings",new View.OnClickListener(){
-            public void onClick(View v){ openBatterySettings(); }}));
-        cardBox.addView(selfTestBox);
+            public void onClick(View v){ openSelfTest(); }}));
         cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Safe",new View.OnClickListener(){
             public void onClick(View v){ openSafe(); }}));
@@ -973,8 +941,73 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(settingsScroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        buildSelfTestPage();
         buildSafePage();
         refreshBgInfo();
+    }
+    // Self-test page: separate page like Safe. Every test and
+    // every phone-setting route lives here, including future
+    // tests (Asif, 22 Dec 2026). Settings outside stays only
+    // Self-test, Safe, Update.
+    void buildSelfTestPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openSettings(); }});
+        head.addView(back);
+        head.addView(tv("Self-test",22,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout resultBox=card();
+        selfTestTv=tv("Checking...",12,SUB,1);
+        selfTestTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        selfTestTv.setLineSpacing(dp(3),1f);
+        resultBox.addView(selfTestTv);
+        resultBox.addView(menuDivider());
+        bgInfoTv=tv("",12,SUB,1);
+        bgInfoTv.setPadding(dp(4),dp(6),dp(4),dp(2));
+        bgInfoTv.setLineSpacing(dp(3),1f);
+        resultBox.addView(bgInfoTv);
+        lastAlertTv=tv("",12,SUB,1);
+        lastAlertTv.setPadding(dp(4),0,dp(4),dp(6));
+        lastAlertTv.setLineSpacing(dp(3),1f);
+        resultBox.addView(lastAlertTv);
+        page.addView(resultBox);
+        LinearLayout actionBox=card();
+        // Background test: same sound+popup path as a real alert,
+        // 10 seconds later, so it can be proven with the app closed
+        // and the screen locked.
+        actionBox.addView(menuRow("Background test",new View.OnClickListener(){
+            public void onClick(View v){
+                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
+                if(at>0) showPopup("Test alert in 10 seconds. Close the app and lock the screen now.");
+                else showPopup("Could not schedule the test. Allow exact alarms below.");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Notification settings",new View.OnClickListener(){
+            public void onClick(View v){ openNotifSettings(); }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
+            public void onClick(View v){ openExactAlarmSettings(); }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Battery settings",new View.OnClickListener(){
+            public void onClick(View v){ openBatterySettings(); }}));
+        page.addView(actionBox);
+        selfTestScroll=new ScrollView(this);
+        selfTestScroll.setBackgroundColor(BLACK);
+        selfTestScroll.setVerticalScrollBarEnabled(false);
+        selfTestScroll.setVisibility(View.GONE);
+        selfTestScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(selfTestScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // Direct routes to the phone settings that decide whether
     // alerts really sound/pop up (audit: no button existed).

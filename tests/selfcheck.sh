@@ -264,18 +264,27 @@ grep -q 'loopMs' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FA
 grep -q 'Date.now() + 20000' server-push/worker/src/index.js || { echo "FAIL heartbeat 20s missing"; exit 1; }
 grep -q 'Date.now() + 10000' server-push/watchdog/src/index.js || { echo "FAIL watchdog 10s missing"; exit 1; }
 echo "PASS v3.40 emergency/DO heartbeat wiring present"
-# v3.41 Settings layout: outside only Self-test/Safe/Update; all
-# tests + phone-setting routes inside Self-test box.
-for pat in 'selfTestBox' 'selfTestBox.addView(menuRow("Background test"' \
-           'selfTestBox.addView(menuRow("Notification settings"' \
-           'selfTestBox.addView(menuRow("Exact alarm settings"' \
-           'selfTestBox.addView(menuRow("Battery settings"'; do
+# v3.42 Settings layout: outside only Self-test/Safe/Update;
+# Self-test opens its own separate page like Safe (never inline),
+# all tests + phone-setting routes inside that page.
+for pat in 'selfTestScroll' 'buildSelfTestPage()' 'openSelfTest()' \
+           'showPanel(selfTestScroll)' \
+           'actionBox.addView(menuRow("Background test"' \
+           'actionBox.addView(menuRow("Notification settings"' \
+           'actionBox.addView(menuRow("Exact alarm settings"' \
+           'actionBox.addView(menuRow("Battery settings"'; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL settings layout missing: $pat"; exit 1; }
 done
+if grep -q 'selfTestBox\|selfTestOpen' android/src/com/asif/abohawa/MainActivity.java; then
+  echo "FAIL inline Self-test expansion is back"; exit 1
+fi
 if grep -q 'cardBox.addView(menuRow("Background test"\|cardBox.addView(menuRow("Notification settings"\|cardBox.addView(menuRow("Exact alarm settings"\|cardBox.addView(menuRow("Battery settings"' android/src/com/asif/abohawa/MainActivity.java; then
   echo "FAIL test rows back outside Self-test"; exit 1
 fi
+grep -A4 'boolean panelOpen=' android/src/com/asif/abohawa/MainActivity.java \
+  | grep -q 'selfTestScroll' \
+  || { echo "FAIL Self-test missing from pull panelOpen guard"; exit 1; }
 # v3.41 audit fixes wiring.
 grep -q 'HEALTHCHECK_PING_URL' server-push/worker/src/index.js || { echo "FAIL healthcheck alias missing"; exit 1; }
 grep -q 'pendingDown' server-push/watchdog/src/index.js || { echo "FAIL watchdog retry missing"; exit 1; }
@@ -289,7 +298,7 @@ grep -q 'thread.isAlive()' android/src/com/asif/abohawa/AlwaysOnService.java || 
 grep -q 'catch (Throwable ignored)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL throwable loop missing"; exit 1; }
 grep -q 'ts: String(Date.now())' server-push/worker/src/index.js || { echo "FAIL control ts missing"; exit 1; }
 grep -q 'ts: String(Date.now())' server-push/watchdog/src/index.js || { echo "FAIL watchdog ts missing"; exit 1; }
-echo "PASS v3.41 settings/audit wiring present"
+echo "PASS v3.42 settings/self-test-page wiring present"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

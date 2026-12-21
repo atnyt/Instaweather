@@ -1,6 +1,6 @@
 {
-  "versionCode": 61,
-  "versionName": "3.41",
+  "versionCode": 62,
+  "versionName": "3.42",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.41: Settings outside only Self-test/Safe/Update, all tests inside Self-test. Full app+server audit fixes, server-off Always-on revival/false-alarm/stale-push guards, email healthcheck ping, watchdog retry, BMD, dedupe per place, route severity."
+  "notes": "v3.42: Self-test now opens its own separate page like Safe; Settings outside only Self-test/Safe/Update; all tests and phone-setting routes inside Self-test page."
 }
