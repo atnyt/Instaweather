@@ -267,8 +267,10 @@ echo "PASS v3.40 emergency/DO heartbeat wiring present"
 # v3.42 Settings layout: outside only Self-test/Safe/Update;
 # Self-test opens its own separate page like Safe (never inline),
 # all tests + phone-setting routes inside that page.
-for pat in 'selfTestScroll' 'buildSelfTestPage()' 'openSelfTest()' \
-           'showPanel(selfTestScroll)' \
+for pat in 'testScroll' 'buildTestPage()' 'openTest()' 'showPanel(testScroll)' \
+           'selfTestScroll' 'buildSelfTestPage()' 'openSelfTest()' \
+           'showPanel(selfTestScroll)' 'cardBox.addView(menuRow("Test"' \
+           'actionBox.addView(menuRow("Self-test"' \
            'actionBox.addView(menuRow("Background test"' \
            'actionBox.addView(menuRow("Notification settings"' \
            'actionBox.addView(menuRow("Exact alarm settings"' \
@@ -298,7 +300,8 @@ grep -q 'thread.isAlive()' android/src/com/asif/abohawa/AlwaysOnService.java || 
 grep -q 'catch (Throwable ignored)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL throwable loop missing"; exit 1; }
 grep -q 'ts: String(Date.now())' server-push/worker/src/index.js || { echo "FAIL control ts missing"; exit 1; }
 grep -q 'ts: String(Date.now())' server-push/watchdog/src/index.js || { echo "FAIL watchdog ts missing"; exit 1; }
-echo "PASS v3.42 settings/self-test-page wiring present"
+grep -q 'setAlarmClock' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL background test alarm-clock missing"; exit 1; }
+echo "PASS v3.43 test-page + background-test alarm-clock wiring present"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

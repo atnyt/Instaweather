@@ -1,6 +1,6 @@
 {
-  "versionCode": 62,
-  "versionName": "3.42",
+  "versionCode": 63,
+  "versionName": "3.43",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.42: Self-test now opens its own separate page like Safe; Settings outside only Self-test/Safe/Update; all tests and phone-setting routes inside Self-test page."
+  "notes": "v3.43: Settings outside Test/Safe/Update, Self-test inside Test page; Background test uses alarm-clock class so it fires screen-off/app-closed instead of waiting for screen-on."
 }

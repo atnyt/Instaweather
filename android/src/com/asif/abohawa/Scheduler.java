@@ -59,16 +59,27 @@ public class Scheduler{
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         long trigger=System.currentTimeMillis()+10*1000;
         boolean ok=false;
+        // User-requested test must fire with screen off / app closed.
+        // setExactAndAllowWhileIdle is quota-limited in Doze (the
+        // 3-minute check chain can exhaust it), so the system deferred
+        // this test until screen-on. setAlarmClock is the critical,
+        // never-adjusted alarm class: system leaves low-power mode to
+        // deliver it. Only this 10-second test uses it, never the
+        // regular chain (that would leave a permanent alarm icon).
         try{
-            if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
-            }else if(Build.VERSION.SDK_INT>=23){
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
-            }else{
-                am.set(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
-            }
+            Intent show=new Intent(ctx,MainActivity.class);
+            PendingIntent showPi=PendingIntent.getActivity(ctx,2004,show,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            am.setAlarmClock(new AlarmManager.AlarmClockInfo(trigger,showPi),pi);
+            ok=true;
         }catch(Exception e){
-            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
+            try{
+                if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+                }else if(Build.VERSION.SDK_INT>=23){
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+                }
+            }catch(Exception e2){}
         }
         if(!ok) return -1;
         ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
