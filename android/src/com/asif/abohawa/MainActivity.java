@@ -1174,7 +1174,7 @@ public class MainActivity extends Activity{
                 final String q=e.toString().trim();
                 if(q.length()<2){ searchResults.removeAllViews(); refreshRecent(); return; }
                 liveRunnable=new Runnable(){public void run(){ searchPlace(true); }};
-                searchHandler.postDelayed(liveRunnable,450);
+                searchHandler.postDelayed(liveRunnable,200);
             }});
         searchInput.setLayoutParams(new LinearLayout.LayoutParams(
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
@@ -1363,10 +1363,43 @@ public class MainActivity extends Activity{
             final JSONArray results=new JSONArray();
             String err=null;
             try{
-                String url="https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6"
-                    +"&accept-language=en&q="+URLEncoder.encode(q,"UTF-8");
-                JSONArray arr=new JSONArray(WeatherEngine.httpGet(url));
-                for(int i=0;i<arr.length();i++) results.put(arr.getJSONObject(i));
+                // Bangladesh first (like Google Maps): BD geocoding, then
+                // global geocoding, then Nominatim BD for small places.
+                String enc=URLEncoder.encode(q,"UTF-8");
+                java.util.LinkedHashMap<String,JSONObject> merged=new java.util.LinkedHashMap<>();
+                String[] urls={
+                    "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en&countryCode=BD",
+                    "https://geocoding-api.open-meteo.com/v1/search?name="+enc+"&count=8&language=en",
+                    "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=bd&accept-language=en&q="+enc};
+                for(String url:urls){
+                    try{
+                        JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
+                        JSONArray arr=root.optJSONArray("results");
+                        if(arr!=null) for(int i=0;i<arr.length();i++){
+                            JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                            String name=o.optString("name","");
+                            double la=o.optDouble("latitude",999), lo=o.optDouble("longitude",999);
+                            if(name.length()==0||la>90||lo>180) continue;
+                            String admin=o.optString("admin2",o.optString("admin1",""));
+                            String country=o.optString("country","");
+                            String disp=name+(admin.length()>0?", "+admin:"")+(country.length()>0?", "+country:"");
+                            JSONObject r=new JSONObject();
+                            r.put("display_name",disp); r.put("lat",la); r.put("lon",lo);
+                            merged.put(name.toLowerCase(Locale.ENGLISH),r);
+                        }
+                    }catch(Exception e){}
+                    try{
+                        JSONArray arr=new JSONArray(WeatherEngine.httpGet(url));
+                        for(int i=0;i<arr.length();i++){
+                            JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                            String disp=o.optString("display_name","");
+                            if(disp.length()==0) continue;
+                            String key=disp.split(",")[0].trim().toLowerCase(Locale.ENGLISH);
+                            if(!merged.containsKey(key)) merged.put(key,o);
+                        }
+                    }catch(Exception e){}
+                }
+                for(JSONObject o:merged.values()){ if(results.length()<8) results.put(o); }
             }catch(Exception e){ err=e.getMessage(); }
             final String ferr=err;
             runOnUiThread(new Runnable(){public void run(){
