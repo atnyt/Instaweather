@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -913,6 +913,7 @@ public class MainActivity extends Activity{
         if(weatherApiStatusTv!=null) weatherApiStatusTv.setText(apiKeyStatusText("WeatherAPI","weatherApiKey","weatherApiStatus"));
         if(openWeatherStatusTv!=null) openWeatherStatusTv.setText(apiKeyStatusText("OpenWeather","openWeatherKey","openWeatherStatus"));
         if(barikoiStatusTv!=null) barikoiStatusTv.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
+        if(xweatherStatusTv!=null) xweatherStatusTv.setText(xweatherStatusText());
     }
     // Safe page: separate page, API key options live here only.
     void buildSafePage(){
@@ -958,6 +959,15 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showBarikoiKeyDialog(bk); }}));
         bk.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(bk);
+        cardBox.addView(menuDivider());
+        final TextView xw=tv(xweatherStatusText(),12,SUB,1);
+        xweatherStatusTv=xw;
+        cardBox.addView(menuRow("Xweather Client ID",new View.OnClickListener(){
+            public void onClick(View v){ showXweatherDialog(xw,false); }}));
+        cardBox.addView(menuRow("Xweather Client Secret",new View.OnClickListener(){
+            public void onClick(View v){ showXweatherDialog(xw,true); }}));
+        xw.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(xw);
         page.addView(cardBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -1037,6 +1047,110 @@ public class MainActivity extends Activity{
         }
         b.setNegativeButton("Cancel",null);
         b.show();
+    }
+
+    // Xweather (lightning) credentials: Client ID + Client Secret,
+    // stored only in this phone's private SharedPreferences
+    // ("xweatherClientId" / "xweatherClientSecret"), never uploaded.
+    // Status check only for now - no lightning alerts yet. Saving the
+    // second of the pair tests both once against the lightning
+    // endpoint (limit=1) so the Safe line shows working / not
+    // accepted right away. No strikes nearby still means working.
+    String xweatherStatusText(){
+        boolean hasId=pr.getString("xweatherClientId","").length()>0;
+        boolean hasSecret=pr.getString("xweatherClientSecret","").length()>0;
+        if(!hasId&&!hasSecret) return "Xweather: off (optional, for lightning)";
+        if(!hasId) return "Xweather: Client ID needed";
+        if(!hasSecret) return "Xweather: Client Secret needed";
+        String st=pr.getString("xweatherStatus","");
+        if("ok".equals(st)) return "Xweather: working";
+        if("401".equals(st)) return "Xweather: ID/secret not accepted";
+        if("429".equals(st)) return "Xweather: limit used";
+        if(st!=null&&st.length()>0) return "Xweather: not answering";
+        return "Xweather: on, not checked yet";
+    }
+    void showXweatherDialog(final TextView status,final boolean secret){
+        final String pref=secret?"xweatherClientSecret":"xweatherClientId";
+        final String label=secret?"Xweather Client Secret":"Xweather Client ID";
+        final EditText input=new EditText(this);
+        input.setHint(pr.getString(pref,"").length()>0
+            ?"Saved - paste a new one to replace":"Paste your "+label);
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle(label);
+        b.setMessage("For lightning alerts. It stays on this phone only and is never uploaded.");
+        b.setView(input);
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                String key=input.getText().toString().trim();
+                if(key.length()<8){ showPopup("Looks too short"); return; }
+                pr.edit().putString(pref,key).remove("xweatherStatus").apply();
+                showPopup(label+" saved");
+                if(pr.getString("xweatherClientId","").length()>0
+                        &&pr.getString("xweatherClientSecret","").length()>0){
+                    status.setText("Xweather: checking...");
+                    new Thread(new Runnable(){public void run(){
+                        xweatherCheck();
+                        runOnUiThread(new Runnable(){public void run(){
+                            status.setText(xweatherStatusText());
+                        }});
+                    }}).start();
+                }else{
+                    status.setText(xweatherStatusText());
+                }
+            }});
+        if(pr.getString(pref,"").length()>0){
+            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
+                public void onClick(DialogInterface d,int w){
+                    pr.edit().remove(pref).remove("xweatherStatus").apply();
+                    status.setText(xweatherStatusText());
+                    showPopup(label+" removed");
+                }});
+        }
+        b.setNegativeButton("Cancel",null);
+        b.show();
+    }
+    // One lightning query (limit=1) purely to verify the saved pair.
+    void xweatherCheck(){
+        String id=pr.getString("xweatherClientId","");
+        String secret=pr.getString("xweatherClientSecret","");
+        if(id.length()==0||secret.length()==0) return;
+        try{
+            double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
+            String url="https://data.api.xweather.com/lightning/closest?p="
+                +lat+","+lon+"&radius=25km&limit=1&format=json"
+                +"&client_id="+URLEncoder.encode(id,"UTF-8")
+                +"&client_secret="+URLEncoder.encode(secret,"UTF-8");
+            JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
+            if(root.optBoolean("success",false)){
+                pr.edit().putString("xweatherStatus","ok").apply();
+                return;
+            }
+            JSONObject err=root.optJSONObject("error");
+            String code=err!=null?err.optString("code",""):"";
+            // warn_no_data = pair accepted, just no strikes nearby.
+            if(code.contains("warn_no_data")){
+                pr.edit().putString("xweatherStatus","ok").apply();
+            }else if(code.contains("invalid")||code.contains("unauthorized")
+                    ||code.contains("auth")){
+                pr.edit().putString("xweatherStatus","401").apply();
+            }else if(code.contains("maxhits")||code.contains("limit")){
+                pr.edit().putString("xweatherStatus","429").apply();
+            }else{
+                pr.edit().putString("xweatherStatus","err").apply();
+            }
+        }catch(Exception e){
+            String m=e.getMessage()==null?"":e.getMessage();
+            String st=(m.contains("401")||m.contains("403"))?"401"
+                :(m.contains("429")?"429":"err");
+            pr.edit().putString("xweatherStatus",st).apply();
+        }
     }
 
     // Barikoi key entry: Bangladesh place search. Stored only in this

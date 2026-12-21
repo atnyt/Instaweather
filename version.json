@@ -1,6 +1,6 @@
 {
-  "versionCode": 48,
-  "versionName": "3.28",
+  "versionCode": 49,
+  "versionName": "3.29",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.28: Living moon in the Salat panel - real phase shape with maria and a soft breathing glow, more accurate percent, and a Full Moon / New Moon evening notification once per event."
+  "notes": "v3.29: Safe now has Xweather Client ID and Client Secret rows for lightning, with a working / not accepted status check. Lightning alerts come next."
 }

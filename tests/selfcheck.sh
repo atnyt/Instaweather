@@ -63,6 +63,16 @@ for pat in 'moonEventCheck' 'moonNotifyKind' 'moonFullKey' 'moonNewKey' \
 done
 echo "PASS moon wiring present"
 
+# Xweather v3.29 wiring: Safe ID/secret rows, status check only.
+for pat in 'Xweather Client ID' 'Xweather Client Secret' \
+           'xweatherClientId' 'xweatherClientSecret' 'xweatherStatus' \
+           'data.api.xweather.com/lightning/closest' 'warn_no_data' \
+           'xweatherStatusText()' 'showXweatherDialog'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL xweather wiring missing: $pat"; exit 1; }
+done
+echo "PASS xweather Safe wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
