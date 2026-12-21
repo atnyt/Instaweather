@@ -385,9 +385,9 @@ public class SelfCheck{
         // agreed sky from key-API votes.
         Method gCap=we.getDeclaredMethod("googleUnderCap",int.class);
         gCap.setAccessible(true);
-        ok((Boolean)gCap.invoke(null,0)&&(Boolean)gCap.invoke(null,89)
-           &&!(Boolean)gCap.invoke(null,90)&&!(Boolean)gCap.invoke(null,100),
-           "google daily guard stops at 90 of 100");
+        ok((Boolean)gCap.invoke(null,0)&&(Boolean)gCap.invoke(null,44)
+           &&!(Boolean)gCap.invoke(null,45)&&!(Boolean)gCap.invoke(null,100),
+           "google daily guard stops at 45 (server shares demo quota)");
         Method gFog=we.getDeclaredMethod("googleFogFlag",String.class,double.class);
         gFog.setAccessible(true);
         ok((Boolean)gFog.invoke(null,"CLEAR",500.0)
@@ -466,6 +466,58 @@ public class SelfCheck{
         ok((Long)njLat.invoke(null,false)==0L
            &&(Long)njLat.invoke(null,true)==10L*60*1000,
            "net job armed offline instant, online pending");
+
+        // v3.36 server sync + dedupe pure logic (PushReceiver).
+        Class<?> push=Class.forName("com.asif.abohawa.PushReceiver");
+        Method sup=push.getDeclaredMethod("serverSuppresses",
+            long.class,long.class);
+        sup.setAccessible(true);
+        long tNow=now*1000;
+        ok((Boolean)sup.invoke(null,tNow-3600*1000L,tNow)
+           &&!(Boolean)sup.invoke(null,tNow-2*3600*1000L,tNow)
+           &&!(Boolean)sup.invoke(null,tNow-3*3600*1000L,tNow)
+           &&!(Boolean)sup.invoke(null,0L,tNow)
+           &&(Boolean)sup.invoke(null,tNow+60*1000L,tNow)
+           &&!(Boolean)sup.invoke(null,tNow+3600*1000L,tNow),
+           "server alert suppresses local same type for 2h only");
+        Method keys=push.getDeclaredMethod("serverLocalKeys",String.class);
+        keys.setAccessible(true);
+        String[] rainKeys=(String[])keys.invoke(null,"rain");
+        ok(rainKeys.length==3&&rainKeys[0].equals("rain_start")
+           &&rainKeys[1].equals("rain_now"),
+           "server rain maps to local rain keys");
+        String[] thKeys=(String[])keys.invoke(null,"Thunderstorm");
+        ok(thKeys.length==1&&thKeys[0].equals("thunder"),
+           "server thunderstorm maps to thunder");
+        ok(((String[])keys.invoke(null,"lightning")).length==1
+           &&((String[])keys.invoke(null,"fog")).length==2
+           &&((String[])keys.invoke(null,"unknown_thing")).length==0
+           &&((String[])keys.invoke(null,"")).length==0,
+           "server type mapping lightning/fog/unknown");
+        Method fromId=push.getDeclaredMethod("typeFromAlertId",String.class);
+        fromId.setAccessible(true);
+        ok("rain_start".equals(fromId.invoke(null,"rain_start:1718000000"))
+           &&"rain".equals(fromId.invoke(null,"rain-1718000000"))
+           &&"thunder".equals(fromId.invoke(null,"thunder_1718000000")),
+           "alert type parsed from alertId");
+        Method body=push.getDeclaredMethod("syncBody",
+            double.class,double.class,String.class);
+        body.setAccessible(true);
+        String sb=(String)body.invoke(null,23.5596,90.5268,"tok:abc");
+        ok(sb.equals("{\"lat\":23.559600,\"lon\":90.526800,\"token\":\"tok:abc\"}"),
+           "sync body lat/lon/token json");
+        Method due=push.getDeclaredMethod("syncDue",long.class,long.class,
+            double.class,double.class,double.class,double.class,boolean.class);
+        due.setAccessible(true);
+        ok((Boolean)due.invoke(null,tNow,tNow,23.56,90.53,23.56,90.53,true)
+           &&!(Boolean)due.invoke(null,tNow+5*60*1000L,tNow,
+                23.56,90.53,23.56,90.53,false)
+           &&(Boolean)due.invoke(null,tNow+11*60*1000L,tNow,
+                23.56,90.53,23.56,90.53,false)
+           &&(Boolean)due.invoke(null,tNow+60*1000L,tNow,
+                23.60,90.53,23.56,90.53,false)
+           &&(Boolean)due.invoke(null,tNow,0L,23.56,90.53,0.0,0.0,false),
+           "sync throttle 10min same place, moved/forced goes");
 
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);

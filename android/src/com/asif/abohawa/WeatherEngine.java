@@ -477,7 +477,7 @@ public class WeatherEngine {
         return answered<4;
     }
 
-    // ---- Lightning alerts (Xweather, keys saved by the user in Safe) ----
+    // ---- Lightning alerts (Xweather; v3.36 server-only, app polling OFF) ----
     // Free plan: 15,000 accesses/month and the lightning endpoint costs
     // 10x, so one poll is 10 accesses and the whole month allows about
     // 1,500 polls. Polling all day would burn that in days, so the app
@@ -489,6 +489,11 @@ public class WeatherEngine {
     // another 10 accesses. Alert: a real strike within 15 km, deduped
     // 20 minutes by the normal alert path (popup + sound, Emergency).
     static final int LIGHTNING_MONTH_CAP=1300;
+    // v3.36: lightning polling OFF in the app; the server polls
+    // Xweather and pushes. The code below stays as a dormant
+    // fallback (flip this one flag to re-enable), but no poll
+    // runs and no Xweather quota is spent from the phone.
+    static final boolean LIGHTNING_POLLING=false;
     // 2 = thunderstorm now or within 2 hours, 1 = rain risk only.
     static int lightningRiskLevel(int code,boolean thunderNext,
             boolean nowRaining,int rainProbNext,int minutelyProb,double gustNext){
@@ -598,6 +603,7 @@ public class WeatherEngine {
     static Alert lightningAlert(Context ctx,double lat,double lon,int code,
             boolean thunderNext,boolean nowRaining,int rainProbNext,
             int minutelyProb,double gustNext){
+        if(!LIGHTNING_POLLING) return null; // server-only (v3.36)
         try{
             SharedPreferences pr=p(ctx);
             String id=pr.getString("xweatherClientId","");
@@ -796,11 +802,12 @@ public class WeatherEngine {
     }
     // ---- v3.32 Google Demo Key (optional, Safe: googleDemoKey) ----
     // Free Maps Demo Key: 100 calls/day per API, no billing. The app
-    // guards itself at 90/day per API (Weather and Places counted
+    // guards itself at 45/day per API (v3.36: the server shares the
+    // same demo quota; Weather and Places counted
     // separately) and always falls back to the existing sources, so
     // the demo limit or Google ending the demo never breaks weather
     // or search. Key stays only in this phone's private prefs.
-    static final int GOOGLE_DAY_CAP=90;
+    static final int GOOGLE_DAY_CAP=45;
     static boolean googleUnderCap(int count){ return count<GOOGLE_DAY_CAP; }
     static String googleDayKey(long now){
         return new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH).format(new Date(now));
@@ -1004,7 +1011,10 @@ public class WeatherEngine {
         ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
           .remove("lastPrecip").remove("stableCode").remove("stableAt").remove("lastAqi").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
         for(String k:pr.getAll().keySet())
-            if(k.startsWith("alert_")||k.startsWith("alertsev_")) ed.remove(k);
+            if(k.startsWith("alert_")||k.startsWith("alertsev_")
+               ||k.startsWith("serverAlert_")) ed.remove(k);
+        ed.remove("serverAlertId").remove("serverAlertType")
+          .remove("serverAlertAt").remove("serverAlertDelivered");
     }
     static boolean movedFar(SharedPreferences pr,double lat,double lon){
         if(!pr.contains("lat")) return true;
@@ -1030,6 +1040,7 @@ public class WeatherEngine {
             .putBoolean("manualPlace",false);
         if(far) resetWeatherState(pr,ed);
         ed.apply();
+        PushReceiver.syncAsync(ctx,true,false); // place change -> server
     }
     // Slow reverse-geocode, run AFTER weather is already shown.
     public static void updatePlaceName(Context ctx,double lat,double lon){
@@ -1058,6 +1069,7 @@ public class WeatherEngine {
             .putBoolean("manualPlace",true);
         if(far) resetWeatherState(pr,ed);
         ed.apply();
+        PushReceiver.syncAsync(ctx,true,false); // place change -> server
     }
     // 64 districts: Bangla name, HQ lat, HQ lon (fallback when reverse geocode fails)
     static final Object[][] DISTRICTS={
@@ -1644,6 +1656,8 @@ public class WeatherEngine {
             SharedPreferences pr=p(ctx);
             long now=System.currentTimeMillis();
             if(now-pr.getLong("lastOfflineAlert",0)<2*3600*1000L) return;
+            if(PushReceiver.serverSuppresses(
+                    pr.getLong("serverAlertAt",0),now)) return;
             String body=null;
             String rc=routeExpired(pr,now)?"":pr.getString("routeCache","");
             if(rc.length()>0){
@@ -1997,10 +2011,14 @@ public class WeatherEngine {
             boolean nowRaining=isRainCode(code)||precip>=0.1;
 
             List<Alert> alerts=new ArrayList<>();
-            // Real lightning within 15 km (Xweather, risk-gated poll).
-            Alert lightning=lightningAlert(ctx,lat,lon,code,thunderNext,
-                nowRaining,rainProbNext,minutelyProbNext,gustNext);
-            if(lightning!=null) alerts.add(lightning);
+            // Lightning: server-only since v3.36 (no phone polling;
+            // the server push carries the strike alert, and the
+            // dedupe below suppresses a same-type local duplicate).
+            if(LIGHTNING_POLLING){
+                Alert lightning=lightningAlert(ctx,lat,lon,code,thunderNext,
+                    nowRaining,rainProbNext,minutelyProbNext,gustNext);
+                if(lightning!=null) alerts.add(lightning);
+            }
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
@@ -2053,6 +2071,11 @@ public class WeatherEngine {
             List<Alert> fresh=new ArrayList<>();
             long now=System.currentTimeMillis();
             for(Alert a:alerts){
+                // Server already alerted this type within 2 hours:
+                // local copy suppressed. No server alert -> the
+                // local alert below is the backup and still fires.
+                if(PushReceiver.serverSuppresses(
+                        pr.getLong("serverAlert_"+a.key,0),now)) continue;
                 long window=("rain_start".equals(a.key)||"temp_swing".equals(a.key))
                     ?6*3600*1000L:"lightning".equals(a.key)?20*60*1000L:2*3600*1000L;
                 long lastT=pr.getLong("alert_"+a.key,0);

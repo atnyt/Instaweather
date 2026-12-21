@@ -295,6 +295,7 @@ public class MainActivity extends Activity{
         WeatherEngine.ensureChannel(this);
         PushReceiver.ensureChannel(this);
         if(pr.getString("fcmToken","").length()==0) PushReceiver.register(this);
+        else PushReceiver.syncAsync(this,false,false); // app open -> server
         requestPerms();
         Scheduler.schedule(this);
 
@@ -419,6 +420,7 @@ public class MainActivity extends Activity{
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
+        PushReceiver.syncAsync(this,false,false); // app open -> server
         NetJobService.schedule(this); // arm net-return job if offline
         autoRefreshIfStale();
         if(content!=null) for(int i=0;i<content.getChildCount();i++){
@@ -1139,23 +1141,23 @@ public class MainActivity extends Activity{
     // Xweather (lightning) credentials: Client ID + Client Secret,
     // stored only in this phone's private SharedPreferences
     // ("xweatherClientId" / "xweatherClientSecret"), never uploaded.
-    // Lightning alerts poll with this pair during storm/rain risk
-    // (WeatherEngine.lightningAlert). Saving the
+    // Lightning is server-only since v3.36: the app does not poll
+    // with this pair (WeatherEngine.LIGHTNING_POLLING=false). Saving the
     // second of the pair tests both once against the lightning
     // endpoint (limit=1) so the Safe line shows working / not
     // accepted right away. No strikes nearby still means working.
     String xweatherStatusText(){
         boolean hasId=pr.getString("xweatherClientId","").length()>0;
         boolean hasSecret=pr.getString("xweatherClientSecret","").length()>0;
-        if(!hasId&&!hasSecret) return "Xweather: off (optional, for lightning)";
+        if(!hasId&&!hasSecret) return "Xweather: off (lightning by server)";
         if(!hasId) return "Xweather: Client ID needed";
         if(!hasSecret) return "Xweather: Client Secret needed";
         String st=pr.getString("xweatherStatus","");
         if(pr.getInt("lightningPollMonth",0)
                 ==WeatherEngine.lightningMonthKey(System.currentTimeMillis())
                 &&pr.getInt("lightningPollCount",0)>=WeatherEngine.LIGHTNING_MONTH_CAP)
-            return "Xweather: working, monthly lightning limit reached";
-        if("ok".equals(st)) return "Xweather: working";
+            return "Xweather: saved (lightning by server, app does not poll)";
+        if("ok".equals(st)) return "Xweather: working (lightning by server)";
         if("401".equals(st)) return "Xweather: ID/secret not accepted";
         if("429".equals(st)) return "Xweather: limit used";
         if(st!=null&&st.length()>0) return "Xweather: not answering";
@@ -1176,7 +1178,7 @@ public class MainActivity extends Activity{
         input.setPadding(dp(16),dp(12),dp(16),dp(12));
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle(label);
-        b.setMessage("For lightning alerts. It stays on this phone only and is never uploaded.");
+        b.setMessage("Lightning alerts come from the server now; the app does not poll. It stays on this phone only and is never uploaded.");
         b.setView(input);
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
@@ -1257,8 +1259,11 @@ public class MainActivity extends Activity{
     String pushStatusText(){
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);
-            return last>0 ? "Server push: token ready, last push received"
-                          : "Server push: token ready, tap to copy";
+            long syncOk=pr.getLong("syncLastOkAt",0);
+            String sync=syncOk>0 ? ", place synced to server"
+                                 : ", place not synced yet";
+            return last>0 ? "Server push: token ready, last push received"+sync
+                          : "Server push: token ready"+sync;
         }
         String err=pr.getString("fcmError","");
         if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry";

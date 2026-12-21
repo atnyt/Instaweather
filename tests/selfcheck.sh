@@ -87,7 +87,7 @@ if grep -A2 'radius=15km' android/src/com/asif/abohawa/WeatherEngine.java \
      | grep -q 'httpGetRetry'; then
   echo "FAIL lightning poll must not retry"; exit 1
 fi
-grep -q 'monthly lightning limit reached' \
+grep -q 'lightning by server' \
   android/src/com/asif/abohawa/MainActivity.java \
   || { echo "FAIL lightning cap status missing in Safe"; exit 1; }
 echo "PASS lightning wiring present"
@@ -128,7 +128,7 @@ for pat in 'Google Demo Key' 'googleDemoKey' 'googleStatusText()' \
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL google wiring missing in MainActivity: $pat"; exit 1; }
 done
-for pat in 'GOOGLE_DAY_CAP=90' 'googleCallAllowed' 'googleSkyFetch' \
+for pat in 'GOOGLE_DAY_CAP=45' 'googleCallAllowed' 'googleSkyFetch' \
            'weather.googleapis.com/v1/currentConditions:lookup' \
            'googleWeatherCalls' 'httpGooglePlaces' 'googleAgreedSky' \
            'googleFogFlag'; do
@@ -195,6 +195,31 @@ if grep -rEn 'AIza[0-9A-Za-z_-]{20,}' android/src/ server-push/ ; then
   echo "FAIL Google API key in source"; exit 1
 fi
 echo "PASS server push wiring present"
+
+# Server sync + dedupe v3.36 wiring: silent loc push, /sync on
+# open/place/token, alertId dedupe, lightning off, google 45.
+for pat in 'instaweather-push.pallobhasan62.workers.dev/sync' \
+           'x-app-secret' 'syncAsync' 'serverAlertId' \
+           'serverSuppresses' 'fcmLastLocAt' '"loc"' \
+           'recordServerAlert' 'syncBody' 'liveLastKnown'; do
+  grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
+    || { echo "FAIL sync wiring missing in PushReceiver: $pat"; exit 1; }
+done
+for pat in 'PushReceiver.syncAsync(ctx,true,false)' \
+           'serverAlert_' 'LIGHTNING_POLLING=false' \
+           'if(!LIGHTNING_POLLING) return null' 'GOOGLE_DAY_CAP=45'; do
+  grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL sync wiring missing in WeatherEngine: $pat"; exit 1; }
+done
+# Lightning poll call must stay behind the OFF flag.
+grep -B2 'Alert lightning=lightningAlert' \
+  android/src/com/asif/abohawa/WeatherEngine.java \
+  | grep -q 'if(LIGHTNING_POLLING)' \
+  || { echo "FAIL lightning poll not gated by LIGHTNING_POLLING"; exit 1; }
+grep -q 'PushReceiver.syncAsync(this,false,false)' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL app-open sync missing in MainActivity"; exit 1; }
+echo "PASS server sync/dedupe v3.36 wiring present"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
