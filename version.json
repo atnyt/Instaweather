@@ -1,6 +1,6 @@
 {
-  "versionCode": 57,
-  "versionName": "3.37",
+  "versionCode": 58,
+  "versionName": "3.38",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.37: Safe now shows the exact sync time, last push time and last silent wake time, so the silent location wake can be proven on the phone."
+  "notes": "v3.38: Safe key dialogs now have a COPY button (Rainbow, WeatherAPI, OpenWeather, Barikoi, Xweather ID/secret, Google Demo Key) so a saved key can be copied and pasted into Cloudflare secrets yourself. Keys are never shown on screen."
 }

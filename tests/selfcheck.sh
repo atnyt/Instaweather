@@ -221,6 +221,17 @@ grep -q 'PushReceiver.syncAsync(this,false,false)' \
   || { echo "FAIL app-open sync missing in MainActivity"; exit 1; }
 echo "PASS server sync/dedupe v3.36 wiring present"
 
+# Safe Copy button v3.38 wiring: every key dialog copyable.
+for pat in 'keyDialogView' 'setText("COPY")' 'newPlainText(label,saved)' \
+           'keyDialogView(input,pref,label' \
+           'keyDialogView(input,"googleDemoKey"' \
+           'keyDialogView(input,"barikoiKey"' \
+           'keyDialogView(input,"rainbowKey"'; do
+  grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL copy wiring missing: $pat"; exit 1; }
+done
+echo "PASS safe copy wiring present"
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

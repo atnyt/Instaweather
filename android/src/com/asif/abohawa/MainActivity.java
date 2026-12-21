@@ -1094,6 +1094,46 @@ public class MainActivity extends Activity{
         if(st!=null&&st.length()>0) return label+": not answering";
         return label+": on, not checked yet";
     }
+
+    // Copy/Remove row inside Safe key dialogs (v3.38): lets the
+    // saved key be copied for pasting into Cloudflare secrets
+    // himself, without ever showing it on screen or in chat.
+    View keyDialogView(EditText input,final String pref,
+            final String label,final Runnable removeAction,
+            final android.app.AlertDialog[] holder){
+        final String saved=pr.getString(pref,"");
+        if(saved.length()==0) return input;
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(input);
+        LinearLayout row=new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(16),0,dp(16),dp(4));
+        Button copy=new Button(this);
+        copy.setText("COPY");
+        copy.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                android.content.ClipboardManager cm=
+                    (android.content.ClipboardManager)
+                    getSystemService(CLIPBOARD_SERVICE);
+                if(cm!=null) cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText(label,saved));
+                showPopup(label+" copied");
+            }});
+        row.addView(copy,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        Button rem=new Button(this);
+        rem.setText("REMOVE");
+        rem.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                if(removeAction!=null) removeAction.run();
+                if(holder!=null&&holder[0]!=null) holder[0].dismiss();
+            }});
+        row.addView(rem,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        box.addView(row);
+        return box;
+    }
     void showApiKeyDialog(final TextView status,final String label,
             final String pref,final String statusPref){
         final EditText input=new EditText(this);
@@ -1109,7 +1149,9 @@ public class MainActivity extends Activity{
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle(label+" API key");
         b.setMessage("Optional. Helps Fog/Cloudy accuracy. It stays on this phone only and is never uploaded.");
-        b.setView(input);
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,pref,label,
+            new Runnable(){public void run(){ pr.edit().remove(pref).remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply(); status.setText(apiKeyStatusText(label,pref,statusPref)); showPopup(label+" key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
@@ -1125,17 +1167,8 @@ public class MainActivity extends Activity{
                         status.setText(apiKeyStatusText(label,pref,statusPref));
                     }},12000);
             }});
-        if(pr.getString(pref,"").length()>0){
-            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
-                public void onClick(DialogInterface d,int w){
-                    pr.edit().remove(pref).remove(statusPref)
-                        .remove("extraVoteAt").remove("extraVoteCache").apply();
-                    status.setText(apiKeyStatusText(label,pref,statusPref));
-                    showPopup(label+" key removed");
-                }});
-        }
         b.setNegativeButton("Cancel",null);
-        b.show();
+        holder[0]=b.show();
     }
 
     // Xweather (lightning) credentials: Client ID + Client Secret,
@@ -1179,7 +1212,9 @@ public class MainActivity extends Activity{
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle(label);
         b.setMessage("Lightning alerts come from the server now; the app does not poll. It stays on this phone only and is never uploaded.");
-        b.setView(input);
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,pref,label,
+            new Runnable(){public void run(){ pr.edit().remove(pref).remove("xweatherStatus").remove("lightningLastPollAt").remove("alert_lightning").remove("alertsev_lightning").apply(); status.setText(xweatherStatusText()); showPopup(label+" removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
@@ -1201,18 +1236,8 @@ public class MainActivity extends Activity{
                     status.setText(xweatherStatusText());
                 }
             }});
-        if(pr.getString(pref,"").length()>0){
-            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
-                public void onClick(DialogInterface d,int w){
-                    pr.edit().remove(pref).remove("xweatherStatus")
-                        .remove("lightningLastPollAt").remove("alert_lightning")
-                        .remove("alertsev_lightning").apply();
-                    status.setText(xweatherStatusText());
-                    showPopup(label+" removed");
-                }});
-        }
         b.setNegativeButton("Cancel",null);
-        b.show();
+        holder[0]=b.show();
     }
     // One lightning query (limit=1) purely to verify the saved pair.
     void xweatherCheck(){
@@ -1357,7 +1382,9 @@ public class MainActivity extends Activity{
         b.setMessage("Free key from developers.google.com/maps/demo-key. "
             +"Adds Google Weather and Google place search. "
             +"It stays on this phone only and is never uploaded.");
-        b.setView(input);
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,"googleDemoKey","Google Demo Key",
+            new Runnable(){public void run(){ pr.edit().remove("googleDemoKey").remove("googleStatus").remove("googleVoteAt").remove("googleVoteCache").remove("extraVoteAt").remove("extraVoteCache").remove("searchCache").apply(); status.setText(googleStatusText()); showPopup("Google Demo Key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
@@ -1376,19 +1403,8 @@ public class MainActivity extends Activity{
                     }});
                 }}).start();
             }});
-        if(pr.getString("googleDemoKey","").length()>0){
-            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
-                public void onClick(DialogInterface d,int w){
-                    pr.edit().remove("googleDemoKey").remove("googleStatus")
-                        .remove("googleVoteAt").remove("googleVoteCache")
-                        .remove("extraVoteAt").remove("extraVoteCache")
-                        .remove("searchCache").apply();
-                    status.setText(googleStatusText());
-                    showPopup("Google Demo Key removed");
-                }});
-        }
         b.setNegativeButton("Cancel",null);
-        b.show();
+        holder[0]=b.show();
     }
 
     // Barikoi key entry: Bangladesh place search. Stored only in this
@@ -1409,7 +1425,9 @@ public class MainActivity extends Activity{
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle("Barikoi API key");
         b.setMessage("Makes Bangladesh place search accurate, like Google Maps. It stays on this phone only and is never uploaded.");
-        b.setView(input);
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,"barikoiKey","Barikoi key",
+            new Runnable(){public void run(){ pr.edit().remove("barikoiKey").remove("barikoiStatus").remove("searchCache").apply(); status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus")); showPopup("Barikoi key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 final String key=input.getText().toString().trim();
@@ -1425,17 +1443,8 @@ public class MainActivity extends Activity{
                     }});
                 }}).start();
             }});
-        if(pr.getString("barikoiKey","").length()>0){
-            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
-                public void onClick(DialogInterface d,int w){
-                    pr.edit().remove("barikoiKey").remove("barikoiStatus")
-                        .remove("searchCache").apply();
-                    status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
-                    showPopup("Barikoi key removed");
-                }});
-        }
         b.setNegativeButton("Cancel",null);
-        b.show();
+        holder[0]=b.show();
     }
     void showRainbowKeyDialog(final TextView status){
         final EditText input=new EditText(this);
@@ -1451,7 +1460,9 @@ public class MainActivity extends Activity{
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle("Rainbow API key");
         b.setMessage("Paste your key. It stays on this phone only and is never uploaded.");
-        b.setView(input);
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,"rainbowKey","Rainbow key",
+            new Runnable(){public void run(){ pr.edit().remove("rainbowKey").remove("rainbowCacheAt").remove("rainbowCache").remove("rainbowStatus").remove("rainbowStatusAt").apply(); status.setText(rainbowStatusText()); showPopup("Rainbow key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
@@ -1468,18 +1479,8 @@ public class MainActivity extends Activity{
                         status.setText(rainbowStatusText());
                     }},12000);
             }});
-        if(pr.getString("rainbowKey","").length()>0){
-            b.setNeutralButton("Remove",new DialogInterface.OnClickListener(){
-                public void onClick(DialogInterface d,int w){
-                    pr.edit().remove("rainbowKey")
-                        .remove("rainbowCacheAt").remove("rainbowCache")
-                        .remove("rainbowStatus").remove("rainbowStatusAt").apply();
-                    status.setText(rainbowStatusText());
-                    showPopup("Rainbow key removed");
-                }});
-        }
         b.setNegativeButton("Cancel",null);
-        b.show();
+        holder[0]=b.show();
     }
     // Prayer times for the saved location, refreshed daily (cache key =
     // date + place). Aladhan Karachi method, Hanafi Asr (Bangladesh
