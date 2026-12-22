@@ -786,6 +786,10 @@ public class MainActivity extends Activity{
         else if(hb>0)
             sb.append("\nAlways-on: not fresh, heartbeat ").append(age).append("s ago");
         else sb.append("\nAlways-on: off");
+        sb.append("\nWake lock: ").append(pr.getBoolean(
+            "alwaysOnWakeLockHeld",false)?"held":"not held");
+        sb.append("\nHeartbeats: ").append(
+            pr.getLong("alwaysOnHeartbeatCount",0));
         channelStatusTv.setText(sb.toString());
     }
     // One tap to the exact Always-on channel page. The app
@@ -834,11 +838,14 @@ public class MainActivity extends Activity{
             +"channel ON, Alerts channel ON, heartbeat fresh.\n"
             +"5. Tap Send test alert. It must arrive with sound.\n"
             +"6. Remove the app, lock the screen, wait 5 minutes. "
+            +"Do not touch the screen during the wait. "
             +"Open the app and check this page: heartbeat must "
             +"still be fresh.\n\n"
             +"Pass only if all three are true: panel note visible, "
             +"heartbeat fresh, test alert arrived.\n\n"
-            +"Limit: panel note uses a little battery/screen space, "
+            +"Wake lock is held and heartbeat runs every 20 seconds "
+            +"while Always-on is on.\n\n"
+            +"Limit: panel note and wake lock use battery, "
             +"and this phone may still freeze "
             +"the service. This test is the proof.",13,SUB,1);
         body.setPadding(dp(4),dp(6),dp(4),dp(6));
@@ -852,11 +859,11 @@ public class MainActivity extends Activity{
         statusBox.addView(channelStatusTv);
         page.addView(statusBox);
         LinearLayout actionBox=card();
-        actionBox.addView(menuRow("Start Always-on (10 min test)",new View.OnClickListener(){
+        actionBox.addView(menuRow("Start Always-on (5 min test)",new View.OnClickListener(){
             public void onClick(View v){
                 AlwaysOnService.startTest(MainActivity.this,
-                    System.currentTimeMillis()+10*60*1000L);
-                showPopup("Always-on started for 10 minutes. Check the panel note, then remove and lock.");
+                    System.currentTimeMillis()+6*60*1000L);
+                showPopup("Always-on started. Check the panel note, send test alert, then remove and lock for 5 minutes.");
                 refreshChannelStatus();
             }}));
         actionBox.addView(menuDivider());

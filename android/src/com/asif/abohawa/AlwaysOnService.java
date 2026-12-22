@@ -50,11 +50,15 @@ public class AlwaysOnService extends Service {
     static final int NOTIF_ID = 777;
     static final long LOOP_MS = 3 * 60 * 1000L;
     static final long MAX_MS = 48 * 3600 * 1000L;
-    static final long HEARTBEAT_FRESH_MS = 7 * 60 * 1000L;
+    static final long HEARTBEAT_FRESH_MS = 90 * 1000L;
+    static final long HEARTBEAT_MS = 20 * 1000L;
+    static final long WAKELOCK_MS = 10 * 60 * 1000L;
     private volatile boolean running = false;
     private volatile int generation = 0;
     private Thread thread;
     private Thread bgBeatThread;
+    private Thread heartbeatThread;
+    private PowerManager.WakeLock wakeLock;
     private BroadcastReceiver screenReceiver;
 
     public static void start(Context ctx) { start(ctx, "server"); }
@@ -115,9 +119,58 @@ public class AlwaysOnService extends Service {
                 System.currentTimeMillis());
     }
     static void beat(Context ctx) {
-        try { prefs(ctx).edit().putLong("alwaysOnHeartbeatAt",
-            System.currentTimeMillis()).apply(); }
+        try {
+            SharedPreferences pr = prefs(ctx);
+            pr.edit().putLong("alwaysOnHeartbeatAt",
+                System.currentTimeMillis())
+                .putLong("alwaysOnHeartbeatCount",
+                    pr.getLong("alwaysOnHeartbeatCount", 0) + 1)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+    // Continuous partial wake lock while Always-on runs: a
+    // foreground service alone does not keep the CPU awake
+    // with the screen off, and the old code released the lock
+    // across the 3-minute sleep. Held (renewed by the 20s
+    // heartbeat thread) only while the bounded emergency/test
+    // window or a known server outage keeps Always-on on;
+    // released on destroy/loop end. Battery cost is the price.
+    private synchronized void holdWakeLock() {
+        if (!running) return;
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(
+                    Context.POWER_SERVICE);
+                if (pm == null) return;
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "abohawa:alwayson-continuous");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) wakeLock.acquire(WAKELOCK_MS);
+            prefs(this).edit().putBoolean("alwaysOnWakeLockHeld",
+                wakeLock.isHeld()).apply();
+        } catch (Exception ignored) {}
+    }
+    private synchronized void releaseWakeLock() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); }
         catch (Exception ignored) {}
+        try { prefs(this).edit().putBoolean("alwaysOnWakeLockHeld", false).apply(); }
+        catch (Exception ignored) {}
+    }
+    private void startHeartbeatThread() {
+        if (heartbeatThread != null && heartbeatThread.isAlive()) return;
+        final Context app = getApplicationContext();
+        final int gen = generation;
+        heartbeatThread = new Thread(new Runnable() { public void run() {
+            while (running && gen == generation) {
+                holdWakeLock();
+                beat(app);
+                try { Thread.sleep(HEARTBEAT_MS); }
+                catch (InterruptedException e) { break; }
+            }
+        }});
+        heartbeatThread.start();
     }
 
     private static void launch(Context ctx) {
@@ -143,7 +196,8 @@ public class AlwaysOnService extends Service {
         prefs(ctx).edit().putBoolean("alwaysOn", false).apply();
     }
 
-    // Battery/load: no wakelock held between checks; low battery
+    // Battery/load: continuous wake lock held while on (see
+    // holdWakeLock); low battery
     // (<20%, not charging) stretches the loop 3 -> 5 minutes.
     static long loopMs(Context ctx) {
         try {
@@ -213,6 +267,7 @@ public class AlwaysOnService extends Service {
         // running=true with a dead thread = zombie service).
         if (!running || thread == null || !thread.isAlive()) {
             running = true;
+            holdWakeLock();
             beat(this); // loop (re)start heartbeat; loop beats too
             final int gen = ++generation;
             final int sid = startId;
@@ -221,9 +276,8 @@ public class AlwaysOnService extends Service {
                 long started = System.currentTimeMillis();
                 while (running && gen == generation) {
                     beat(app);
-                    // Short wakelock only while this iteration's
-                    // health + weather check runs; never held
-                    // across the sleep (battery).
+                    // Iteration wakelock (the continuous lock
+                    // above already covers the sleep too).
                     PowerManager.WakeLock wl = null;
                     try {
                         PowerManager pm = (PowerManager) app
@@ -284,12 +338,15 @@ public class AlwaysOnService extends Service {
                 // a stale thread must not kill a newer service.
                 if (gen == generation) {
                     running = false;
+                    releaseWakeLock();
                     prefs(app).edit().putBoolean("alwaysOn", false).apply();
                     stopSelf(sid);
                 }
             }});
             thread.start();
+            startHeartbeatThread();
         }
+        if (running) { holdWakeLock(); startHeartbeatThread(); }
         return START_STICKY;
     }
 
@@ -361,6 +418,8 @@ public class AlwaysOnService extends Service {
             screenReceiver = null;
         }
         if (bgBeatThread != null) bgBeatThread.interrupt();
+        if (heartbeatThread != null) heartbeatThread.interrupt();
+        releaseWakeLock();
         generation++; // invalidate any loop thread still in check()
         running = false;
         if (thread != null) thread.interrupt();

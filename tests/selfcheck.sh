@@ -382,7 +382,7 @@ echo "PASS separate remove/screen tests v3.49 wiring present"
 for pat in 'Panel Always-on test' 'buildChannelPage()' 'openChannelTest()' \
            'ACTION_CHANNEL_NOTIFICATION_SETTINGS' 'EXTRA_CHANNEL_ID' \
            'refreshChannelStatus()' 'Send test alert' \
-           'Start Always-on (10 min test)'; do
+           'Start Always-on (5 min test)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL v3.50 channel wiring missing: $pat"; exit 1; }
 done
@@ -392,4 +392,11 @@ for pat in 'alwayson_panel' 'IMPORTANCE_LOW' 'setOngoing(true)' 'VISIBILITY_PUBL
   grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL panel always-on wiring missing: $pat"; exit 1; }
 done
 echo "PASS panel always-on v3.51 wiring present"
+for pat in 'HEARTBEAT_MS = 20 * 1000L' 'holdWakeLock' 'releaseWakeLock' 'alwayson-continuous' 'alwaysOnHeartbeatCount' 'startHeartbeatThread'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL wake lock wiring missing: $pat"; exit 1; }
+done
+for pat in 'Start Always-on (5 min test)' 'Wake lock: ' 'Heartbeats: '; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL 5min test wiring missing: $pat"; exit 1; }
+done
+echo "PASS wake lock + 20s heartbeat + 5min test v3.52 wiring present"
 echo "ALL_SELFCHECKS_OK"

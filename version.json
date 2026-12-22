@@ -1,6 +1,6 @@
 {
-  "versionCode": 71,
-  "versionName": "3.51",
+  "versionCode": 72,
+  "versionName": "3.52",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.51: Panel Always-on. Always-on now keeps a visible silent panel notification like Telegram (new IMPORTANCE_LOW channel, ongoing, public) instead of the hidden minimum channel. Panel Always-on test inside Test: start 10 minutes, check panel note, send test alert, remove app, lock screen 5 minutes, heartbeat must stay fresh. Limit: phone test is the proof; no all-night guarantee."
+  "notes": "v3.52: Continuous wake lock + 20s heartbeat while Always-on runs (foreground service alone does not keep CPU awake screen-off; old code released the lock across the 3-minute sleep). Panel Always-on test shortened: 5-minute remove+lock wait (6-minute window so expiry does not fake a fail), status shows wake lock held + heartbeat count, fresh now means <90s. Limit: battery cost while on; host kill still possible, phone test is the proof."
 }
