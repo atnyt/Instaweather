@@ -1571,6 +1571,8 @@ public class MainActivity extends Activity{
                 t.setText(label+": "+(now?"ON":"OFF"));
                 sw.setText(now?"\u25CF ON":"\u25CB OFF");
                 sw.setTextColor(now?Color.WHITE:SUB);
+                if(now&&"sysScreenOffSound".equals(prefKey))
+                    PendingAlerts.releaseHeldAsync(MainActivity.this);
                 showPopup(label+" "+(now?"ON":"OFF")
                     +(now?"":" - hudai run hobe na"));
             }});
@@ -1597,6 +1599,8 @@ public class MainActivity extends Activity{
         actionBox.addView(toggleRow("Screen-off check","sysScreenOff"));
         actionBox.addView(menuDivider());
         actionBox.addView(toggleRow("Prefetch system","sysPrefetch"));
+        actionBox.addView(menuDivider());
+        actionBox.addView(toggleRow("Screen-off sound","sysScreenOffSound"));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){ openSelfTest(); }}));

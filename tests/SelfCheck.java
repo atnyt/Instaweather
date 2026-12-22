@@ -739,6 +739,25 @@ public class SelfCheck{
            "hold sev2 buzzes after max hold 15min");
         ok((Boolean)he.invoke(null,1,false,false,pt0,pt0),
            "no-hold sev1 shows at once");
+        // v3.71 Screen-off sound toggle pure tests.
+        Method ph=pa.getDeclaredMethod("prefetchHold",boolean.class);
+        ph.setAccessible(true);
+        ok(!(Boolean)ph.invoke(null,true),
+           "screen-off sound ON prefetch no hold v3.71");
+        ok((Boolean)ph.invoke(null,false),
+           "screen-off sound OFF prefetch hold v3.71");
+        Method he2=pa.getDeclaredMethod("holdEligible",
+            int.class,boolean.class,boolean.class,long.class,
+            long.class,boolean.class);
+        he2.setAccessible(true);
+        ok((Boolean)he2.invoke(null,2,true,false,pt0,pt0+60000L,true),
+           "toggle ON sev2 screen-off eligible v3.71");
+        ok((Boolean)he2.invoke(null,1,true,false,pt0,pt0,true),
+           "toggle ON sev1 screen-off eligible v3.71");
+        ok(!(Boolean)he2.invoke(null,2,true,false,pt0,pt0+60000L,false),
+           "toggle OFF sev2 hold waits v3.71");
+        ok((Boolean)he2.invoke(null,2,true,true,pt0,pt0+60000L,false),
+           "toggle OFF sev2 screen-on instant v3.71");
         Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
             boolean.class,int.class);
         pi.setAccessible(true);

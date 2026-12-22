@@ -45,6 +45,34 @@ public class PendingAlerts {
         if (!hold || screenOn || sev >= 3) return true;
         return queuedAt > 0 && now - queuedAt >= MAX_HOLD_MS;
     }
+    // v3.71 Screen-off sound toggle (default ON): ON thakle
+    // prefetch hold nai, screen off-ei songe songe sound.
+    // OFF thakle ager hold achoron (screen khulle / 15min).
+    static boolean prefetchHold(boolean screenOffSoundOn) {
+        return !screenOffSoundOn;
+    }
+    static boolean holdEligible(int sev, boolean hold,
+            boolean screenOn, long queuedAt, long now,
+            boolean screenOffSoundOn) {
+        if (screenOffSoundOn) return true;
+        return holdEligible(sev, hold, screenOn, queuedAt, now);
+    }
+    static boolean screenOffSoundOn(Context ctx) {
+        return prefs(ctx).getBoolean("sysScreenOffSound", true);
+    }
+    // Toggle ON korlei age theke hold hoye thaka queued
+    // alert chhere debe, atke thakbe na.
+    public static void releaseHeldAsync(final Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { public void run() {
+            try {
+                int shown = flushLocal(app,
+                    System.currentTimeMillis(), false);
+                recordFlush(app, "screen-off sound ON release: "
+                    + shown + " shown");
+            } catch (Throwable ignored) {}
+        }}).start();
+    }
 
     // ---- Pure helpers (unit-tested in tests/SelfCheck.java) ----
     static long expiryMs(int sev) {
@@ -291,7 +319,8 @@ public class PendingAlerts {
     // loses the server copy. retry=false = one attempt.
     static int flushServer(Context app, String why, boolean retry) {
         return flushServerHold(app, why, retry,
-            why != null && why.startsWith("prefetch"));
+            why != null && why.startsWith("prefetch")
+                && prefetchHold(screenOffSoundOn(app)));
     }
     static boolean lastFetchOk = false;
     // v3.64 staggered screen-on fetch: prothom fetch-er 500ms
@@ -433,7 +462,8 @@ public class PendingAlerts {
     // Returns true when the server answered (backoff reset).
     static boolean prefetch(Context app) {
         boolean[] ok = new boolean[1];
-        flushServerHoldOk(app, "prefetch", true, true, ok);
+        flushServerHoldOk(app, "prefetch", true,
+            prefetchHold(screenOffSoundOn(app)), ok);
         return ok[0];
     }
     // v3.64 delayed silent wake: server data-only push diye
@@ -573,7 +603,8 @@ public class PendingAlerts {
                     long queuedAt = a.optLong("queuedAt", createdAt);
                     if (holdEligible(sev,
                             a.optBoolean("hold", false),
-                            screenOn, queuedAt, now)) claim.add(a);
+                            screenOn, queuedAt, now,
+                            screenOffSoundOn(app))) claim.add(a);
                     else keep.put(a);
                 }
                 if (claim.isEmpty()) {
@@ -774,6 +805,8 @@ public class PendingAlerts {
           .append(dn > 0 ? tf.format(new java.util.Date(dn)) : "-")
           .append(", listenerOwn ")
           .append(own > 0 ? tf.format(new java.util.Date(own)) : "-");
+        sb.append("\nScreen-off sound: ")
+          .append(screenOffSoundOn(ctx) ? "ON" : "OFF");
         sb.append("\n").append(DirectSound.statusLine(ctx));
         sb.append("\nLast fetch error: ").append(pr.getString("lastFetchError","none"));
         sb.append("\nTest pending: ")

@@ -601,4 +601,9 @@ for pat in 'playingSource' 'openPfd' 'Re-read system volume' 'Prepared but start
   grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.70 missing: $pat"; exit 1; }
 done
 echo "PASS v3.70 sound review fixes"
+for pat in 'sysScreenOffSound' 'Screen-off sound' 'prefetchHold' 'releaseHeldAsync'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.71 toggle missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.71 screen-off sound toggle, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

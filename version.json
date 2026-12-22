@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.70: sound review fixes (resume volume, paused sev3, candidate dedupe, PFD close, start-failure bundled retry, diagnostics), plus v3.69 unreachable/sound-chain/volume/toggles.",
- "versionCode": 90,
- "versionName": "3.70"
+ "notes": "v3.71: Screen-off sound toggle (default ON) - prefetch hold off, screen off-ei songe songe sound; OFF thakle ager hold.",
+ "versionCode": 91,
+ "versionName": "3.71"
 }
