@@ -39,7 +39,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll;
+    TextView channelStatusTv;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -436,6 +437,7 @@ public class MainActivity extends Activity{
         }
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) startRadarAnim();
         if(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE&&moonView!=null) moonView.startBreathing();
+        if(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE) refreshChannelStatus();
         UpdateManager.checkOnResume(this,new Runnable(){public void run(){
             runOnUiThread(new Runnable(){public void run(){refreshUpdateBtn();}});
         }});
@@ -447,6 +449,7 @@ public class MainActivity extends Activity{
            ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
+           ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
@@ -499,6 +502,7 @@ public class MainActivity extends Activity{
            ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
             ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
+           ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
@@ -681,6 +685,7 @@ public class MainActivity extends Activity{
         if(selfTestScroll!=null) selfTestScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
         if(hostScroll!=null) hostScroll.setVisibility(View.GONE);
+        if(channelScroll!=null) channelScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
@@ -753,6 +758,131 @@ public class MainActivity extends Activity{
     }
     void openHost(){
         showPanel(hostScroll);
+    }
+    void openChannelTest(){
+        showPanel(channelScroll);
+        refreshChannelStatus();
+    }
+    // Live truth for the channel-hide test: read the real
+    // channel importance and heartbeat, never guess. Channel
+    // OFF (importance none) hides only the panel note; it does
+    // not stop the Always-on service by itself.
+    void refreshChannelStatus(){
+        if(channelStatusTv==null) return;
+        try{ AlwaysOnService.ensureChannel(this); }catch(Exception e){}
+        int[] ao=WeatherEngine.channelStateFor(this,AlwaysOnService.CHANNEL);
+        int[] al=WeatherEngine.channelStateFor(this,WeatherEngine.CHANNEL);
+        StringBuilder sb=new StringBuilder();
+        if(ao[0]<0) sb.append("Always-on channel: missing");
+        else if(ao[0]==0) sb.append("Always-on channel: OFF (panel note hidden)");
+        else sb.append("Always-on channel: ON (panel note may show)");
+        if(al[0]<0) sb.append("\nAlerts channel: missing");
+        else if(al[0]==0) sb.append("\nAlerts channel: OFF - real alerts will NOT show");
+        else sb.append("\nAlerts channel: ON");
+        long hb=pr.getLong("alwaysOnHeartbeatAt",0);
+        long age=hb>0?(System.currentTimeMillis()-hb)/1000:-1;
+        if(AlwaysOnService.isReallyOn(this))
+            sb.append("\nAlways-on: ON, heartbeat ").append(age).append("s ago");
+        else if(hb>0)
+            sb.append("\nAlways-on: not fresh, heartbeat ").append(age).append("s ago");
+        else sb.append("\nAlways-on: off");
+        channelStatusTv.setText(sb.toString());
+    }
+    // One tap to the exact Always-on channel page. The app
+    // cannot switch the channel off itself; only the user can.
+    // Fallbacks stay truthful if the container blocks the page.
+    void openAlwaysOnChannelSettings(){
+        try{
+            if(Build.VERSION.SDK_INT>=26){
+                Intent i=new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                i.putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());
+                i.putExtra(Settings.EXTRA_CHANNEL_ID,AlwaysOnService.CHANNEL);
+                startActivity(i);
+                return;
+            }
+        }catch(Exception e){}
+        try{ openNotifSettings(); }
+        catch(Exception e){ showPopup("Open phone Settings > Apps > Instaweather > Notifications > Always-on"); }
+    }
+    // Channel hide test page (v3.50): prove on this phone
+    // whether turning ONLY the Always-on channel off hides
+    // the panel note while the service and real alerts live.
+    void buildChannelPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openTest(); }});
+        head.addView(back);
+        head.addView(tv("Channel hide test",20,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout box=card();
+        TextView body=tv("Goal: hide the Always-on panel note, "
+            +"keep the service and real alerts alive.\n\n"
+            +"1. Tap Start Always-on below.\n"
+            +"2. Pull down the panel. Long-press the Instaweather "
+            +"Always-on note, or tap Open channel settings below.\n"
+            +"3. Turn OFF only the Always-on channel. "
+            +"Do NOT turn off Instaweather Alerts.\n"
+            +"4. Come back here. Status must read: Always-on "
+            +"channel OFF, Alerts channel ON.\n"
+            +"5. Tap Send test alert. It must arrive with sound.\n"
+            +"6. Remove the app, lock the screen, wait 5 minutes. "
+            +"Open the app and check this page: heartbeat must "
+            +"still be fresh.\n\n"
+            +"Pass only if all three are true: panel note gone, "
+            +"heartbeat fresh, test alert arrived.\n\n"
+            +"Limit: the app cannot turn the channel off itself, "
+            +"and this phone may block the channel page or freeze "
+            +"the service. This test is the proof.",13,SUB,1);
+        body.setPadding(dp(4),dp(6),dp(4),dp(6));
+        body.setLineSpacing(dp(4),1f);
+        box.addView(body);
+        page.addView(box);
+        LinearLayout statusBox=card();
+        channelStatusTv=tv("Checking...",13,Color.WHITE,1);
+        channelStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        channelStatusTv.setLineSpacing(dp(4),1f);
+        statusBox.addView(channelStatusTv);
+        page.addView(statusBox);
+        LinearLayout actionBox=card();
+        actionBox.addView(menuRow("Start Always-on (10 min test)",new View.OnClickListener(){
+            public void onClick(View v){
+                AlwaysOnService.startTest(MainActivity.this,
+                    System.currentTimeMillis()+10*60*1000L);
+                showPopup("Always-on started for 10 minutes. Now hide its channel.");
+                refreshChannelStatus();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Open Always-on channel settings",new View.OnClickListener(){
+            public void onClick(View v){ openAlwaysOnChannelSettings(); }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Send test alert",new View.OnClickListener(){
+            public void onClick(View v){
+                boolean sent=WeatherEngine.notifyAlert(MainActivity.this,
+                    "Channel hide test",
+                    "Test alert arrived. Real alerts still work.",778);
+                showPopup(sent?"Test alert sent":"Test alert could not be sent. Check Alerts channel and Do Not Disturb.");
+                refreshChannelStatus();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Refresh status",new View.OnClickListener(){
+            public void onClick(View v){ refreshChannelStatus(); }}));
+        page.addView(actionBox);
+        channelScroll=new ScrollView(this);
+        channelScroll.setBackgroundColor(BLACK);
+        channelScroll.setVerticalScrollBarEnabled(false);
+        channelScroll.setVisibility(View.GONE);
+        channelScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(channelScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // Host settings guidance on its own page (v3.48 overlap
     // fix: the long text used to float as a popup over the
@@ -872,7 +1002,7 @@ public class MainActivity extends Activity{
             if(aoSt[0]<0)
                 sb.append("\n! Always-on hidden channel missing");
             else if(aoSt[0]==0)
-                sb.append("\n! Always-on hidden channel blocked (importance none) - Always-on may not stay alive");
+                sb.append("\n\u00B7 Always-on channel OFF (panel note hidden) - heartbeat decides if it stays alive");
             else if(aoSt[0]>android.app.NotificationManager.IMPORTANCE_MIN)
                 sb.append("\n! Always-on channel importance is above minimum - it may show in the panel");
             else
@@ -1060,6 +1190,7 @@ public class MainActivity extends Activity{
         buildTestPage();
         buildSelfTestPage();
         buildHostPage();
+        buildChannelPage();
         buildSafePage();
         refreshBgInfo();
     }
@@ -1119,6 +1250,9 @@ public class MainActivity extends Activity{
                 else showPopup("Could not start. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Channel hide test",new View.OnClickListener(){
+            public void onClick(View v){ openChannelTest(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));

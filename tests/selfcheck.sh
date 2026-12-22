@@ -379,4 +379,12 @@ for pat in 'MODE_REMOVE' 'MODE_SCREEN' 'Screen off test' 'Another test is runnin
   grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.49 wiring missing: $pat"; exit 1; }
 done
 echo "PASS separate remove/screen tests v3.49 wiring present"
+for pat in 'Channel hide test' 'buildChannelPage()' 'openChannelTest()' \
+           'ACTION_CHANNEL_NOTIFICATION_SETTINGS' 'EXTRA_CHANNEL_ID' \
+           'refreshChannelStatus()' 'Send test alert' \
+           'Start Always-on (10 min test)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v3.50 channel wiring missing: $pat"; exit 1; }
+done
+echo "PASS channel hide test v3.50 wiring present"
 echo "ALL_SELFCHECKS_OK"

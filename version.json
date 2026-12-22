@@ -1,6 +1,6 @@
 {
-  "versionCode": 69,
-  "versionName": "3.49",
+  "versionCode": 70,
+  "versionName": "3.50",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.49: Background test and Screen off test are now separate (remove-only, keep screen on; lock-only, do not remove). Death is FAIL even without remove/screen proof, CPU-sleep gap with same process is PASS-continuous not revived, watchdog rechecks after waking before reviving, tests cannot run together and mask each other. Alarm test unchanged as combined test."
+  "notes": "v3.50: Channel hide test page inside Test. Start Always-on for 10 minutes, open the exact Always-on channel settings in one tap, turn off only that channel, live status reads real channel state and heartbeat, send test alert proves real alerts still arrive. App cannot switch the channel itself; phone test is the proof."
 }
