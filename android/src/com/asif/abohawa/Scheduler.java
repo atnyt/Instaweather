@@ -51,6 +51,9 @@ public class Scheduler{
     public static long scheduleBackgroundTest(Context ctx){
         return BgTest.start(ctx);
     }
+    public static long scheduleBackgroundTest(Context ctx,String mode){
+        return BgTest.start(ctx,mode);
+    }
     // Pre-scheduled test alarms, armed at click time before the
     // service starts: watchdogs at 60/90/120/150s revive only
     // on a stale heartbeat; the final alarm-clock alarm at the

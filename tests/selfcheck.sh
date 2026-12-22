@@ -271,7 +271,7 @@ for pat in 'testScroll' 'buildTestPage()' 'openTest()' 'showPanel(testScroll)' \
            'selfTestScroll' 'buildSelfTestPage()' 'openSelfTest()' \
            'showPanel(selfTestScroll)' 'cardBox.addView(menuRow("Test"' \
            'actionBox.addView(menuRow("Self-test"' \
-           'actionBox.addView(menuRow("Background test"' \
+           'actionBox.addView(menuRow("Background test (remove)"' \
            'actionBox.addView(menuRow("Notification settings"' \
            'actionBox.addView(menuRow("Exact alarm settings"' \
            'actionBox.addView(menuRow("Battery settings"'; do
@@ -281,7 +281,7 @@ done
 if grep -q 'selfTestBox\|selfTestOpen' android/src/com/asif/abohawa/MainActivity.java; then
   echo "FAIL inline Self-test expansion is back"; exit 1
 fi
-if grep -q 'cardBox.addView(menuRow("Background test"\|cardBox.addView(menuRow("Notification settings"\|cardBox.addView(menuRow("Exact alarm settings"\|cardBox.addView(menuRow("Battery settings"' android/src/com/asif/abohawa/MainActivity.java; then
+if grep -q 'cardBox.addView(menuRow("Background test (remove)"\|cardBox.addView(menuRow("Notification settings"\|cardBox.addView(menuRow("Exact alarm settings"\|cardBox.addView(menuRow("Battery settings"' android/src/com/asif/abohawa/MainActivity.java; then
   echo "FAIL test rows back outside Self-test"; exit 1
 fi
 grep -A4 'boolean panelOpen=' android/src/com/asif/abohawa/MainActivity.java \
@@ -346,7 +346,7 @@ for pat in 'startBgTestObservers' 'ACTION_SCREEN_OFF' 'BgTest.beat' \
   grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java \
     || { echo "FAIL bg test v3.46 wiring missing in AlwaysOnService: $pat"; exit 1; }
 done
-for pat in 'Background test started. Remove the app from recents' \
+for pat in 'Background test started. Remove the app from recents, keep the screen on' \
            'bgTestVerdict' 'BgTest.recordDestroyed'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL bg test v3.46 wiring missing in MainActivity: $pat"; exit 1; }
@@ -375,4 +375,8 @@ if grep -q 'Manage automatically OFF' android/src/com/asif/abohawa/MainActivity.
   echo "FAIL old App launch popup guidance is back"; exit 1
 fi
 echo "PASS alarm test + host page v3.48 wiring present"
+for pat in 'MODE_REMOVE' 'MODE_SCREEN' 'Screen off test' 'Another test is running'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.49 wiring missing: $pat"; exit 1; }
+done
+echo "PASS separate remove/screen tests v3.49 wiring present"
 echo "ALL_SELFCHECKS_OK"

@@ -1087,10 +1087,23 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         // Background test: real Always-on emergency path for
         // 3 minutes, heartbeat-log proof, verdict notification.
-        actionBox.addView(menuRow("Background test",new View.OnClickListener(){
+        // Separate tests (v3.49): remove-only and screen-off
+        // only, one variable at a time. Combined remove+lock
+        // masked which one killed the service.
+        actionBox.addView(menuRow("Background test (remove)",new View.OnClickListener(){
             public void onClick(View v){
-                long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                if(at>0) showPopup("Background test started. Remove the app from recents, then lock the screen. Result in 3 minutes.");
+                long at=Scheduler.scheduleBackgroundTest(MainActivity.this,BgTest.MODE_REMOVE);
+                if(at>0) showPopup("Background test started. Remove the app from recents, keep the screen on. Result in 3 minutes.");
+                else if(at==-2) showPopup("Another test is running. Wait for its result.");
+                else showPopup("Could not start the test. Allow exact alarms below.");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Screen off test",new View.OnClickListener(){
+            public void onClick(View v){
+                long at=Scheduler.scheduleBackgroundTest(MainActivity.this,BgTest.MODE_SCREEN);
+                if(at>0) showPopup("Screen off test started. Lock the screen, do not remove the app. Result in 3 minutes.");
+                else if(at==-2) showPopup("Another test is running. Wait for its result.");
                 else showPopup("Could not start the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));

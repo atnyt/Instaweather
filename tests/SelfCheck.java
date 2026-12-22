@@ -569,6 +569,23 @@ public class SelfCheck{
            || "INCONCLUSIVE".equals(((String[])eval.invoke(null,"",bs,be,bs+5000,true))[0]),
            "bgtest empty log never passes");
 
+
+        // v3.49 separate modes + death-first + sleep gap.
+        Method evalM=bt.getDeclaredMethod("evaluate",String.class,
+            long.class,long.class,long.class,boolean.class,String.class);
+        evalM.setAccessible(true);
+        String[] rm=(String[])evalM.invoke(null,logS.toString(),bs,be,0L,true,"remove");
+        ok("PASS-continuous".equals(rm[0]),"bgtest remove-only screen on passes");
+        String[] sm=(String[])evalM.invoke(null,logC.toString(),bs,be,bs+5000,false,"screen");
+        ok("PASS-continuous".equals(sm[0]),"bgtest screen-only no remove passes");
+        StringBuilder logSleep=new StringBuilder();
+        for(int i=0;i<=3;i++) logSleep.append(bs+i*10000L).append(",111,0;");
+        for(int i=15;i<=18;i++) logSleep.append(bs+i*10000L).append(",111,0;");
+        String[] sl=(String[])evalM.invoke(null,logSleep.toString(),bs,be,bs+5000,true,"combined");
+        ok("PASS-continuous".equals(sl[0]),"bgtest sleep gap same pid continuous not revived");
+        String[] df=(String[])evalM.invoke(null,logF.toString(),bs,be,0L,false,"combined");
+        ok("FAIL".equals(df[0]),"bgtest death without proof is FAIL not inconclusive");
+
         // v3.48 decisive alarm test verdict.
         Class<?> at=Class.forName("com.asif.abohawa.AlarmTest");
         Method aeval=at.getDeclaredMethod("evaluate",long.class,long.class,

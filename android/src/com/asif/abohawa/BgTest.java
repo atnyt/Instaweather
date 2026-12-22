@@ -35,6 +35,12 @@ public class BgTest {
     static final long DURATION_MS = 3 * 60 * 1000L;
     static final long BEAT_MS = 10 * 1000L;
     static final long GAP_OK_MS = 25 * 1000L;
+    // v3.49: remove and screen-off are SEPARATE tests, so one
+    // variable is measured at a time (combined remove+lock
+    // masked which one killed the service). Alarm test stays
+    // the combined decisive test.
+    static final String MODE_REMOVE = "remove";
+    static final String MODE_SCREEN = "screen";
     private static final Object LOCK = new Object();
 
     static SharedPreferences prefs(Context ctx) {
@@ -54,7 +60,12 @@ public class BgTest {
     // 12+ restricts background FGS starts). State is committed,
     // alarms pre-scheduled, then the real service is launched.
     // Returns the result time (end), or -1 on failure.
-    static long start(Context ctx) {
+    static long start(Context ctx) { return start(ctx, MODE_REMOVE); }
+    // Returns end, -1 failure, -2 another test running (Alarm
+    // test purity: a live service would mask its result, and
+    // vice versa).
+    static long start(Context ctx, String mode) {
+        if (AlarmTest.active(ctx) || active(ctx)) return -2;
         long now = System.currentTimeMillis();
         long end = now + DURATION_MS;
         SharedPreferences pr = prefs(ctx);
@@ -72,6 +83,7 @@ public class BgTest {
             .putLong("bgTestCheckAt", 0)
             .putLong("bgTestPrevEmergencyUntil", prevEmergency)
             .putString("bgTestLog", "")
+            .putString("bgTestMode", mode)
             .remove("bgTestScreen").remove("bgTestRemoved")
             .remove("bgTestVerdict").remove("bgTestDetail")
             .commit();
@@ -163,7 +175,15 @@ public class BgTest {
             if (end <= 0 || now >= end - 10000) return;
             long last = pr.getLong("bgTestLastBeatAt", 0);
             if (last == 0 || now - last > GAP_OK_MS) {
-                pr.edit().putLong("bgTestWatchdogReviveAt", now).commit();
+                // Screen-off CPU sleep also makes the heartbeat
+                // stale while the service is alive. This alarm
+                // woke the CPU; give the beat thread 12s to beat
+                // again before calling it death and reviving.
+                try { Thread.sleep(12000); } catch (Exception e) {}
+                long last2 = prefs(ctx).getLong("bgTestLastBeatAt", 0);
+                if (last2 > last) return; // alive, was only asleep
+                pr.edit().putLong("bgTestWatchdogReviveAt",
+                    System.currentTimeMillis()).commit();
                 AlwaysOnService.revive(ctx);
             }
         } catch (Exception ignored) {}
@@ -173,6 +193,11 @@ public class BgTest {
     // Returns {verdict, screenLine, removeLine, detail}.
     static String[] evaluate(String log, long start, long end,
             long screenOffAt, boolean removedFlag) {
+        return evaluate(log, start, end, screenOffAt, removedFlag,
+            "combined");
+    }
+    static String[] evaluate(String log, long start, long end,
+            long screenOffAt, boolean removedFlag, String mode) {
         ArrayList<Long> times = new ArrayList<>();
         HashSet<Integer> pids = new HashSet<>();
         int screenOffBeats = 0;
@@ -197,7 +222,12 @@ public class BgTest {
         boolean recovered = lastBeat >= end - GAP_OK_MS;
         boolean pidChanged = pids.size() > 1;
         boolean removed = removedFlag || pidChanged;
-        boolean screenPass = screenOffBeats >= 3;
+        // Screen-off proof: beats while off, or off long
+        // enough with at least one off beat (CPU sleep makes
+        // beats sparse; sparse is not death).
+        boolean screenPass = screenOffBeats >= 2
+            || (screenOffAt > 0 && end - screenOffAt >= 60000
+                && screenOffBeats >= 1);
         String screenLine = screenPass ? "Screen off: PASS"
             : (screenOffAt > 0 || screenOffBeats > 0)
                 ? "Screen off: INCONCLUSIVE (off too briefly)"
@@ -205,17 +235,26 @@ public class BgTest {
         String removeLine;
         if (!removed)
             removeLine = "App removed: INCONCLUSIVE (remove not proven)";
-        else if (recovered && (maxGap > GAP_OK_MS || pidChanged))
+        else if (recovered && pidChanged)
             removeLine = "App removed: PASS (revived, longest gap "
                 + Math.round(maxGap / 1000.0) + "s)";
         else
             removeLine = "App removed: PASS";
         String verdict;
-        if (!screenPass || !removed) verdict = "INCONCLUSIVE";
-        else if (!recovered || times.size() < 5) verdict = "FAIL";
-        else if (!pidChanged && maxGap <= GAP_OK_MS)
-            verdict = "PASS-continuous";
-        else verdict = "PASS-revived";
+        // Death first: heartbeat missing at the end is FAIL
+        // even if remove/screen-off proof never got recorded
+        // (host kill records nothing). INCONCLUSIVE is only
+        // for a live service where the user action is unproven.
+        boolean died = !recovered || times.size() < 5;
+        boolean needScreen = !"remove".equals(mode);
+        boolean needRemove = !"screen".equals(mode);
+        if (died) verdict = "FAIL";
+        else if ((needScreen && !screenPass)
+                || (needRemove && !removed)) verdict = "INCONCLUSIVE";
+        else if (pidChanged) verdict = "PASS-revived";
+        // Same pid with a long gap = CPU sleep/freeze, not
+        // death and not revival: the process survived.
+        else verdict = "PASS-continuous";
         String detail = "Heartbeat " + times.size() + " beats, longest gap "
             + Math.round(maxGap / 1000.0) + "s, "
             + (pidChanged ? "process restarted" : "same process")
@@ -240,8 +279,9 @@ public class BgTest {
         if (end <= 0) return;
         boolean removedFlag = pr.getBoolean("bgTestDestroyed", false)
             || pr.getLong("bgTestTaskRemovedAt", 0) > 0;
+        String mode = pr.getString("bgTestMode", "combined");
         String[] r = evaluate(pr.getString("bgTestLog", ""), start, end,
-            pr.getLong("bgTestScreenOffAt", 0), removedFlag);
+            pr.getLong("bgTestScreenOffAt", 0), removedFlag, mode);
         String time = new SimpleDateFormat("hh:mm a", Locale.ENGLISH)
             .format(new Date());
         pr.edit()
@@ -252,9 +292,11 @@ public class BgTest {
             .putLong("bgTestFiredAt", System.currentTimeMillis())
             .remove("bgTestAt").remove("bgTestEndAt")
             .commit();
-        boolean sent = WeatherEngine.notifyAlert(ctx, "Background test",
-            "Background test: " + r[0] + "\n" + r[1] + "\n" + r[2]
-                + "\n" + r[3] + "\nBackground test - " + time + ".", 9002);
+        String label = "screen".equals(mode)
+            ? "Screen off test" : "Background test";
+        boolean sent = WeatherEngine.notifyAlert(ctx, label,
+            label + ": " + r[0] + "\n" + r[1] + "\n" + r[2]
+                + "\n" + r[3] + "\n" + label + " - " + time + ".", 9002);
         if (!sent)
             pr.edit().putLong("bgTestFailedAt",
                 System.currentTimeMillis()).commit();
