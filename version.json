@@ -1,6 +1,6 @@
 {
-  "versionCode": 82,
-  "versionName": "3.62",
+  "versionCode": 83,
+  "versionName": "3.63",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.62: serverDown false fix. Net blip-e Always-on ar chalbe na, purono flag nijei expire hobe, healthy hole flag clear. Always-on off thakbe normal somoy."
+  "notes": "v3.63: tatkhonik instant. Alert agei phone-e joma thakbe, screen khullei songe songe bajbe. Duplicate prai sunno, purono alert bajbe na."
 }

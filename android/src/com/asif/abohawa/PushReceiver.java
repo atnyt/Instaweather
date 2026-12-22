@@ -626,17 +626,30 @@ public class PushReceiver extends BroadcastReceiver {
                 return;
             }
             pr.edit().putLong("fcmLastPushAt", now).apply();
-            // Reuse the proven alert path (sound + popup, channel
-            // health check). Worker also sets channel_id "alerts"
-            // for system-displayed notifications when app is killed.
-            int nid = 5000 + (alertId != null && alertId.length() > 0
-                ? Math.abs(alertId.hashCode() % 4000)
-                : (int) (now % 4000));
-            boolean delivered = WeatherEngine.notifyAlertSev(ctx, title, body, nid, sev);
-            recordServerAlert(ctx, alertId, serverType, now, delivered);
-            // Shown on phone: ack so the server pending store
-            // drops it. Undelivered stays pending for app open.
-            if (delivered) PendingAlerts.ackAlertAsync(ctx, alertId);
+            // v3.63 FCM pre-delivery: alert agei local queue-te
+            // commit, tarpor queue thekei show (commit-before-
+            // show, duplicate lock). Delivered hole ack queue
+            // path-ei hoy; blocked hole queue-te theke screen
+            // khullei tatkhonik bajbe. Same smooth, same
+            // quality, one time.
+            long pushCreatedAt = now;
+            try {
+                long ts = Long.parseLong(firstOf(intent, "ts", "sentAt"));
+                if (ts > 0) pushCreatedAt = ts;
+            } catch (Exception ignored) {}
+            PendingAlerts.enqueueServer(ctx, alertId, serverType,
+                title, body, sev, pushCreatedAt, false);
+            int shownNow = PendingAlerts.flushLocal(ctx, now, true);
+            boolean delivered = shownNow > 0
+                || (alertId != null && alertId.length() > 0
+                    && !PendingAlerts.queueContains(ctx, alertId)
+                    && recentAlertSeen(pr, alertId, now));
+            // Suppression record even when blocked (server did
+            // send it); delivered flag truthful.
+            if (!delivered)
+                recordServerAlert(ctx, alertId, serverType, now, false);
+            else if (alertId == null || alertId.length() == 0)
+                recordServerAlert(ctx, alertId, serverType, now, true);
         }
     }
 

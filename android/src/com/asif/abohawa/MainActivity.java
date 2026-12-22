@@ -40,6 +40,10 @@ public class MainActivity extends Activity{
     TextView bgInfoTv;
     View menuScrim;
     ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll;
+    // Back navigation stack: one step at a time to homepage
+    // (subpage -> Test -> Settings -> menu -> home), never
+    // one click straight home from a deep page.
+    final java.util.ArrayDeque<ScrollView> panelStack=new java.util.ArrayDeque<>();
     TextView channelStatusTv, pendingStatusTv, listenerStatusTv;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
@@ -446,20 +450,7 @@ public class MainActivity extends Activity{
         }});
     }
     public void onBackPressed(){
-        if((menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
-           ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
-           ||(testScroll!=null&&testScroll.getVisibility()==View.VISIBLE)
-           ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
-           ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
-           ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
-           ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
-           ||(pendingScroll!=null&&pendingScroll.getVisibility()==View.VISIBLE)
-           ||(listenerScroll!=null&&listenerScroll.getVisibility()==View.VISIBLE)
-           ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
-           ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
-           ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
-            closePanels(); return;
-        }
+        if(visiblePanel()!=null){ backOneStep(); return; }
         super.onBackPressed();
     }
     protected void onDestroy(){
@@ -682,21 +673,23 @@ public class MainActivity extends Activity{
     }
 
     // ---------- panels (4-dot / menu / search) ----------
-    void closePanels(){
+    ScrollView visiblePanel(){
+        ScrollView[] all={menuScroll,settingsScroll,testScroll,
+            selfTestScroll,safeScroll,hostScroll,channelScroll,
+            pendingScroll,listenerScroll,salatScroll,radarScroll,
+            searchScroll};
+        for(ScrollView p:all)
+            if(p!=null&&p.getVisibility()==View.VISIBLE) return p;
+        return null;
+    }
+    void hidePanels(){
         stopRadarAnim();
         if(moonView!=null) moonView.stopBreathing();
-        if(menuScroll!=null) menuScroll.setVisibility(View.GONE);
-        if(settingsScroll!=null) settingsScroll.setVisibility(View.GONE);
-        if(testScroll!=null) testScroll.setVisibility(View.GONE);
-        if(selfTestScroll!=null) selfTestScroll.setVisibility(View.GONE);
-        if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
-        if(hostScroll!=null) hostScroll.setVisibility(View.GONE);
-        if(channelScroll!=null) channelScroll.setVisibility(View.GONE);
-        if(pendingScroll!=null) pendingScroll.setVisibility(View.GONE);
-        if(listenerScroll!=null) listenerScroll.setVisibility(View.GONE);
-        if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
-        if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
-        if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
+        ScrollView[] all={menuScroll,settingsScroll,testScroll,
+            selfTestScroll,safeScroll,hostScroll,channelScroll,
+            pendingScroll,listenerScroll,salatScroll,radarScroll,
+            searchScroll};
+        for(ScrollView p:all) if(p!=null) p.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
         try{
             android.view.inputmethod.InputMethodManager imm=
@@ -705,17 +698,39 @@ public class MainActivity extends Activity{
                 imm.hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
         }catch(Exception e){}
     }
+    // Explicit close (scrim/home): straight to homepage.
+    void closePanels(){
+        panelStack.clear();
+        hidePanels();
+    }
+    // One step back: previous page, or homepage when the
+    // stack is empty. Refreshes the page landed on.
+    void backOneStep(){
+        ScrollView prev=panelStack.poll();
+        if(prev==null){ closePanels(); return; }
+        hidePanels();
+        prev.setVisibility(View.VISIBLE);
+        if(menuScrim!=null) menuScrim.setVisibility(View.VISIBLE);
+        if(prev==settingsScroll){ refreshAlwaysOnBtn(); refreshBgInfo(); }
+        else if(prev==testScroll||prev==selfTestScroll) refreshBgInfo();
+        else if(prev==channelScroll) refreshChannelStatus();
+        else if(prev==pendingScroll) refreshPendingStatus();
+        else if(prev==listenerScroll) refreshListenerStatus();
+        else if(prev==radarScroll) startRadarAnim();
+        else if(prev==salatScroll&&moonView!=null) moonView.startBreathing();
+    }
     void showPanel(ScrollView panel){
         boolean show=panel.getVisibility()!=View.VISIBLE;
-        closePanels();
-        if(show){
-            panel.setVisibility(View.VISIBLE);
-            menuScrim.setVisibility(View.VISIBLE);
-            panel.animate().cancel();
-            panel.setAlpha(0f); panel.setTranslationY(-dp(10));
-            panel.animate().alpha(1f).translationY(0).setDuration(220)
-                .setInterpolator(new DecelerateInterpolator()).start();
-        }
+        ScrollView cur=visiblePanel();
+        if(!show){ closePanels(); return; }
+        if(cur!=null&&cur!=panel) panelStack.push(cur);
+        hidePanels();
+        panel.setVisibility(View.VISIBLE);
+        menuScrim.setVisibility(View.VISIBLE);
+        panel.animate().cancel();
+        panel.setAlpha(0f); panel.setTranslationY(-dp(10));
+        panel.animate().alpha(1f).translationY(0).setDuration(220)
+            .setInterpolator(new DecelerateInterpolator()).start();
     }
     void toggleSettings(){ showPanel(menuScroll); }
     void openSalat(){ showPanel(salatScroll); loadSalat(); }
@@ -811,7 +826,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openTest(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Pending alert test",20,Color.WHITE,3));
         page.addView(head);
@@ -1030,7 +1045,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openTest(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Listener probe test",20,Color.WHITE,3));
         page.addView(head);
@@ -1106,7 +1121,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openTest(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Panel Always-on test",20,Color.WHITE,3));
         page.addView(head);
@@ -1196,7 +1211,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openTest(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Host background settings",20,Color.WHITE,3));
         page.addView(head);
@@ -1441,7 +1456,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){closePanels();}});
+            public void onClick(View v){backOneStep();}});
         head.addView(back);
         head.addView(tv("Settings",22,Color.WHITE,3));
         page.addView(head);
@@ -1526,7 +1541,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openSettings(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Test",22,Color.WHITE,3));
         page.addView(head);
@@ -1611,7 +1626,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openTest(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Self-test",22,Color.WHITE,3));
         page.addView(head);
@@ -1695,7 +1710,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ openSettings(); }});
+            public void onClick(View v){backOneStep(); }});
         head.addView(back);
         head.addView(tv("Safe",22,Color.WHITE,3));
         page.addView(head);
@@ -2487,7 +2502,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){closePanels();}});
+            public void onClick(View v){backOneStep();}});
         head.addView(back);
         head.addView(tv("Radar",22,Color.WHITE,3));
         page.addView(head);
@@ -2891,7 +2906,7 @@ public class MainActivity extends Activity{
         TextView back=tv("\u2039",28,Color.WHITE,1);
         back.setPadding(dp(2),0,dp(12),dp(4));
         back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){closePanels();}});
+            public void onClick(View v){backOneStep();}});
         head.addView(back);
         head.addView(tv("Search / Route",19,Color.WHITE,3));
         page.addView(head);

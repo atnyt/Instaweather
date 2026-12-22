@@ -717,6 +717,42 @@ public class SelfCheck{
         ok((Long)mig.invoke(null,true,pt0,0L,pt0)==pt0+3600000L,
            "migration fresh no existing capped");
 
+        // v3.63 tatkhonik instant pure tests: hold eligibility,
+        // prefetch interval/backoff/low-battery.
+        Method he=pa.getDeclaredMethod("holdEligible",
+            int.class,boolean.class,boolean.class,long.class,long.class);
+        he.setAccessible(true);
+        ok((Boolean)he.invoke(null,3,true,false,pt0,pt0),
+           "hold sev3 buzzes at once screen off");
+        ok(!(Boolean)he.invoke(null,2,true,false,pt0,pt0+60000L),
+           "hold sev2 waits for screen-on");
+        ok((Boolean)he.invoke(null,2,true,true,pt0,pt0+60000L),
+           "hold sev2 instant at screen-on");
+        ok((Boolean)he.invoke(null,2,true,false,pt0,pt0+16*60*1000L),
+           "hold sev2 buzzes after max hold 15min");
+        ok((Boolean)he.invoke(null,1,false,false,pt0,pt0),
+           "no-hold sev1 shows at once");
+        Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
+            boolean.class,int.class);
+        pi.setAccessible(true);
+        ok((Long)pi.invoke(null,false,0)==2*60*1000L,
+           "prefetch interval 2min normal");
+        ok((Long)pi.invoke(null,true,0)==5*60*1000L,
+           "prefetch interval 5min low battery");
+        ok((Long)pi.invoke(null,false,1)==4*60*1000L,
+           "prefetch backoff doubles");
+        ok((Long)pi.invoke(null,false,9)==10*60*1000L,
+           "prefetch backoff cap 10min");
+        Method sp=lp.getDeclaredMethod("shouldPrefetch",
+            long.class,long.class,long.class,boolean.class);
+        sp.setAccessible(true);
+        ok((Boolean)sp.invoke(null,pt0,pt0+2*60*1000L,2*60*1000L,false),
+           "prefetch due screen off");
+        ok(!(Boolean)sp.invoke(null,pt0,pt0+2*60*1000L,2*60*1000L,true),
+           "prefetch skipped screen on");
+        ok(!(Boolean)sp.invoke(null,pt0,pt0+60000L,2*60*1000L,false),
+           "prefetch not due at 1min");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

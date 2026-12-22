@@ -40,6 +40,41 @@ public class ListenerProbeService extends NotificationListenerService {
         long last = Math.max(lastCheck, lastListenerCheck);
         return last <= 0 || now - last >= OFFSCREEN_CHECK_MS;
     }
+    // v3.63 listener prefetch: screen off-e 2 minute porpor
+    // pending local queue-te ene rakha, screen khullei
+    // tatkhonik. Low battery-te 5 minute, server unreachable
+    // hole backoff (2->4->8, cap 10 minute), success-e reset.
+    // Din-e sorbochcho 720 request, quota-r 0.72%.
+    static long prefetchIntervalMs(boolean lowBattery,
+            int failStreak) {
+        long base = lowBattery ? 5 * 60 * 1000L : 2 * 60 * 1000L;
+        long iv = base;
+        for (int i = 0; i < failStreak && iv < 10 * 60 * 1000L; i++)
+            iv *= 2;
+        return Math.min(iv, 10 * 60 * 1000L);
+    }
+    static boolean shouldPrefetch(long lastPrefetch, long now,
+            long intervalMs, boolean interactive) {
+        if (interactive) return false;
+        return lastPrefetch <= 0 || now - lastPrefetch >= intervalMs;
+    }
+    static boolean lowBattery(Context app) {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                app.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isPowerSaveMode()) return true;
+            android.os.BatteryManager bm =
+                (android.os.BatteryManager) app.getSystemService(
+                    Context.BATTERY_SERVICE);
+            if (bm != null) {
+                int pct = bm.getIntProperty(
+                    android.os.BatteryManager
+                        .BATTERY_PROPERTY_CAPACITY);
+                if (pct >= 0 && pct <= 20) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(WeatherEngine.PREFS,
@@ -135,6 +170,7 @@ public class ListenerProbeService extends NotificationListenerService {
                         Math.max(maxGap, gap)).apply();
             } catch (Exception ignored) {}
             maybeOffscreenCheck(app);
+            maybePrefetch(app);
             handler.postDelayed(this, 20 * 1000L);
         }});
     }
@@ -171,11 +207,10 @@ public class ListenerProbeService extends NotificationListenerService {
                     // same-rules weather check, then server
                     // pending only if server not known down.
                     PendingAlerts.flushLocal(app,
-                        System.currentTimeMillis());
+                        System.currentTimeMillis(), false);
                     String r = WeatherEngine.check(app, true);
                     if (!ServerWatch.isServerDown(app))
-                        PendingAlerts.flushServer(app,
-                            "listener off-screen", false);
+                        PendingAlerts.prefetch(app);
                     prefs(app).edit()
                         .putLong("listenerCheckDoneAt",
                             System.currentTimeMillis())
@@ -192,6 +227,43 @@ public class ListenerProbeService extends NotificationListenerService {
                 }
             }}).start();
         } catch (Exception ignored) { offscreenChecking = false; }
+    }
+
+    private boolean prefetching = false;
+    private void maybePrefetch(final Context app) {
+        try {
+            if (prefetching) return;
+            android.os.PowerManager pm = (android.os.PowerManager)
+                app.getSystemService(Context.POWER_SERVICE);
+            boolean interactive = pm != null && pm.isInteractive();
+            SharedPreferences pr = prefs(app);
+            long now = System.currentTimeMillis();
+            // Held entries past MAX_HOLD buzz even screen-off
+            // (local only, cheap, no network).
+            PendingAlerts.flushLocal(app, now, false);
+            long interval = prefetchIntervalMs(lowBattery(app),
+                pr.getInt("prefetchFailStreak", 0));
+            if (!shouldPrefetch(pr.getLong("prefetchAt", 0), now,
+                    interval, interactive)) return;
+            if (ServerWatch.isServerDown(app)) return;
+            prefetching = true;
+            pr.edit().putLong("prefetchAt", now).apply();
+            new Thread(new Runnable() { public void run() {
+                try {
+                    boolean ok = PendingAlerts.prefetch(app);
+                    SharedPreferences pr2 = prefs(app);
+                    pr2.edit()
+                        .putInt("prefetchFailStreak", ok ? 0
+                            : pr2.getInt("prefetchFailStreak", 0) + 1)
+                        .putString("prefetchResult", ok
+                            ? "ok, queue ready" : "unreachable, backoff")
+                        .putLong("prefetchCount",
+                            pr2.getLong("prefetchCount", 0) + 1)
+                        .apply();
+                } catch (Throwable ignored) {
+                } finally { prefetching = false; }
+            }}).start();
+        } catch (Exception ignored) { prefetching = false; }
     }
 
     @Override public void onNotificationPosted(
@@ -254,6 +326,12 @@ public class ListenerProbeService extends NotificationListenerService {
             .append(tf.format(new java.util.Date(lc)))
             .append(", ").append(pr.getString(
                 "listenerCheckResult", "")).append(")");
+        long pf = pr.getLong("prefetchAt", 0);
+        sb.append("\nPrefetch (2 min, low-battery 5 min): ")
+          .append(pr.getLong("prefetchCount", 0)).append(" runs");
+        if (pf > 0) sb.append(", last ")
+            .append(tf.format(new java.util.Date(pf)))
+            .append(", ").append(pr.getString("prefetchResult", ""));
         sb.append("\nPrivacy: other apps' notifications are "
             + "never read or stored. Only Instaweather's own "
             + "notification time is kept.");

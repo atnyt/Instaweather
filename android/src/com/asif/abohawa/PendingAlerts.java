@@ -32,6 +32,19 @@ public class PendingAlerts {
         "https://instaweather-push.pallobhasan62.workers.dev/pending-test-delayed";
     static final long STALE_MS = 60 * 1000L;
     static final long DEBOUNCE_MS = 20 * 1000L;
+    // v3.63 tatkhonik instant: alert agei phone-er local
+    // queue-te joma thakbe (FCM pre-delivery + listener
+    // prefetch), screen khullei local theke 0-100ms-e bajbe,
+    // server fetch-er opekkha nai. Sev3 songe songe, baki
+    // held entry screen-on-e; tobe 15 minute-er beshi atke
+    // thakbe na (smooth quality: phone na khulleo buzz hobe).
+    static final long MAX_HOLD_MS = 15 * 60 * 1000L;
+    static final Object SHOW_LOCK = new Object();
+    static boolean holdEligible(int sev, boolean hold,
+            boolean screenOn, long queuedAt, long now) {
+        if (!hold || screenOn || sev >= 3) return true;
+        return queuedAt > 0 && now - queuedAt >= MAX_HOLD_MS;
+    }
 
     // ---- Pure helpers (unit-tested in tests/SelfCheck.java) ----
     static long expiryMs(int sev) {
@@ -124,7 +137,7 @@ public class PendingAlerts {
                     // Local first, instant: no network wait.
                     if (doFlush) {
                         int localShown = flushLocal(app,
-                            System.currentTimeMillis());
+                            System.currentTimeMillis(), true);
                         long delay = System.currentTimeMillis() - t0;
                         prefs(app).edit()
                             .putLong("screenInstantDelayMs", delay)
@@ -156,7 +169,10 @@ public class PendingAlerts {
                     if (doFlush) {
                         serverThread = new Thread(new Runnable() {
                             public void run() {
-                                flushServer(app, "screen-on", true);
+                                // Reconciliation only: one
+                                // attempt, no retry, never
+                                // blocks the local instant.
+                                flushServer(app, "screen-on", false);
                             }});
                         serverThread.start();
                     }
@@ -249,16 +265,26 @@ public class PendingAlerts {
         int shown = 0;
         long now = System.currentTimeMillis();
         try {
-            shown += flushLocal(app, now);
+            shown += flushLocal(app, now, true);
             return shown + flushServer(app, why, true);
         } catch (Exception e) { return shown; }
     }
 
-    // Server pending fetch+show. retry=false on the screen-on
-    // instant path: one short attempt, local already shown.
+    // Server pending fetch -> local queue -> show eligible.
+    // Prefetch (listener, screen off) holds sev1/2 for the
+    // screen-on instant; sev3 buzzes at once. No ack on
+    // enqueue: ack only after shown, so a dead phone never
+    // loses the server copy. retry=false = one attempt.
     static int flushServer(Context app, String why, boolean retry) {
+        return flushServerHold(app, why, retry,
+            why != null && why.startsWith("prefetch"));
+    }
+    static boolean lastFetchOk = false;
+    static int flushServerHold(Context app, String why,
+            boolean retry, boolean hold) {
         int shown = 0;
         long now = System.currentTimeMillis();
+        lastFetchOk = false;
         try {
             String resp = postJson(app, PENDING_URL, "{}");
             if (resp == null && retry)
@@ -271,20 +297,19 @@ public class PendingAlerts {
                 recordFlush(app, why + ": unreachable");
                 return shown;
             }
+            lastFetchOk = true;
             JSONObject root = new JSONObject(resp);
             JSONArray arr = root.optJSONArray("pending");
             int total = arr == null ? 0 : arr.length();
             SharedPreferences pr = prefs(app);
+            int queued = 0;
             for (int i = 0; i < total; i++) {
                 JSONObject a = arr.optJSONObject(i);
                 if (a == null) continue;
                 String alertId = a.optString("alertId", "");
-                String title = a.optString("title", "Instaweather");
-                String body = a.optString("body", "");
-                String key = a.optString("key", "");
+                if (alertId.length() == 0) continue;
                 int sev = a.optInt("sev", 1);
                 long createdAt = a.optLong("createdAt", 0);
-                if (alertId.length() == 0) continue;
                 if (pendingExpired(createdAt, sev, now)) {
                     ackAlertAsync(app, alertId); // drop stale
                     continue;
@@ -293,20 +318,19 @@ public class PendingAlerts {
                     ackAlertAsync(app, alertId); // already shown
                     continue;
                 }
-                int nid = 5000 + Math.abs(alertId.hashCode() % 4000);
-                boolean delivered =
-                    WeatherEngine.notifyAlertSev(app, title, body, nid, sev);
-                PushReceiver.recordServerAlert(app, alertId,
-                    key.length() > 0 ? key : "alert", now, delivered);
-                if (delivered) { shown++; ackAlertAsync(app, alertId); }
-                // Undelivered stays pending on the server for the
-                // next open; dedupe is not burned.
+                if (enqueueServer(app, alertId,
+                        a.optString("key", "alert"),
+                        a.optString("title", "Instaweather"),
+                        a.optString("body", ""), sev, createdAt,
+                        hold)) queued++;
             }
+            shown = flushLocal(app, now, !hold);
             prefs(app).edit().putLong("pendingFlushAt", now)
                 .putInt("pendingLastCount", total)
                 .putInt("pendingLastShown", shown)
                 .putString("pendingFlushResult", why + ": "
-                    + total + " pending, " + shown + " shown")
+                    + total + " pending, " + queued + " queued, "
+                    + shown + " shown")
                 .apply();
             recordFlush(app, why + ": " + total + " pending, "
                 + shown + " shown");
@@ -319,6 +343,86 @@ public class PendingAlerts {
             } catch (Exception ignored) {}
         }
         return shown;
+    }
+
+    // Listener prefetch backup: fetch pending into the local
+    // queue while screen off, hold sev1/2 for screen-on.
+    // Returns true when the server answered (backoff reset).
+    static boolean prefetch(Context app) {
+        flushServerHold(app, "prefetch", false, true);
+        return lastFetchOk;
+    }
+
+    // FCM pre-delivery + prefetch enqueue. Dedupe by alertId
+    // under SHOW_LOCK; expired entries pruned; cap 20.
+    static boolean enqueueServer(Context app, String alertId,
+            String key, String title, String body, int sev,
+            long createdAt, boolean hold) {
+        synchronized (SHOW_LOCK) {
+            try {
+                long now = System.currentTimeMillis();
+                if (createdAt <= 0) createdAt = now;
+                if (pendingExpired(createdAt, sev, now)) return false;
+                SharedPreferences pr = prefs(app);
+                if (alertId != null && alertId.length() > 0
+                        && PushReceiver.recentAlertSeen(pr, alertId, now))
+                    return false;
+                JSONArray arr;
+                try { arr = new JSONArray(
+                    pr.getString("localPending", "[]")); }
+                catch (Exception e) { arr = new JSONArray(); }
+                JSONArray keep = new JSONArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject a = arr.optJSONObject(i);
+                    if (a == null) continue;
+                    if (pendingExpired(a.optLong("createdAt", 0),
+                            a.optInt("sev", 1), now)) continue;
+                    if (alertId != null && alertId.length() > 0
+                            && alertId.equals(
+                                a.optString("alertId", ""))) {
+                        // Already queued: a non-hold arrival
+                        // (push/screen-on) releases the hold.
+                        if (!hold && a.optBoolean("hold", false)) {
+                            a.put("hold", false);
+                            pr.edit().putString("localPending",
+                                arr.toString()).apply();
+                        }
+                        return false;
+                    }
+                    keep.put(a);
+                }
+                JSONObject a = new JSONObject();
+                a.put("alertId", alertId == null ? "" : alertId);
+                a.put("key", key == null ? "alert" : key);
+                a.put("title", title); a.put("body", body);
+                a.put("sev", sev);
+                a.put("nid", 5000 + (alertId != null
+                    && alertId.length() > 0
+                    ? Math.abs(alertId.hashCode() % 4000) : 1098));
+                a.put("createdAt", createdAt);
+                a.put("queuedAt", now);
+                a.put("hold", hold && sev < 3);
+                keep.put(a);
+                while (keep.length() > 20) keep.remove(0);
+                pr.edit().putString("localPending",
+                    keep.toString()).apply();
+                return true;
+            } catch (Exception e) { return false; }
+        }
+    }
+
+    static boolean queueContains(Context app, String alertId) {
+        try {
+            JSONArray arr = new JSONArray(
+                prefs(app).getString("localPending", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject a = arr.optJSONObject(i);
+                if (a != null && alertId != null
+                        && alertId.equals(a.optString("alertId", "")))
+                    return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     // Flush history: last 5 lines, never silently overwritten
@@ -341,47 +445,109 @@ public class PendingAlerts {
         } catch (Exception ignored) {}
     }
 
-    // Local queue: a local alert whose notification was blocked
-    // is stored by WeatherEngine and shown on next open/flush.
+    // Local queue show. SHOW_LOCK + commit-before-show:
+    // eligible entries are removed from prefs BEFORE notify,
+    // so parallel paths (push/prefetch/screen-on) can never
+    // buzz the same alertId twice. Ack only after delivered;
+    // undelivered entries are re-queued (hold released) and
+    // the server copy stays unacked. Held sev1/2 entries wait
+    // for screen-on (or MAX_HOLD) unless screenOn is true.
     static int flushLocal(Context app, long now) {
-        int shown = 0;
-        try {
-            SharedPreferences pr = prefs(app);
-            String raw = pr.getString("localPending", "");
-            if (raw == null || raw.length() == 0) return 0;
-            JSONArray arr = new JSONArray(raw);
-            JSONArray keep = new JSONArray();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject a = arr.optJSONObject(i);
-                if (a == null) continue;
-                int sev = a.optInt("sev", 1);
-                long createdAt = a.optLong("createdAt", 0);
-                if (pendingExpired(createdAt, sev, now)) continue;
-                boolean delivered = WeatherEngine.notifyAlertSev(app,
-                    a.optString("title", "Instaweather"),
-                    a.optString("body", ""), a.optInt("nid", 1098), sev);
-                if (delivered) shown++; else keep.put(a);
-            }
-            pr.edit().putString("localPending", keep.toString()).apply();
-        } catch (Exception ignored) {}
-        return shown;
+        return flushLocal(app, now, true);
+    }
+    static int flushLocal(Context app, long now, boolean screenOn) {
+        synchronized (SHOW_LOCK) {
+            int shown = 0;
+            try {
+                SharedPreferences pr = prefs(app);
+                String raw = pr.getString("localPending", "");
+                if (raw == null || raw.length() == 0) return 0;
+                JSONArray arr = new JSONArray(raw);
+                JSONArray keep = new JSONArray();
+                java.util.List<JSONObject> claim =
+                    new java.util.ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject a = arr.optJSONObject(i);
+                    if (a == null) continue;
+                    int sev = a.optInt("sev", 1);
+                    long createdAt = a.optLong("createdAt", 0);
+                    if (pendingExpired(createdAt, sev, now)) {
+                        String id = a.optString("alertId", "");
+                        if (id.length() > 0) ackAlertAsync(app, id);
+                        continue;
+                    }
+                    long queuedAt = a.optLong("queuedAt", createdAt);
+                    if (holdEligible(sev,
+                            a.optBoolean("hold", false),
+                            screenOn, queuedAt, now)) claim.add(a);
+                    else keep.put(a);
+                }
+                if (claim.isEmpty()) {
+                    pr.edit().putString("localPending",
+                        keep.toString()).apply();
+                    return 0;
+                }
+                // Commit before show.
+                pr.edit().putString("localPending",
+                    keep.toString()).apply();
+                JSONArray requeue = new JSONArray();
+                for (JSONObject a : claim) {
+                    int sev = a.optInt("sev", 1);
+                    String alertId = a.optString("alertId", "");
+                    boolean delivered = WeatherEngine.notifyAlertSev(
+                        app, a.optString("title", "Instaweather"),
+                        a.optString("body", ""),
+                        a.optInt("nid", 1098), sev);
+                    if (delivered) {
+                        shown++;
+                        if (alertId.length() > 0) {
+                            PushReceiver.recordServerAlert(app,
+                                alertId, a.optString("key", "alert"),
+                                now, true);
+                            ackAlertAsync(app, alertId);
+                        }
+                    } else {
+                        try { a.put("hold", false); }
+                        catch (Exception ignored) {}
+                        requeue.put(a);
+                    }
+                }
+                if (requeue.length() > 0) {
+                    JSONArray cur;
+                    try { cur = new JSONArray(
+                        pr.getString("localPending", "[]")); }
+                    catch (Exception e) { cur = new JSONArray(); }
+                    for (int i = 0; i < requeue.length(); i++)
+                        cur.put(requeue.optJSONObject(i));
+                    pr.edit().putString("localPending",
+                        cur.toString()).apply();
+                }
+            } catch (Exception ignored) {}
+            return shown;
+        }
     }
 
     static void storeLocal(Context ctx, String title, String body,
             int sev, int nid) {
-        try {
-            SharedPreferences pr = prefs(ctx);
-            JSONArray arr;
-            try { arr = new JSONArray(pr.getString("localPending", "[]")); }
-            catch (Exception e) { arr = new JSONArray(); }
-            JSONObject a = new JSONObject();
-            a.put("title", title); a.put("body", body);
-            a.put("sev", sev); a.put("nid", nid);
-            a.put("createdAt", System.currentTimeMillis());
-            arr.put(a);
-            while (arr.length() > 10) arr.remove(0);
-            pr.edit().putString("localPending", arr.toString()).apply();
-        } catch (Exception ignored) {}
+        synchronized (SHOW_LOCK) {
+            try {
+                SharedPreferences pr = prefs(ctx);
+                JSONArray arr;
+                try { arr = new JSONArray(
+                    pr.getString("localPending", "[]")); }
+                catch (Exception e) { arr = new JSONArray(); }
+                JSONObject a = new JSONObject();
+                a.put("title", title); a.put("body", body);
+                a.put("sev", sev); a.put("nid", nid);
+                long now = System.currentTimeMillis();
+                a.put("createdAt", now); a.put("queuedAt", now);
+                a.put("hold", false);
+                arr.put(a);
+                while (arr.length() > 20) arr.remove(0);
+                pr.edit().putString("localPending",
+                    arr.toString()).apply();
+            } catch (Exception ignored) {}
+        }
     }
 
     // Test page: ask server to create a pending alert with NO
@@ -483,6 +649,18 @@ public class PendingAlerts {
         if (sd >= 0) sb.append("\nScreen-on instant: local ")
           .append(pr.getInt("screenInstantLocalShown", 0))
           .append(" shown in ").append(sd).append("ms");
+        try {
+            JSONArray q = new JSONArray(
+                pr.getString("localPending", "[]"));
+            sb.append("\nLocal queue: ").append(q.length())
+              .append(" waiting (screen-on instant)");
+        } catch (Exception ignored) {}
+        long pf = pr.getLong("prefetchAt", 0);
+        if (pf > 0) sb.append("\nPrefetch: ")
+            .append(pr.getString("prefetchResult", ""))
+            .append(" (").append(new java.text.SimpleDateFormat(
+                "HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date(pf))).append(")");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         sb.append("\nDelayed pending: ")
