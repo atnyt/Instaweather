@@ -1,6 +1,6 @@
 {
-  "versionCode": 65,
-  "versionName": "3.45",
+  "versionCode": 66,
+  "versionName": "3.46",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.45: Background test one click tests screen-off and app-remove together (20 seconds to remove app + lock screen); result as two separate lines in the notification, Self-test and Safe."
+  "notes": "v3.46: Background test now runs the real Always-on emergency path for 3 minutes (no server push): remove app + lock screen, heartbeat log proof, pre-scheduled revival, verdict PASS-continuous/PASS-revived/FAIL/INCONCLUSIVE in notification, Self-test and Safe."
 }

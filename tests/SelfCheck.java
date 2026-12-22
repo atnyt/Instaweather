@@ -533,6 +533,42 @@ public class SelfCheck{
         ok((Long)jl.invoke(null,"{\"heartbeatAgeSec\":42,\"x\":1}","heartbeatAgeSec")==42L,"jsonLong 42");
         ok((Long)jl.invoke(null,"{\"heartbeatAgeSec\":null}","heartbeatAgeSec")==-1L,"jsonLong null -1");
 
+
+        // v3.46 Background test verdict from heartbeat log.
+        Class<?> bt=Class.forName("com.asif.abohawa.BgTest");
+        Method eval=bt.getDeclaredMethod("evaluate",String.class,
+            long.class,long.class,long.class,boolean.class);
+        eval.setAccessible(true);
+        long bs=t0, be=t0+180000L;
+        StringBuilder logC=new StringBuilder();
+        for(int i=0;i<=18;i++) logC.append(bs+i*10000L).append(",111,")
+            .append(i==0?1:0).append(";");
+        String[] rc=(String[])eval.invoke(null,logC.toString(),bs,be,bs+5000,true);
+        ok("PASS-continuous".equals(rc[0])
+           && rc[1].contains("PASS") && rc[2].contains("PASS"),
+           "bgtest continuous pass");
+        StringBuilder logR=new StringBuilder();
+        for(int i=0;i<=3;i++) logR.append(bs+i*10000L).append(",111,0;");
+        for(int i=9;i<=18;i++) logR.append(bs+i*10000L).append(",222,0;");
+        String[] rr=(String[])eval.invoke(null,logR.toString(),bs,be,bs+5000,false);
+        ok("PASS-revived".equals(rr[0]) && rr[2].contains("revived"),
+           "bgtest revived pass with gap");
+        StringBuilder logF=new StringBuilder();
+        for(int i=0;i<=3;i++) logF.append(bs+i*10000L).append(",111,0;");
+        String[] rf=(String[])eval.invoke(null,logF.toString(),bs,be,bs+5000,true);
+        ok("FAIL".equals(rf[0]),"bgtest dead no recovery fails");
+        String[] ri=(String[])eval.invoke(null,logC.toString(),bs,be,bs+5000,false);
+        ok("INCONCLUSIVE".equals(ri[0]) && ri[2].contains("INCONCLUSIVE"),
+           "bgtest remove not proven inconclusive");
+        StringBuilder logS=new StringBuilder();
+        for(int i=0;i<=18;i++) logS.append(bs+i*10000L).append(",111,1;");
+        String[] rs=(String[])eval.invoke(null,logS.toString(),bs,be,0L,true);
+        ok("INCONCLUSIVE".equals(rs[0]) && rs[1].contains("FAIL"),
+           "bgtest screen on inconclusive");
+        ok("FAIL".equals(((String[])eval.invoke(null,"",bs,be,bs+5000,true))[0])
+           || "INCONCLUSIVE".equals(((String[])eval.invoke(null,"",bs,be,bs+5000,true))[0]),
+           "bgtest empty log never passes");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

@@ -463,7 +463,7 @@ public class MainActivity extends Activity{
             SharedPreferences pr2=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
             if(pr2.getLong("bgTestAt",0)>System.currentTimeMillis()
                && !isFinishing() && !isChangingConfigurations())
-                pr2.edit().putBoolean("bgTestDestroyed",true).apply();
+                BgTest.recordDestroyed(this);
         }catch(Exception e){}
         if(listener!=null){
             try{ LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
@@ -713,7 +713,7 @@ public class MainActivity extends Activity{
         else sb.append("Last background check: not yet");
         long testAt=pr2.getLong("bgTestAt",0);
         if(testAt>System.currentTimeMillis())
-            sb.append("\nBackground test at ").append(f.format(new Date(testAt)));
+            sb.append("\nBackground test running, result at ").append(f.format(new Date(testAt)));
         sb.append(bgTestResultText(pr2));
         bgInfoTv.setText(sb.toString());
         if(lastAlertTv!=null){
@@ -848,6 +848,7 @@ public class MainActivity extends Activity{
                 ?"! Server down known - Always-on "+(ao?"ON (local alerts running)":"starting/stale")+aoBeatTxt
                 :"\u2713 Server watch: no down state"+(ao?" (Always-on ON"+aoBeatTxt+")"
                     :aoShould?" (Always-on starting/stale"+aoBeatTxt+")":""));
+            sb.append(bgTestResultText(pr));
             String aoErr=pr.getString("alwaysOnErr","");
             if(aoErr.length()>0)
                 sb.append("\n! Always-on start error: ").append(aoErr);
@@ -1020,14 +1021,13 @@ public class MainActivity extends Activity{
         actionBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){ openSelfTest(); }}));
         actionBox.addView(menuDivider());
-        // Background test: same sound+popup path as a real alert,
-        // 10 seconds later, alarm-clock class so it fires with the
-        // app closed and the screen locked.
+        // Background test: real Always-on emergency path for
+        // 3 minutes, heartbeat-log proof, verdict notification.
         actionBox.addView(menuRow("Background test",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                if(at>0) showPopup("Test alert in 20 seconds. Remove the app from recents and lock the screen now.");
-                else showPopup("Could not schedule the test. Allow exact alarms below.");
+                if(at>0) showPopup("Background test started. Remove the app from recents, then lock the screen. Result in 3 minutes.");
+                else showPopup("Could not start the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
         actionBox.addView(menuDivider());
@@ -1438,7 +1438,12 @@ public class MainActivity extends Activity{
         long at=p.getLong("bgTestFiredAt",0);
         String when=at>0?" ("+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
             .format(new Date(at))+")":"";
-        return "\nBackground test result"+when+":\n"+scr+"\n"+rem;
+        String verdict=p.getString("bgTestVerdict","");
+        String detail=p.getString("bgTestDetail","");
+        return "\nBackground test result"+when
+            +(verdict.length()>0?": "+verdict:"")
+            +"\n"+scr+"\n"+rem
+            +(detail.length()>0?"\n"+detail:"");
     }
     String pushStatusText(){
         // ON only with a fresh loop heartbeat (<7 min); stale

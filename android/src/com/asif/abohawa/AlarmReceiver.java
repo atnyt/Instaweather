@@ -7,7 +7,12 @@ public class AlarmReceiver extends BroadcastReceiver{
     public void onReceive(Context ctx,Intent intent){
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
-        final boolean bgTest=intent!=null && intent.getBooleanExtra("bgtest",false);
+        final boolean bgFinal=intent!=null && (intent.getBooleanExtra("bgtest_final",false)
+            || intent.getBooleanExtra("bgtest",false));
+        final boolean bgWatchdog=intent!=null
+            && intent.getBooleanExtra("bgtest_watchdog",false);
+        final long bgSession=intent!=null
+            ? intent.getLongExtra("bgtest_session",0) : 0;
         // Re-arm the 15-minute chain FIRST: network work must never be able
         // to kill the chain if this process is stopped mid-check.
         try{ Scheduler.schedule(app); }catch(Exception e){}
@@ -19,31 +24,22 @@ public class AlarmReceiver extends BroadcastReceiver{
         if(wl!=null) try{ wl.acquire(150000); }catch(Exception e){}
         new Thread(new Runnable(){public void run(){
             try{
-                if(bgTest){
-                    String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date());
-                    SharedPreferences pr=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE);
-                    // Measure BEFORE notifying: the popup itself can
-                    // wake the screen, which must not flip the result.
-                    boolean screenOff=pm!=null && !pm.isInteractive();
-                    boolean removed=pr.getBoolean("bgTestDestroyed",false)
-                        || (pr.getInt("bgTestPid",0)!=0
-                            && pr.getInt("bgTestPid",0)!=android.os.Process.myPid());
-                    String screenLine="Screen off: "+(screenOff?"PASS":"FAIL (screen was on)");
-                    String removeLine="App removed: "+(removed?"PASS":"FAIL (app was not removed)");
-                    boolean sent=WeatherEngine.notifyAlert(app,"Background test",
-                        screenLine+"\n"+removeLine+"\nBackground test - "+time+".",9002);
-                    pr.edit()
-                        .putLong(sent?"bgTestFiredAt":"bgTestFailedAt",System.currentTimeMillis())
-                        .putString("bgTestScreen",screenLine)
-                        .putString("bgTestRemoved",removeLine)
-                        .remove("bgTestAt").apply();
+                if(bgWatchdog){
+                    // Pre-scheduled revival: only on stale heartbeat.
+                    BgTest.watchdog(app,bgSession);
+                }else if(bgFinal){
+                    // Verdict from heartbeat log BEFORE notifying;
+                    // no weather check here (it could revive a
+                    // dead app and mask the result).
+                    BgTest.finish(app,bgSession);
                 }else{
                     // Revival: if Always-on should be running (server
                     // down / emergency window) but the service was
                     // killed, this alarm chain restarts it. revive()
                     // never renews the emergency window.
                     try{
-                        if(AlwaysOnService.shouldBeOn(app))
+                        if(AlwaysOnService.shouldBeOn(app)
+                                && !BgTest.survivalPhase(app))
                             AlwaysOnService.revive(app);
                     }catch(Exception e){}
                     // Skip duplicate fetch if a check just ran (watchdog overlap).

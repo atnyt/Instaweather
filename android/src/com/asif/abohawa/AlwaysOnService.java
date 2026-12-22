@@ -13,6 +13,8 @@ import android.os.IBinder;
 import android.os.BatteryManager;
 import android.os.PowerManager;
 import android.content.pm.ServiceInfo;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 
 // Always-on (v3.39), limited use only: normally OFF, no panel
 // notification, no battery cost. Started automatically when the
@@ -52,6 +54,8 @@ public class AlwaysOnService extends Service {
     private volatile boolean running = false;
     private volatile int generation = 0;
     private Thread thread;
+    private Thread bgBeatThread;
+    private BroadcastReceiver screenReceiver;
 
     public static void start(Context ctx) { start(ctx, "server"); }
     public static void start(Context ctx, String reason) {
@@ -63,6 +67,21 @@ public class AlwaysOnService extends Service {
         String keep = pr.getBoolean("serverDown", false) ? "server" : reason;
         pr.edit().putString("alwaysOnReason", keep)
             .putLong("alwaysOnEmergencyUntil", until).apply();
+        launch(ctx);
+    }
+
+    // Background test: artificial emergency window ending at
+    // the test end (never shortening a real emergency window),
+    // committed to disk, then the same launch path as a real
+    // emergency. Reason stays "server" if the server is down.
+    public static void startTest(Context ctx, long until) {
+        SharedPreferences pr = prefs(ctx);
+        long keep = Math.max(until,
+            pr.getLong("alwaysOnEmergencyUntil", 0));
+        String reason = pr.getBoolean("serverDown", false)
+            ? "server" : "test";
+        pr.edit().putString("alwaysOnReason", reason)
+            .putLong("alwaysOnEmergencyUntil", keep).commit();
         launch(ctx);
     }
 
@@ -189,6 +208,7 @@ public class AlwaysOnService extends Service {
             .remove("alwaysOnErr").apply();
         Scheduler.schedule(this); // local check chain on
         try { NetJobService.schedule(this); } catch (Exception ignored) {}
+        startBgTestObservers();
         // Restart the loop if it died (Error / system kill left
         // running=true with a dead thread = zombie service).
         if (!running || thread == null || !thread.isAlive()) {
@@ -236,10 +256,13 @@ public class AlwaysOnService extends Service {
                     // alert that started this window) already
                     // has fresh data; next loop checks again.
                     long lastOk = prefs(app).getLong("lastCheck", 0);
+                    boolean didCheck = false;
                     if (System.currentTimeMillis() - lastOk > 2*60*1000L) {
+                        didCheck = true;
                         try { WeatherEngine.check(app, true); }
                         catch (Throwable ignored) {} // Error must not zombify
                     }
+                    BgTest.recordLoop(app, didCheck);
                     beat(app);
                     // No hard 48h stop while the server is still
                     // down: that would silently end local alerts in
@@ -279,8 +302,14 @@ public class AlwaysOnService extends Service {
     @Override public void onTaskRemoved(Intent rootIntent) {
         try {
             prefs(this).edit().putLong("alwaysOnTaskRemovedAt",
-                System.currentTimeMillis()).apply();
-            if (shouldBeOn(this)) {
+                System.currentTimeMillis()).commit();
+            BgTest.recordTaskRemoved(this);
+            // During a Background test the immediate revival is
+            // deliberately NOT armed: the first 60s are pure
+            // survival evidence, then the pre-scheduled watchdog
+            // alarms revive on a stale heartbeat. Production
+            // (no test) keeps the immediate revival below.
+            if (shouldBeOn(this) && !BgTest.survivalPhase(this)) {
                 Scheduler.scheduleRevival(this);
                 Scheduler.schedule(this);
                 try { NetJobService.schedule(this); }
@@ -290,7 +319,48 @@ public class AlwaysOnService extends Service {
         super.onTaskRemoved(rootIntent);
     }
 
+    // Background-test observers: screen-off event receiver +
+    // 10-second heartbeat log thread. Observation only: no
+    // wakelock is held for heartbeats and the production
+    // 3-minute check loop is unchanged, so the test does not
+    // make the service stronger than a real emergency run.
+    private void startBgTestObservers() {
+        if (!BgTest.activeOrJustEnded(this)) return;
+        if (screenReceiver == null) {
+            screenReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    if (Intent.ACTION_SCREEN_OFF.equals(i.getAction()))
+                        BgTest.recordScreenOff(c);
+                    BgTest.beat(c);
+                }
+            };
+            try {
+                IntentFilter f = new IntentFilter();
+                f.addAction(Intent.ACTION_SCREEN_OFF);
+                f.addAction(Intent.ACTION_SCREEN_ON);
+                registerReceiver(screenReceiver, f);
+            } catch (Exception ignored) { screenReceiver = null; }
+        }
+        if (bgBeatThread == null || !bgBeatThread.isAlive()) {
+            final Context app = getApplicationContext();
+            bgBeatThread = new Thread(new Runnable() { public void run() {
+                while (BgTest.activeOrJustEnded(app)) {
+                    BgTest.beat(app);
+                    try { Thread.sleep(BgTest.BEAT_MS); }
+                    catch (InterruptedException e) { break; }
+                }
+            }});
+            bgBeatThread.start();
+        }
+    }
+
     @Override public void onDestroy() {
+        if (screenReceiver != null) {
+            try { unregisterReceiver(screenReceiver); }
+            catch (Exception ignored) {}
+            screenReceiver = null;
+        }
+        if (bgBeatThread != null) bgBeatThread.interrupt();
         generation++; // invalidate any loop thread still in check()
         running = false;
         if (thread != null) thread.interrupt();

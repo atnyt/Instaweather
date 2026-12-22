@@ -45,53 +45,68 @@ public class Scheduler{
         }catch(Exception e){}
     }
 
-    // Background alert test: one exact alarm 10 seconds from now that fires
-    // the same sound+popup path as a real sudden-change alert. Separate
-    // request code + action so it never disturbs the 15-minute check chain.
-    // Returns the trigger time (epoch millis).
+    // Background test v3.46: one click starts the REAL
+    // Always-on emergency path for 3 minutes (see BgTest).
+    // Returns the result time (test end), or -1 on failure.
     public static long scheduleBackgroundTest(Context ctx){
+        return BgTest.start(ctx);
+    }
+    // Pre-scheduled test alarms, armed at click time before the
+    // service starts: watchdogs at 60/90/120/150s revive only
+    // on a stale heartbeat; the final alarm-clock alarm at the
+    // test end posts the verdict. Separate request codes so the
+    // 3-minute check chain is never disturbed. Alarm-clock
+    // class only for the final result (never the regular
+    // chain: that would leave a permanent alarm icon).
+    public static boolean scheduleBackgroundTestAlarms(
+            Context ctx,long session,long end){
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
-        if(am==null) return -1;
+        if(am==null) return false;
+        long start=System.currentTimeMillis();
+        int[] watchdogSec={60,90,120,150};
+        for(int k=0;k<watchdogSec.length;k++){
+            Intent i=new Intent(ctx,AlarmReceiver.class);
+            i.setAction("com.asif.abohawa.BACKGROUND_TEST_WATCHDOG");
+            i.putExtra("bgtest_watchdog",true);
+            i.putExtra("bgtest_session",session);
+            PendingIntent pi=PendingIntent.getBroadcast(ctx,2010+k,i,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            long trigger=start+watchdogSec[k]*1000L;
+            try{
+                if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms())
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                else if(Build.VERSION.SDK_INT>=23)
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+                else am.set(AlarmManager.RTC_WAKEUP,trigger,pi);
+            }catch(Exception e){
+                try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}
+                catch(Exception e2){}
+            }
+        }
         Intent i=new Intent(ctx,AlarmReceiver.class);
         i.setAction("com.asif.abohawa.BACKGROUND_TEST");
-        i.putExtra("bgtest",true);
+        i.putExtra("bgtest_final",true);
+        i.putExtra("bgtest_session",session);
         PendingIntent pi=PendingIntent.getBroadcast(ctx,2003,i,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        // 20 seconds: enough time to remove the app from recents
-        // AND lock the screen, so one click tests both together.
-        long trigger=System.currentTimeMillis()+20*1000;
-        boolean ok=false;
-        // User-requested test must fire with screen off / app closed.
-        // setExactAndAllowWhileIdle is quota-limited in Doze (the
-        // 3-minute check chain can exhaust it), so the system deferred
-        // this test until screen-on. setAlarmClock is the critical,
-        // never-adjusted alarm class: system leaves low-power mode to
-        // deliver it. Only this 10-second test uses it, never the
-        // regular chain (that would leave a permanent alarm icon).
         try{
             Intent show=new Intent(ctx,MainActivity.class);
             PendingIntent showPi=PendingIntent.getActivity(ctx,2004,show,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            am.setAlarmClock(new AlarmManager.AlarmClockInfo(trigger,showPi),pi);
-            ok=true;
+            am.setAlarmClock(new AlarmManager.AlarmClockInfo(end,showPi),pi);
+            return true;
         }catch(Exception e){
             try{
                 if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,end,pi);
+                    return true;
                 }else if(Build.VERSION.SDK_INT>=23){
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,end,pi);
+                    return true;
                 }
             }catch(Exception e2){}
         }
-        if(!ok) return -1;
-        ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
-            .edit().putLong("bgTestAt",trigger)
-            // Process id at arm time: if the alarm fires in a new
-            // process, the app really was removed/killed in between.
-            .putInt("bgTestPid",android.os.Process.myPid())
-            .putBoolean("bgTestDestroyed",false)
-            .remove("bgTestScreen").remove("bgTestRemoved").apply();
-        return trigger;
+        return false;
     }
     // Immediate Always-on revival (onTaskRemoved / service killed
     // while server down or emergency window): one-shot alarm about

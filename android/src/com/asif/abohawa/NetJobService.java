@@ -91,9 +91,10 @@ public class NetJobService extends JobService{
                 try{
                     android.content.SharedPreferences sp=app.getSharedPreferences(
                         WeatherEngine.PREFS,Context.MODE_PRIVATE);
-                    if(sp.getBoolean("serverDown",false)
+                    if((sp.getBoolean("serverDown",false)
                        ||System.currentTimeMillis()
                            <sp.getLong("alwaysOnEmergencyUntil",0))
+                       && !BgTest.survivalPhase(app))
                         AlwaysOnService.revive(app);
                 }catch(Exception e){}
                 // Net came back but the app already refreshed (user

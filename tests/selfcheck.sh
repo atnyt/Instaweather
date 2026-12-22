@@ -328,20 +328,28 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJAR" \
   -d "$TMP/classes" @"$TMP/sources.txt"
 javac -encoding UTF-8 -cp "$AJAR:$TMP/classes" -d "$TMP/classes" tests/SelfCheck.java
 java -cp "$AJAR:$TMP/classes" SelfCheck
-echo "ALL_SELFCHECKS_OK"
 
-# Background test v3.45 wiring: one click, screen-off + app-remove
-# measured separately, two result lines in notification/Self-test/Safe.
-for pat in 'bgTestPid' 'bgTestDestroyed' 'currentTimeMillis()+20*1000'; do
-  grep -qF "$pat" android/src/com/asif/abohawa/Scheduler.java \
-    || { echo "FAIL bg test wiring missing in Scheduler: $pat"; exit 1; }
+# Background test v3.46 wiring: real Always-on emergency path,
+# heartbeat log, pre-scheduled revival, verdict from log.
+for pat in 'DURATION_MS = 3 * 60 * 1000L' 'bgTestLog' 'PASS-continuous' \
+           'PASS-revived' 'INCONCLUSIVE' 'survivalPhase' \
+           'scheduleBackgroundTestAlarms' 'AlwaysOnService.startTest'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ \
+    || { echo "FAIL bg test v3.46 wiring missing: $pat"; exit 1; }
 done
-for pat in 'isInteractive' 'Screen off: ' 'App removed: ' 'bgTestScreen' 'bgTestRemoved'; do
+for pat in 'bgtest_watchdog' 'bgtest_final' 'BgTest.watchdog' 'BgTest.finish'; do
   grep -qF "$pat" android/src/com/asif/abohawa/AlarmReceiver.java \
-    || { echo "FAIL bg test wiring missing in AlarmReceiver: $pat"; exit 1; }
+    || { echo "FAIL bg test v3.46 wiring missing in AlarmReceiver: $pat"; exit 1; }
 done
-for pat in 'bgTestResultText' 'bgTestDestroyed' 'Remove the app from recents and lock the screen'; do
+for pat in 'startBgTestObservers' 'ACTION_SCREEN_OFF' 'BgTest.beat' \
+           'BgTest.recordTaskRemoved' 'startTest'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java \
+    || { echo "FAIL bg test v3.46 wiring missing in AlwaysOnService: $pat"; exit 1; }
+done
+for pat in 'Background test started. Remove the app from recents' \
+           'bgTestVerdict' 'BgTest.recordDestroyed'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
-    || { echo "FAIL bg test wiring missing in MainActivity: $pat"; exit 1; }
+    || { echo "FAIL bg test v3.46 wiring missing in MainActivity: $pat"; exit 1; }
 done
-echo "PASS background test v3.45 wiring present"
+echo "PASS background test v3.46 wiring present"
+echo "ALL_SELFCHECKS_OK"
