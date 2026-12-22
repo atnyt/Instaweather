@@ -795,21 +795,21 @@ public class MainActivity extends Activity{
         LinearLayout box=card();
         TextView body=tv("Goal: an alert that cannot arrive while "
             +"the screen is off stays pending on the server. "
-            +"App open holei pending + new alert ekshathe asbe.\n\n"
+            +"Screen on/unlock holei pending asbe, app open lagbe na.\n\n"
             +"1. Tap Create pending test alert below. "
             +"No push is sent.\n"
             +"2. Wait for Created time below, then remove the app and lock the screen for 30 seconds. "
             +"Nothing should arrive.\n"
-            +"3. Unlock and open Instaweather. "
+            +"3. Unlock. Do NOT open Instaweather. "
             +"The pending test alert must arrive with sound "
             +"within a few seconds.\n"
             +"4. Close and open the app again. "
             +"It must NOT arrive again (no duplicate).\n\n"
             +"Real alerts: sev3 pending 6 hours, sev2 3 hours, "
             +"sev1 1 hour. Older pending is dropped, never buzzes.\n\n"
-            +"Limit: pending guarantees delivery on app open, "
-            +"not while the screen is off. Screen-on catch-up "
-            +"also tries at unlock when the app is alive.",
+            +"Limit: screen-on flush needs the app process alive. "
+            +"If it died while locked, pending still arrives on "
+            +"app open, and on any wake (alarm/net/push).",
             13,SUB,1);
         body.setPadding(dp(4),dp(6),dp(4),dp(6));
         body.setLineSpacing(dp(4),1f);
@@ -829,7 +829,7 @@ public class MainActivity extends Activity{
                         runOnUiThread(new Runnable(){public void run(){
                             refreshPendingStatus();
                             refreshPendingStatus();
-                            showPopup("Created. Now remove app, lock 30 seconds, then open app.");
+                            showPopup("Created. Now remove app, lock 30 seconds, then unlock. Do not open app.");
                         }});
                     }});
                 showPopup("Creating pending test alert...");
@@ -1056,12 +1056,14 @@ public class MainActivity extends Activity{
             +"killed, Instaweather stops with it.\n\n"
             +"In phone Settings, search each name. Apply it to the "
             +"host app, and to Instaweather too if it is shown:\n\n"
-            +"Background pop-ups: ON\n"
-            +"Battery optimization: Don't allow\n"
-            +"Notifications: Allow ON, Gentle notifications OFF, "
-            +"Banners ON, Lock screen ON\n"
-            +"Power saving mode: OFF\n"
-            +"Stay connected when device sleeps: ON, if shown\n\n"
+            +"DroiTong Notifications: Allow ON, Banners ON, "
+            +"Lock screen ON, Gentle notifications OFF\n"
+            +"EasyAbroad Notifications: Allow ON, Banners ON, "
+            +"Lock screen ON, Gentle notifications OFF\n"
+            +"Instaweather: Background pop-ups ON\n"
+            +"Battery: Battery saver OFF, Ultra battery saver OFF, "
+            +"Notifications during sleep ON\n"
+            +"Battery optimization: Don't allow, if shown\n\n"
             +"If a menu is missing in search, it does not exist on "
             +"this phone. Do not keep searching for it.\n\n"
             +"Limit: these settings can only reduce the chance of "

@@ -334,6 +334,15 @@ public class AlwaysOnService extends Service {
                         try { WeatherEngine.check(app, true); }
                         catch (Throwable ignored) {} // Error must not zombify
                     }
+                    // v3.56: Always-on loop wake = pending flush.
+                    // Local queue always; server fetch only when
+                    // server not known down (no timeout delay).
+                    try {
+                        if (prefs(app).getBoolean("serverDown", false))
+                            PendingAlerts.flushLocal(app,
+                                System.currentTimeMillis());
+                        else PendingAlerts.flush(app, "always-on wake");
+                    } catch (Exception ignored) {}
                     BgTest.recordLoop(app, didCheck); BgTest.recoverIfExpired(app);
                     beat(app);
                     // No hard 48h stop while the server is still

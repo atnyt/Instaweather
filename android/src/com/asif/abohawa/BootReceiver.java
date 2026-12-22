@@ -28,6 +28,7 @@ public class BootReceiver extends BroadcastReceiver{
         if(wl!=null) try{ wl.acquire(90000); }catch(Exception e){}
         new Thread(new Runnable(){public void run(){
             try{
+                try{PendingAlerts.flush(app,"boot wake");}catch(Exception e){}
                 try{WeatherEngine.check(app,true);}catch(Exception e){}
                 try{UpdateManager.check(app,true);}catch(Exception e){}
             }finally{

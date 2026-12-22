@@ -492,6 +492,9 @@ public class PushReceiver extends BroadcastReceiver {
                 }}).start();
                 return;
             }
+            // v3.56 push wake: any push jagale pending flush too
+            // (dedupe by alertId, shown alert never repeats).
+            PendingAlerts.flushAsync(ctx, "push wake");
             // Watchdog control push, data-only (no notification
             // payload, so this code always runs even app-closed):
             // type=server_down/server_ok with ts, controlId,

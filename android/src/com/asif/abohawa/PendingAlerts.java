@@ -78,17 +78,54 @@ public class PendingAlerts {
         } catch (Exception e) { screenReceiver = null; }
     }
 
+    // v3.56: pending flush on screen-on has NO stale gate.
+    // Asif's plan: screen on korlei pending notification asbe,
+    // data fresh thakleo. Only a short pair-debounce stops the
+    // SCREEN_ON + USER_PRESENT double fetch; the weather check
+    // keeps its stale gate (quota). Flush and check run in
+    // parallel under a short wake lock so neither waits.
+    static boolean shouldScreenFlush(long lastScreenFlushAt, long now) {
+        return now - lastScreenFlushAt >= 10 * 1000L;
+    }
     static void onScreenOn(final Context app, String action) {
         SharedPreferences pr = prefs(app);
         long now = System.currentTimeMillis();
         pr.edit().putLong("screenOnAt", now)
             .putString("screenOnAction", action).apply();
+        try { Scheduler.schedule(app); } catch (Exception ignored) {}
+        // Revival: screen-on is a wake too. If Always-on should
+        // be running but died while locked, restart it now.
+        try {
+            if (AlwaysOnService.shouldBeOn(app)
+                    && !BgTest.survivalPhase(app))
+                AlwaysOnService.revive(app);
+        } catch (Exception ignored) {}
+        if (shouldScreenFlush(pr.getLong("screenFlushAt", 0), now)) {
+            pr.edit().putLong("screenFlushAt", now).apply();
+            new Thread(new Runnable() { public void run() {
+                android.os.PowerManager.WakeLock wl = null;
+                try {
+                    android.os.PowerManager pm = (android.os.PowerManager)
+                        app.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        wl = pm.newWakeLock(
+                            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                            "abohawa:screenon");
+                        wl.setReferenceCounted(false);
+                        wl.acquire(30000);
+                    }
+                } catch (Exception ignored) { wl = null; }
+                try { flush(app, "screen-on"); }
+                finally {
+                    try { if (wl != null && wl.isHeld()) wl.release(); }
+                    catch (Exception ignored) {}
+                }
+            }}).start();
+        }
         if (!shouldCatchUp(pr.getLong("lastCheck", 0),
                 pr.getLong("catchUpAt", 0), now)) return;
         pr.edit().putLong("catchUpAt", now).apply();
         new Thread(new Runnable() { public void run() {
-            try { Scheduler.schedule(app); } catch (Exception ignored) {}
-            flush(app, "screen-on");
             try { WeatherEngine.check(app, true); }
             catch (Throwable ignored) {}
             prefs(app).edit().putLong("catchUpDoneAt",
@@ -343,7 +380,7 @@ public class PendingAlerts {
             .append(new java.text.SimpleDateFormat("HH:mm:ss",
                 java.util.Locale.US).format(new java.util.Date(so)))
             .append(cu >= so ? ", catch-up check done"
-                             : ", data fresh or debounced");
+                             : ", pending flushed, check fresh/debounced");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         String hist = pr.getString("pendingFlushHistory", "");

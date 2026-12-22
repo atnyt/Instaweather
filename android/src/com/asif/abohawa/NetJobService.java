@@ -82,6 +82,7 @@ public class NetJobService extends JobService{
     }
 
     public boolean onStartJob(final JobParameters params){
+        PendingAlerts.ensureRegistered(this);
         final int gen=++jobGen;
         final Context app=getApplicationContext();
         new Thread(new Runnable(){public void run(){
@@ -104,6 +105,9 @@ public class NetJobService extends JobService{
                     String ui=WeatherEngine.p(app).getString("uiData","");
                     if(ui.length()>0) fetchedAt=new JSONObject(ui).optLong("fetchedAt",0);
                 }catch(Exception e){}
+                // v3.56 net-return wake: pending first, then check.
+                try{ PendingAlerts.flush(app,"net wake"); }
+                catch(Exception e){}
                 if(System.currentTimeMillis()-fetchedAt>2*60*1000L){
                     String r=WeatherEngine.check(app,true);
                     retry="error".equals(r);

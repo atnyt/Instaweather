@@ -167,7 +167,15 @@ public class ServerWatch {
                 // Confirm once before starting Always-on on a mere
                 // network blip (false alarm would self-off anyway).
                 try { Thread.sleep(5000); } catch (Exception ignored) {}
-                if (!serverHealthy(app)) AlwaysOnService.start(app);
+                if (!serverHealthy(app)) {
+                    // v3.56 flag fix: unreachable server never set
+                    // serverDown, so remove-kill revival never
+                    // fired. Confirmed down twice = record it.
+                    p.edit().putBoolean("serverDown", true)
+                        .putLong("serverDownAt",
+                            System.currentTimeMillis()).apply();
+                    AlwaysOnService.start(app);
+                }
             } else if (p.getBoolean("alwaysOn", false)
                     && System.currentTimeMillis()
                         >= p.getLong("alwaysOnEmergencyUntil", 0)) {

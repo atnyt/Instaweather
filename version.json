@@ -1,6 +1,6 @@
 {
-  "versionCode": 75,
-  "versionName": "3.55",
+  "versionCode": 76,
+  "versionName": "3.56",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.55: Super fast. Server risk mode: thunder/rain/lightning/route risk thakle check 5 min theke 1 min (daily cap, blend main-only fast run-e). Pending flush faster timeout + retry, screen-on catch-up stale 2 min debounce 30s. Pending test: Creating wait, Created time+id confirmation, flush history last 5. Test: Create, Created dekhle remove+lock 30s, open app."
+  "notes": "v3.56: Screen-on pending fix. Screen on/unlock hole pending flush ekhon stale gate chara (data fresh thakleo), wake lock + parallel check. Pending flush ekhon prottek wake-e: alarm, net job, boot, push, Always-on loop. Server-down flag bug fix: server unreachable holeo flag set hoy, tai remove-kill revival kaj kore. Screen-on-e Always-on revival. Host settings guidance proven settings diye update. Test: Pending Create, Created dekhle remove+lock 30s, unlock, app open na kore notification ashe kina."
 }

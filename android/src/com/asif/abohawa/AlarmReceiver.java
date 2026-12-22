@@ -78,6 +78,10 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // against lastCheck: no duplicate fetch.
                     try{ ServerWatch.backgroundHealthCheck(app); }
                     catch(Exception e){}
+                    // v3.56 every-wake pending flush: process
+                    // jaglei pending asbe, screen/app-open lagbe na.
+                    try{ PendingAlerts.flush(app,"alarm wake"); }
+                    catch(Exception e){}
                     // Update check last: weather + health first.
                     try{ UpdateManager.check(app,false); }catch(Exception e){}
                 }

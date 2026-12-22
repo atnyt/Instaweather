@@ -421,4 +421,16 @@ for pat in 'Creating... wait' 'now remove + lock' 'pendingFlushHistory' 'recordF
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.55 pending wiring missing: $pat"; exit 1; }
 done
 echo "PASS super-fast risk mode + pending confirmation v3.55 wiring present"
+for pat in 'shouldScreenFlush' 'abohawa:screenon' 'pending flushed'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.56 screen-on wiring missing: $pat"; exit 1; }
+done
+grep -qF 'PendingAlerts.flush(app,"alarm wake")' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.56 alarm wake flush missing"; exit 1; }
+grep -qF 'PendingAlerts.flush(app,"boot wake")' android/src/com/asif/abohawa/BootReceiver.java || { echo "FAIL v3.56 boot wake flush missing"; exit 1; }
+grep -qF 'PendingAlerts.flush(app,"net wake")' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v3.56 net wake flush missing"; exit 1; }
+grep -qF 'PendingAlerts.flushAsync(ctx, "push wake")' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.56 push wake flush missing"; exit 1; }
+grep -qF 'always-on wake' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.56 always-on wake flush missing"; exit 1; }
+grep -qF 'v3.56 flag fix' android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.56 serverDown flag fix missing"; exit 1; }
+grep -qF 'Notifications during sleep ON' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.56 host guidance missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS screen-on pending + every-wake flush + revival v3.56 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"
