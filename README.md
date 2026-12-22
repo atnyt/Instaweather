@@ -1,7 +1,7 @@
 # Instaweather
 
 Asif's personal weather-alert app for Huawei Mate 60 Pro Plus, HarmonyOS 7, Bangladesh.
-Current version: 3.36
+Current version: 3.85 (see `version.json` for the live published version)
 
 ## What it does
 
@@ -14,10 +14,10 @@ Current version: 3.36
 ## Data and accuracy
 
 - 9-model Open-Meteo blend: ECMWF IFS, ECMWF AIFS, GFS, ICON, JMA, UKMO, MeteoFrance, GEM, CMA GRAPES. Median temperature, trimmed-mean cloud cover.
-- Rainbow nowcast (1 km, 1-minute rain, key entered in-app only, never in this repo) with Open-Meteo fallback.
+- Rainbow nowcast (1 km, 1-minute rain, key entered in-app only, never in this repo) with Open-Meteo fallback. Quota is partitioned and enforced in-app before fetching: Rainbow app share 4,500/month (server 5,000, total under the 10,000 free limit); WeatherAPI/OpenWeather/Google/Xweather/Open-Meteo calls are counted per call (each of the 9 blend models separately) against monthly caps, with cached/other-source fallback when a cap is reached.
 - RainViewer radar freshness check lowers the rain-alert threshold when radar is fresh.
 - Nearest METAR station observation helps sky status. Fog only when visibility is under 1 km (FG); BR is mist, not fog. Fog/Cloudy status holds 30 minutes so it does not flip back and forth; big changes (rain/storm) apply at once.
-- Background check every 3 minutes (exact alarm + backup watchdog), restarts after reboot.
+- Server push is the instant alert path; local checks are the backup. Alarm chain + listener off-screen check adapt to risk and battery: thunderstorm risk 90 seconds, rain risk 3 minutes, calm 5 minutes, low battery longer (calm 10 minutes); an open emergency window keeps 3 minutes. Exact alarm + backup watchdog, restarts after reboot.
 - Net returns: auto refresh with retry after 5/15/30 seconds. Location turned on: place updates automatically. Stale data refreshes on open. Pull refresh shows saved-place weather first, location updates behind.
 
 ## Versions
@@ -44,8 +44,8 @@ Basic weather screen, location, manual refresh, test notification, ~2-hour WorkS
 
 ## Build
 
-`android/build.sh` (JDK 17, Android SDK build-tools 34).
+`android/build.sh` (JDK 17, Android SDK build-tools 34). The build fails immediately if `android/debug.keystore` is missing; it never generates a new one (see below).
 
 ## Signing key backup (important)
 
-The APK is signed with `android/debug.keystore`. That file is gitignored and is **never** in this repo. If it is lost, no new version can install over the app on the phone (different signer = update refused; the app would have to be uninstalled and all Safe keys re-entered). A backup copy is kept outside the repo at `~/workspace/Instaweather-keystore-backup/debug.keystore` in the Muse workspace. Keep that copy safe and private; do not share it or commit it.
+The APK is signed with `android/debug.keystore`. That file is gitignored and is **never** in this repo. If it is lost, no new version can install over the app on the phone (different signer = update refused; the app would have to be uninstalled and all Safe keys re-entered). A backup copy is kept outside the repo at `~/workspace/Instaweather-keystore-backup/debug.keystore` in the Muse workspace. Keep that copy safe and private; do not share it or commit it. On a fresh clone, restore it to `android/debug.keystore` before building: `build.sh` refuses to build without it and will not auto-create a replacement, because a new keystore would sign with a different signer and could not update the installed app.

@@ -312,6 +312,94 @@ public class PendingAlerts {
             postJson(app, PushReceiver.ACK_URL, body);
         }}).start();
     }
+    // Confirmed async delivery (main-thread notify path):
+    // drop the local copy if it was requeued meanwhile, record
+    // delivered, and ack the server. Runs under SHOW_LOCK so
+    // it serialises with flushLocal's claim/requeue: an alert
+    // is acked/removed only after confirmed notify success.
+    static void onAsyncDelivered(Context app, String alertId) {
+        if (alertId == null || alertId.length() == 0) return;
+        synchronized (SHOW_LOCK) {
+            try {
+                SharedPreferences pr = prefs(app);
+                JSONArray arr;
+                try { arr = new JSONArray(
+                    pr.getString("localPending", "[]")); }
+                catch (Exception e) { arr = new JSONArray(); }
+                JSONArray keep = new JSONArray();
+                String key = "alert";
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject a = arr.optJSONObject(i);
+                    if (a == null) continue;
+                    if (alertId.equals(a.optString("alertId", ""))) {
+                        key = a.optString("key", "alert");
+                        continue; // delivered: drop local copy
+                    }
+                    keep.put(a);
+                }
+                pr.edit().putString("localPending", keep.toString())
+                    .putLong("diagNotifyAt",
+                        System.currentTimeMillis()).commit();
+                PushReceiver.recordServerAlert(app, alertId, key,
+                    System.currentTimeMillis(), true);
+            } catch (Exception ignored) {}
+        }
+        ackAlertAsync(app, alertId);
+    }
+
+    // Severity-aware pending cap (20): never silently drop a
+    // sev3 to keep sev1/2. Eviction picks the lowest severity,
+    // oldest first; an incoming alert lower than everything
+    // queued is itself dropped instead of evicting higher.
+    // Evicted server alerts are NOT acked (server copy stays
+    // and can be re-fetched); evictions are counted in prefs
+    // so they are never silent. NOTE server pending store
+    // needs the same severity-aware cap server-side.
+    static final int PENDING_CAP = 20;
+    // Pure: index to evict, or -1 when incoming must be dropped.
+    static int evictIndex(int[] sevs, long[] times, int incomingSev) {
+        if (sevs == null || sevs.length == 0) return -1;
+        int best = -1;
+        for (int i = 0; i < sevs.length; i++) {
+            if (best < 0 || sevs[i] < sevs[best]
+                    || (sevs[i] == sevs[best]
+                        && times[i] < times[best])) best = i;
+        }
+        if (incomingSev < sevs[best]) return -1;
+        return best;
+    }
+    // Trim arr to cap-1 room for one incoming of incomingSev.
+    // Returns false when the incoming itself must be dropped.
+    static boolean makeRoom(Context app, JSONArray arr,
+            int incomingSev) {
+        while (arr.length() >= PENDING_CAP) {
+            int[] sevs = new int[arr.length()];
+            long[] times = new long[arr.length()];
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject a = arr.optJSONObject(i);
+                sevs[i] = a == null ? 1 : a.optInt("sev", 1);
+                times[i] = a == null ? 0 : a.optLong("queuedAt",
+                    a.optLong("createdAt", 0));
+            }
+            int idx = evictIndex(sevs, times, incomingSev);
+            if (idx < 0) return false;
+            JSONObject evicted = arr.optJSONObject(idx);
+            arr.remove(idx);
+            try {
+                SharedPreferences pr = prefs(app);
+                int esev = evicted == null ? 1
+                    : evicted.optInt("sev", 1);
+                pr.edit()
+                    .putInt("pendingEvictedCount",
+                        pr.getInt("pendingEvictedCount", 0) + 1)
+                    .putInt("pendingEvictedSev", esev)
+                    .putLong("pendingEvictedAt",
+                        System.currentTimeMillis()).apply();
+            } catch (Exception ignored) {}
+        }
+        return true;
+    }
+
     // ---- Flush: pending (server + local) -> show -> ack ----
     private static boolean flushing = false;
     public static void flushAsync(final Context ctx, final String why) {
@@ -562,8 +650,10 @@ public class PendingAlerts {
                 a.put("createdAt", createdAt);
                 a.put("queuedAt", now);
                 a.put("hold", hold && sev < 3);
+                // Severity-aware cap: sev3 evicts sev1/2, never
+                // the reverse; full of higher sev drops incoming.
+                if (!makeRoom(app, keep, sev)) return false;
                 keep.put(a);
-                while (keep.length() > 20) keep.remove(0);
                 pr.edit().putString("localPending",
                     keep.toString()).commit();
                 return true;
@@ -669,6 +759,20 @@ screenOffSoundOn(app))) claim.add(a);
                                 now, true);
                             ackAlertAsync(app, alertId);
                         }
+                    } else if (WeatherEngine.notifyHashSeen(
+                            prefs(app), WeatherEngine.alertHash(
+                                a.optString("title", ""),
+                                a.optString("body", "")),
+                            System.currentTimeMillis(), sev)) {
+                        // Async main-thread delivery already
+                        // confirmed (hash claimed): ack, no requeue.
+                        shown++;
+                        if (alertId.length() > 0) {
+                            PushReceiver.recordServerAlert(app,
+                                alertId, a.optString("key", "alert"),
+                                now, true);
+                            ackAlertAsync(app, alertId);
+                        }
                     } else {
                         try { a.put("hold", false); }
                         catch (Exception ignored) {}
@@ -705,8 +809,17 @@ screenOffSoundOn(app))) claim.add(a);
                 for(int i=0;i<arr.length();i++){
                     JSONObject q=arr.optJSONObject(i);
                     if(q!=null&&hash.equals(WeatherEngine.alertHash(
-                        q.optString("title",""),q.optString("body",""))))
+                        q.optString("title",""),q.optString("body","")))){
+                        // Same alert at higher severity: upgrade
+                        // the queued copy instead of dropping it.
+                        if(sev>q.optInt("sev",1)){
+                            q.put("sev",sev);
+                            q.put("hold",false);
+                            pr.edit().putString("localPending",
+                                arr.toString()).commit();
+                        }
                         return;
+                    }
                 }
                 JSONObject a = new JSONObject();
                 a.put("title", title); a.put("body", body);
@@ -714,8 +827,8 @@ screenOffSoundOn(app))) claim.add(a);
                 long now = System.currentTimeMillis();
                 a.put("createdAt", now); a.put("queuedAt", now);
                 a.put("hold", hold&&sev<3);
+                if(!makeRoom(ctx,arr,sev)) return;
                 arr.put(a);
-                while (arr.length() > 20) arr.remove(0);
                 pr.edit().putString("localPending",
                     arr.toString()).commit();
             } catch (Exception ignored) {}

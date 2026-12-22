@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.85 BMD official CAP warning feed + FCM delivery mapa (latency/cause ledger). Sob phone default, app volume baray na.",
- "versionCode": 105,
- "versionName": "3.85"
+ "notes": "v3.86 sob audit bug fix: alert ack/dedupe, sev3 Stop, stale guard, BMD queue, quota cap, battery adaptive, key encrypted. Sob phone default, app volume baray na.",
+ "versionCode": 106,
+ "versionName": "3.86"
 }

@@ -1,4 +1,6 @@
-// Instaweather server-push Worker — Cloudflare free tier, cron */5 * * * *.
+// Instaweather server-push Worker — Cloudflare free tier, cron */1 * * * *
+// (heartbeat/control every minute, full weather check every 5 min,
+// repush/BMD deferred to non-weather minutes — see scheduled()).
 // Mirrors the app alert rules/text/thresholds in WeatherEngine.java as
 // closely as a server can (no radar, no moon notice — those stay on
 // the phone). NO secrets in code; everything comes from Worker env:
@@ -20,7 +22,10 @@
 // (dead-man switch; absent = skipped).
 //
 // Endpoints:
-//   GET  /health     public status JSON (no secrets, no coordinates)
+//   GET  /health     public: {ok, down, heartbeatAgeSec,
+//                    lastRunAgeSec} only. Detail (sources, BMD,
+//                    delivery, quota) needs x-test-secret or
+//                    x-app-secret = device token.
 //   POST /test       header x-test-secret == TEST_SECRET -> test push
 //   POST /wake-test  same auth -> silent data push {type:"loc"}
 //   POST /alert-down watchdog (x-test-secret) -> DATA-ONLY control
@@ -53,10 +58,12 @@
 // the quota ledger (10,000/day): blend lightens to 3 models at
 // >=90% and skips at >=100%; the main call is never stopped.
 //
-// v3.85 BMD CAP: official feed cap.bmd.gov.bd/api/cap/rss.xml
-// polled 15-min (ETag conditional GET, exponential backoff on
-// failure, GUID dedupe, sender/expiry/area validated). Any BMD
-// failure is silent: the normal weather system is the fallback.
+// BMD CAP: official feed cap.bmd.gov.bd/api/cap/rss.xml polled
+// 15-min (ETag conditional GET, backoff on failure, persisted GUID
+// queue — seen only after validate+enqueue, sender/expiry/area
+// validated). Any BMD failure is silent: the normal weather
+// system is the fallback. Optional BMD_EXTRA_LAT/LON env adds a
+// second relevance point.
 // v3.85 FCM delivery mapa: delivery/<alertId> ledger records
 // created/sent/FCM-ok/received/shown/sound/stopped times; ack
 // stages update it. POST /delivery-stats (device auth) returns
@@ -69,17 +76,20 @@
 // max 3 resends, only while state still matches (watchdog checks
 // every 10s; this worker's 1-min cron is the backup resender).
 
-const DEFAULT_LAT = 23.5596; // Muktarpur, Munshiganj (saved place)
-const DEFAULT_LON = 90.5268;
-const DEFAULT_NAME = "Muktarpur, Munshiganj";
+// Generic fallback only (Dhaka centre). The real saved place comes
+// from app /sync, or LAT/LON/PLACE_NAME env vars — never hard-code a
+// personal coordinate/name in the repo.
+const DEFAULT_LAT = 23.8103;
+const DEFAULT_LON = 90.4125;
+const DEFAULT_NAME = "Dhaka, Bangladesh";
 const VGHS_LAT = 23.8433, VGHS_LON = 90.3978;
 const MODELS = ["ecmwf_ifs", "gfs_seamless", "icon_seamless", "jma_seamless",
   "ukmo_seamless", "meteofrance_seamless", "gem_seamless",
   "cma_grapes_global", "ecmwf_aifs025"];
 // Quota ledger caps = SERVER share only, so app+server together stay
 // inside each free limit (balance, neither side starves):
-//  rainbow    free 10,000/mo shared: server 5,000 (10-min tier
-//             ~4,320/mo) + app ~4,320 = ~8,640 total.
+//  rainbow    free 10,000/mo shared: server cap 5,000 (10-min tier
+//             ~4,320/mo) + app cap 4,500 = 9,500 < 10,000 total.
 //  weatherapi free 100,000/mo: server 45,000 (15-min tier ~2,880).
 //  openweather classic free: server 45,000 (15-min tier ~2,880).
 //  xweather   free 15,000 accesses/mo, lightning poll = 10 accesses,
@@ -109,6 +119,16 @@ const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
 const CONTROL_MAX_RESENDS = 3;
 
 let ENV = null;
+// Per-invocation subrequest budget (Bug5): Cloudflare free tier caps
+// subrequests per invocation (~50; D1 queries count too). Count every
+// D1/Cache/fetch op approximately and stop OPTIONAL work (tiered
+// source fetches, BMD items, repushes) before the cap, deferring it
+// to the next minute via persisted state. The main weather call and
+// alert push are never budget-blocked.
+const SUBREQ_OPTIONAL_BUDGET = 38;
+let subreqUsed = 0;
+function bumpSubreq(n) { subreqUsed += (n || 1); }
+function optionalBudgetOk() { return subreqUsed < SUBREQ_OPTIONAL_BUDGET; }
 export default {
   async scheduled(event, env, ctx) {
     ENV = env;
@@ -117,15 +137,13 @@ export default {
     // (quota unchanged). Self-heal: if the last weather run is
     // >12 min old (missed cron), run it now regardless of minute.
     ctx.waitUntil((async () => {
+      subreqUsed = 0;
       await cachePut("heartbeat", { at: Date.now() }, 3600).catch(() => {});
       await ensureHeartbeat(env).catch(() => {}); // DO alarm 20s chain
       // Backup ack-resender (watchdog is primary, every 10s): if a
       // control push got no ack in ~3 min, resend same controlId.
       await maybeResendControl(env).catch(() => {});
-      // Unacked sev2/sev3 pending repush (+10/+30, +30) each minute.
-      await maybeRepushPending(env).catch(() => {});
       await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
-      await maybePollBmdCap(env).catch(() => {}); // v3.85 BMD CAP
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       let fast = false;
@@ -148,6 +166,12 @@ export default {
         const last = await cacheGet("lastrun").catch(() => null);
         if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
       }
+      // Phase separation (Bug5): a full weather minute does ONLY
+      // weather (+ heartbeat/control above). Pending repush and BMD
+      // CAP run on non-weather minutes (their state is persisted, so
+      // deferring one minute loses nothing); in fast risk mode they
+      // still run after the lighter weather check, capped small, so
+      // a long risk episode cannot starve BMD/repush.
       if (due) {
         const lock = await claimRunCheck().catch(() => null);
         if (lock) {
@@ -159,7 +183,15 @@ export default {
           } finally { await releaseRunCheck(lock).catch(() => {}); }
           if (ok) await pingHealth(env);
         }
+        if (!fast) return;
+        if (optionalBudgetOk())
+          await maybeRepushPending(env, 1).catch(() => {});
+        if (optionalBudgetOk())
+          await maybePollBmdCap(env, 1).catch(() => {});
+        return;
       }
+      await maybeRepushPending(env, 3).catch(() => {});
+      await maybePollBmdCap(env, 3).catch(() => {});
     })().catch(() => {}));
   },
   async fetch(req, env) {
@@ -168,7 +200,7 @@ export default {
     try {
       if (url.pathname === "/health") {
         if (req.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
-        return health(env);
+        return health(req, env);
       }
       if (url.pathname === "/simulate") {
         // Fake rain/thunder through the same alert text/title path.
@@ -250,59 +282,93 @@ async function cacheGetRO(name) {
     return r ? await r.json() : null;
   } catch { return null; }
 }
-async function health(env) {
-  const last = await cacheGetRO("lastrun").catch(() => null);
-  const hb = await cacheGetRO("heartbeat").catch(() => null);
+// Batched read-only kv fetch: one D1 SELECT for many keys instead
+// of one subrequest per key. Cache fallback per missing key.
+async function cacheGetManyRO(names) {
+  const out = {};
+  if (ENV && ENV.DB) {
+    try {
+      const ph = names.map(() => "?").join(",");
+      const r = await ENV.DB.prepare(
+        "SELECT k, v, exp FROM kv WHERE k IN (" + ph + ")")
+        .bind(...names).all();
+      for (const row of (r && r.results) || [])
+        if (row.exp > Date.now()) { try { out[row.k] = JSON.parse(row.v); } catch {} }
+      return out;
+    } catch {}
+  }
+  for (const n of names) out[n] = await cacheGetRO(n).catch(() => null);
+  return out;
+}
+async function health(req, env) {
+  // One batched D1 read for all health keys (Bug5).
+  const rows = await cacheGetManyRO(
+    ["lastrun", "heartbeat", "bmdcap", "delivery-recent"]).catch(() => ({}));
+  const last = rows.lastrun || null, hb = rows.heartbeat || null;
   const lastRunAgeSec = last && last.at
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
   const heartbeatAgeSec = hb && hb.at
     ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null;
-  const bmd = await cacheGetRO("bmdcap").catch(() => null);
-  const dsum = deliverySummary(
-    (await cacheGetRO("delivery-recent").catch(() => null)) || []);
+  const down = (heartbeatAgeSec == null && lastRunAgeSec == null)
+    || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
+    || (lastRunAgeSec != null && lastRunAgeSec > 720);
+  // Public shape is deliberately minimal: ages only (the app's
+  // ServerWatch needs them to tell down from unknown). Everything
+  // else — sources, BMD, delivery, quota — is detail behind auth.
+  const authed = (env.TEST_SECRET &&
+      safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
+    (req.headers.get("x-app-secret") &&
+      await deviceAuthed(req, env).catch(() => false));
+  if (!authed)
+    return json({ ok: true, down, heartbeatAgeSec, lastRunAgeSec });
+  const bmd = rows.bmdcap || null;
   return json({
-    ok: true,
+    ok: true, down, heartbeatAgeSec, lastRunAgeSec,
+    time: new Date().toISOString(),
+    sources: (last && last.sources) || null,
     bmdCap: bmd ? { lastPollAgeSec: bmd.lastPollAt
         ? Math.max(0, Math.round((Date.now() - bmd.lastPollAt) / 1000)) : null,
-      fails: bmd.fails || 0, lastAlertAt: bmd.lastAlertAt || null } : null,
-    delivery: dsum,
-    down: (heartbeatAgeSec == null && lastRunAgeSec == null)
-      || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
-      || (lastRunAgeSec != null && lastRunAgeSec > 720),
-    time: new Date().toISOString(),
-    lastRunAgeSec,
-    heartbeatAgeSec,
+      fails: bmd.fails || 0, lastAlertAt: bmd.lastAlertAt || null,
+      queued: (bmd.queue || []).length,
+      seen: (bmd.seen || []).length } : null,
+    delivery: deliverySummary(rows["delivery-recent"] || []),
+    quota: await quotaReport().catch(() => null),
     healthcheckConfigured: !!(env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL),
   });
 }
 const RUNCHECK_LOCK_MS = 240 * 1000;
-let runCheckInFlight = false;
-async function claimRunCheck() {
+const locksInFlight = {};
+// Single-flight lock in shared D1 (conditional UPDATE on the old
+// value; exactly one winner across isolates/colos). Cache-only
+// fallback is a per-isolate flag (best-effort).
+async function claimLock(name, lockMs) {
   if (!ENV || !ENV.DB) {
-    if (runCheckInFlight) return null;
-    runCheckInFlight = true; return { mem: true };
+    if (locksInFlight[name]) return null;
+    locksInFlight[name] = true; return { mem: name };
   }
   await dbInit();
   const now = Date.now();
   const row = await ENV.DB.prepare("SELECT v FROM kv WHERE k = ?")
-    .bind("runcheck-lock").first();
+    .bind(name).first();
   if (row) { try { if ((JSON.parse(row.v).until || 0) > now) return null; } catch {} }
-  const v = JSON.stringify({ owner: crypto.randomUUID(), until: now + RUNCHECK_LOCK_MS });
-  const exp = now + RUNCHECK_LOCK_MS + 60000;
+  const v = JSON.stringify({ owner: crypto.randomUUID(), until: now + lockMs });
+  const exp = now + lockMs + 60000;
   const r = row
     ? await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
-        .bind(v, exp, "runcheck-lock", row.v).run()
+        .bind(v, exp, name, row.v).run()
     : await ENV.DB.prepare("INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING")
-        .bind("runcheck-lock", v, exp).run();
-  return (r && r.meta && r.meta.changes === 1) ? { v } : null;
+        .bind(name, v, exp).run();
+  return (r && r.meta && r.meta.changes === 1) ? { name, v } : null;
 }
-async function releaseRunCheck(lock) {
+async function releaseLock(lock) {
   if (!lock) return;
-  if (lock.mem) { runCheckInFlight = false; return; }
+  if (lock.mem) { locksInFlight[lock.mem] = false; return; }
   await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
     .bind(JSON.stringify({ owner: null, until: 0 }), Date.now() + 60000,
-      "runcheck-lock", lock.v).run();
+      lock.name, lock.v).run();
 }
+function claimRunCheck() { return claimLock("runcheck-lock", RUNCHECK_LOCK_MS); }
+function releaseRunCheck(lock) { return releaseLock(lock); }
 
 // ---------------- control push (server_down / server_ok) ----------------
 // Data-only: sendPush is called WITHOUT title, so no notification
@@ -467,7 +533,12 @@ async function alertControl(req, env, down) {
 // Every real alert is stored pending until the app acks it was
 // shown. Screen off / app frozen: push may not arrive, pending
 // stays. App open: POST /pending flushes pending + new check.
-// Expiry sev3 6h, sev2 3h, sev1 1h; max 20 rows, expired pruned.
+// Expiry sev3 6h, sev2 3h, sev1 1h; expired pruned. Cap is
+// severity-aware: soft cap 20 unacked, evicting lowest severity
+// (then oldest) first — a sev3 is never evicted to keep a sev1/2,
+// and sev3 rows may overflow the soft cap up to a hard cap of 50
+// instead of being silently dropped. pendingStore returns false
+// only when the new row itself was evicted.
 function pendingExpiryMs(sev) {
   return (sev >= 3 ? 6 : sev === 2 ? 3 : 1) * 3600 * 1000;
 }
@@ -491,33 +562,59 @@ async function pendingInit() {
   pendingReady = true;
   return true;
 }
+const PENDING_SOFT_CAP = 20;
+const PENDING_HARD_CAP = 50;
+// Which rows to evict from an unacked list (any order): lowest
+// severity, oldest first; sev3 only evicted past the hard cap.
+function pendingEvictIds(rows) {
+  const sorted = [...rows].sort((a, b) =>
+    (a.sev || 1) - (b.sev || 1) || (a.createdAt || 0) - (b.createdAt || 0));
+  const evict = [];
+  let count = sorted.length;
+  for (const r of sorted) {
+    if (count <= PENDING_SOFT_CAP) break;
+    if ((r.sev || 1) >= 3 && count <= PENDING_HARD_CAP) break;
+    evict.push(r.alertId); count--;
+  }
+  return evict;
+}
 async function pendingStore(a) {
   const now = Date.now();
   const row = { ...a, createdAt: a.createdAt || now,
     expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1),
     repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null };
   if (await pendingInit().catch(() => false)) {
-    await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
-      .bind(now).run();
-    await ENV.DB.prepare(
-      "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt)" +
-      " VALUES (?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(alertId) DO NOTHING")
-      .bind(row.alertId, row.key || "", row.title || "", row.body || "",
-        row.sev || 1, row.createdAt, row.expiresAt,
-        row.repushCount, row.lastPushAt).run();
-    // Cap 20 newest unacked.
-    await ENV.DB.prepare(
-      "DELETE FROM pending_alerts WHERE ackedAt IS NULL AND alertId NOT IN" +
-      " (SELECT alertId FROM pending_alerts WHERE ackedAt IS NULL" +
-      "  ORDER BY createdAt DESC LIMIT 20)").run();
-    return true;
+    // Batched: prune expired + insert in one D1 batch (Bug5).
+    await ENV.DB.batch([
+      ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
+        .bind(now),
+      ENV.DB.prepare(
+        "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt)" +
+        " VALUES (?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(alertId) DO NOTHING")
+        .bind(row.alertId, row.key || "", row.title || "", row.body || "",
+          row.sev || 1, row.createdAt, row.expiresAt,
+          row.repushCount, row.lastPushAt),
+    ]);
+    const r = await ENV.DB.prepare(
+      "SELECT alertId, sev, createdAt FROM pending_alerts" +
+      " WHERE ackedAt IS NULL").all();
+    const evict = pendingEvictIds((r && r.results) || []);
+    if (evict.length) {
+      const ph = evict.map(() => "?").join(",");
+      await ENV.DB.prepare(
+        "DELETE FROM pending_alerts WHERE alertId IN (" + ph + ")")
+        .bind(...evict).run();
+    }
+    return !evict.includes(row.alertId);
   }
-  // Cache fallback: single kv list.
+  // Cache fallback: single kv list, same eviction rule.
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const kept = list.filter(x => x.expiresAt > now && x.alertId !== row.alertId);
   kept.push(row);
-  await cachePut("pending-list", kept.slice(-20), 7 * 24 * 3600);
-  return true;
+  const evict = new Set(pendingEvictIds(kept));
+  await cachePut("pending-list",
+    kept.filter(x => !evict.has(x.alertId)), 7 * 24 * 3600);
+  return !evict.has(row.alertId);
 }
 async function pendingRows() {
   const now = Date.now();
@@ -584,7 +681,7 @@ async function pendingUnclaimRepush(alertId, claimed, backTo) {
     await cachePut("pending-list", list, 7 * 24 * 3600);
   }
 }
-async function maybeRepushPending(env) {
+async function maybeRepushPending(env, maxSends) {
   const now = Date.now();
   const rows = await pendingRows().catch(() => []);
   if (!rows.length) return { repushed: 0 };
@@ -592,7 +689,14 @@ async function maybeRepushPending(env) {
   const token = (sync && sync.token) || env.DEVICE_TOKEN;
   if (!token) return { repushed: 0 };
   let n = 0;
-  for (const row of rows) {
+  const cap = maxSends || 3;
+  // Highest severity first, then oldest: if the per-invocation cap
+  // or subrequest budget cuts this run short, sev3 went first and
+  // the rest simply repush next minute (state is persisted).
+  const ordered = [...rows].sort((a, b) =>
+    (b.sev || 1) - (a.sev || 1) || (a.createdAt || 0) - (b.createdAt || 0));
+  for (const row of ordered) {
+    if (n >= cap || !optionalBudgetOk()) break;
     if ((row.sev || 1) < 2) continue;
     if (row.key === "pending_test" ||
         row.key === "pending_delayed_test") continue;
@@ -607,6 +711,7 @@ async function maybeRepushPending(env) {
     if (row.lastPushAt && now - row.lastPushAt < (row.sev>=3?90*1000:5*60*1000)) continue;
     if (!(await pendingClaimRepush(row.alertId, done, stage, now)
         .catch(() => false))) continue;
+    n++; // attempt counts toward the per-invocation cap
     const r = await sendPush(env, token, {
       title: row.title, body: row.body,
       ttlSec: Math.max(60, Math.floor((row.expiresAt - now) / 1000)),
@@ -619,11 +724,10 @@ async function maybeRepushPending(env) {
     await recordDelivery(row.alertId, { key: row.key, sev: row.sev,
       createdAt: row.createdAt, sentAt: now, fcmOk: !!r.ok,
       repush: stage }).catch(() => {});
-    if (r.ok) n++;
-    else await pendingUnclaimRepush(row.alertId, stage, done)
+    if (!r.ok) await pendingUnclaimRepush(row.alertId, stage, done)
       .catch(() => {});
   }
-  return { repushed: n };
+  return { repushed: n, deferred: ordered.length - n };
 }
 async function deviceAuthed(req, env) {
   const stored = await cacheGet("sync");
@@ -837,7 +941,7 @@ async function runCheck(env, fast) {
   const token = (sync && sync.token) || env.DEVICE_TOKEN;
   const locKey = lat.toFixed(3) + "," + lon.toFixed(3);
   const sources = {};
-  // Night tier-down 02:00-04:00 Asia/Dhaka (Asif's suggestion): slow
+  // Night tier-down 02:00-04:00 Asia/Dhaka: slow
   // non-urgent quota sources a bit, never stop them completely (they
   // may still be needed); emergency thunder/lightning/
   // rain checks (Open-Meteo main+blend, Xweather, route, TAF fog)
@@ -866,7 +970,7 @@ async function runCheck(env, fast) {
   // route calls count themselves in fetchAqi/routeAlerts.
   const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
   const blendModels = fast || omUsed >= QUOTA.openmeteo.cap ? null
-    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD
+    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD || subreqUsed > 25
       ? MODELS.slice(0, 3) : MODELS;
   if (blendModels && blendModels.length < MODELS.length)
     sources.blendLightened = blendModels.length;
@@ -881,6 +985,7 @@ async function runCheck(env, fast) {
     tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
   ]);
   sources.openMeteo = main ? "ok" : "err";
+  sources.aqi = tierSourceStatus("aqi", aqi);
   sources.blend = fast ? "skipped-fast"
     : !blendModels ? "skipped-quota" : (blend ? "ok" : "err");
   // Source-down episode: 2 consecutive main failures -> one sev2
@@ -917,11 +1022,13 @@ async function runCheck(env, fast) {
   // (app does the same), plus TAF dense-fog forecast.
   let fogNow = false, fogTaf = false;
   if (code <= 3) {
-    const [metar, extra] = await Promise.all([
+    let [metar, extra] = await Promise.all([
       tiered("metar", locKey, (night ? 60 : 15) * 60, () => fetchMetar(lat, lon)).catch(() => null),
       extraSkyVote(env, lat, lon, locKey, sources, night).catch(() => null),
     ]);
-    sources.metar = metar ? "ok" : "err:" + (tierErrors.metar || "?");
+    if (metar && metar.obsMs && now - metar.obsMs > 90 * 60 * 1000) {
+      metar = null; sources.metar = "degraded:obs-stale";
+    } else sources.metar = tierSourceStatus("metar", metar);
     if ((metar && metar.fog) || (extra && extra.fog)) { code = 45; fogNow = true; }
     else {
       if (metar && metar.sky >= 2 && metar.sky > code) code = metar.sky;
@@ -929,7 +1036,7 @@ async function runCheck(env, fast) {
     }
   }
   const taf = await tiered("taf", "vghs", 15 * 60, () => fetchTaf()).catch(() => null);
-  sources.taf = taf ? "ok" : "err:" + (tierErrors.taf || "?");
+  sources.taf = tierSourceStatus("taf", taf);
   if (taf && tafDenseFogSoon(taf, now, lat, lon)) fogTaf = true;
 
   // Hourly / next-2h aggregates from the main forecast.
@@ -942,7 +1049,7 @@ async function runCheck(env, fast) {
   if (env.RAINBOW_KEY) {
     const rb = await tiered("rainbow", locKey, (night ? 30 : 10) * 60,
       () => fetchRainbow(env, lat, lon), "rainbow").catch(() => null);
-    sources.rainbow = rb ? "ok" : "err/skip";
+    sources.rainbow = tierSourceStatus("rainbow", rb);
     if (rb) {
       const total = rb.reduce((a, b) => a + b, 0);
       if (!(total < 0.05 && minutelyRain >= 1.0)) {
@@ -1050,8 +1157,10 @@ async function runCheck(env, fast) {
     const maxSev = Math.max(...fresh.map(a => a.sev));
     // Pending first: even if this push never arrives (screen
     // off / frozen), app open flushes it until expiry/ack.
-    await pendingStore({ alertId, key: fresh[0].key, title, body,
-      sev: maxSev, createdAt: now, lastPushAt: now }).catch(() => {});
+    const keptPending = await pendingStore({ alertId, key: fresh[0].key,
+      title, body, sev: maxSev, createdAt: now, lastPushAt: now })
+      .catch(() => false);
+    if (!keptPending) sources.pendingEvicted = true;
     const r = await sendPush(env, token, {
       title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
       data: { type: "alert", alertId, key: fresh[0].key,
@@ -1084,18 +1193,21 @@ async function runCheck(env, fast) {
   }
 
   // Baseline + dedupe written only after delivery (app rule), so a
-  // failed push does not burn the alert.
+  // failed push does not burn the alert. Batched with the riskmode
+  // write into one D1 batch (Bug5).
+  const endWrites = [];
   if (delivered) {
-    await cachePut("baseline/" + locKey, {
+    endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: fresh.some(a => a.key === "route_departure")
         ? (sync ? sync.departure || 0 : 0)
         : (prev ? prev.departAlertFor || 0 : 0),
-    }, 7 * 24 * 3600);
+    }, 7 * 24 * 3600]);
     for (const a of fresh) {
       const window = (a.key === "rain_start" || a.key === "temp_swing") ? 6 * 3600
         : a.key === "lightning" ? 20 * 60 : 2 * 3600;
-      await cachePut("alert/" + locKey + "/" + a.key, { sev: a.sev, at: now }, window);
+      endWrites.push(["alert/" + locKey + "/" + a.key,
+        { sev: a.sev, at: now }, window]);
     }
   }
   // Arm/clear 1-min risk mode for the next cron minutes.
@@ -1105,14 +1217,16 @@ async function runCheck(env, fast) {
     rainProbNext >= 50 || minutelyProbNext >= 50 || gustNext >= 40 ||
     routeWindow;
   if (riskNow) {
-    await cachePut("riskmode", { until: now + 15 * 60 * 1000,
+    endWrites.push(["riskmode", { until: now + 15 * 60 * 1000,
       why: isThunder(code) ? "thunder" : thunderNext ? "thunder-next"
         : nowRaining ? "raining" : routeWindow ? "route" : "rain-risk" },
-      3600).catch(() => {});
+      3600]);
     sources.riskMode = true;
   } else {
-    await cachePut("riskmode", { until: 0 }, 60).catch(() => {});
+    endWrites.push(["riskmode", { until: 0 }, 60]);
   }
+  sources.subreqUsed = subreqUsed;
+  await cachePutMany(endWrites).catch(() => {});
   await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
   return true;
 }
@@ -1277,6 +1391,9 @@ async function fetchMain(lat, lon) {
   if (!cur || cur.temperature_2m == null || cur.weather_code == null ||
       cur.precipitation == null || cur.wind_gusts_10m == null || !cur.time)
     throw new Error("main nodata");
+  const curMs = parseDhakaIso(cur.time);
+  if (curMs && Date.now() - curMs > 3 * 3600 * 1000)
+    throw new Error("main stale");
   return {
     temp: cur.temperature_2m,
     feels: cur.apparent_temperature ?? cur.temperature_2m,
@@ -1394,7 +1511,7 @@ async function fetchMetar(lat, lon) {
     else if (cover === "BKN" || cover === "OVC") sky = 3;
     const fog = (bestO.wxString || "").includes("FG") &&
       (bestO.visib ?? 99) < 0.62 && best < 40;
-    return { sky, fog: fog ? 1 : 0 };
+    return { sky, fog: fog ? 1 : 0, obsMs: (bestO.obsTime || 0) * 1000 };
   } catch (e) {
     // Fallback: NOAA tgftp raw METAR text for VGHS (Dhaka).
     if (distKm(lat, lon, VGHS_LAT, VGHS_LON) > 90) throw e;
@@ -1417,7 +1534,7 @@ async function fetchMetar(lat, lon) {
     }
     const fog = fg && visM >= 0 && visM < 1000 &&
       distKm(lat, lon, VGHS_LAT, VGHS_LON) < 40;
-    return { sky, fog: fog ? 1 : 0, via: "noaa" };
+    return { sky, fog: fog ? 1 : 0, via: "noaa", obsMs };
   }
 }
 
@@ -1443,23 +1560,29 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
   const src = [{ sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 },
                { sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 }];
   let bmdFreshNear = false;
+  const nowMs = Date.now();
 
   const jobs = [];
   jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon))
-    .then(r => { if (r) { src[0] = r.row; bmdFreshNear = r.freshNear; }
-      sources.bmd = r ? "ok" : "err:" + (tierErrors.bmd || "?"); }).catch(() => { sources.bmd = "err:" + (tierErrors.bmd || "?"); }));
+    .then(r => { if (r) { src[0] = r.row;
+        // Recompute at use time: a cached row must not keep a
+        // fetch-time freshNear as it ages inside the tier cache.
+        bmdFreshNear = r.rep != null && r.distKm != null
+          ? (r.distKm <= 40 && nowMs - r.rep <= 2 * 3600 * 1000)
+          : false; }
+      sources.bmd = tierSourceStatus("bmd", r); }).catch(() => { sources.bmd = tierSourceStatus("bmd", null); }));
   if (env.WEATHERAPI_KEY) jobs.push(
     tiered("weatherapi", locKey, (night ? 60 : 15) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
-      .then(r => { if (r) src[1] = r; sources.weatherapi = r ? "ok" : "err/skip"; })
-      .catch(() => { sources.weatherapi = "err"; }));
+      .then(r => { if (r) src[1] = r; sources.weatherapi = tierSourceStatus("weatherapi", r); })
+      .catch(() => { sources.weatherapi = tierSourceStatus("weatherapi", null); }));
   if (env.OPENWEATHER_KEY) jobs.push(
     tiered("openweather", locKey, (night ? 60 : 15) * 60, () => fetchOpenWeather(env, lat, lon), "openweather")
-      .then(r => { if (r) src[2] = r; sources.openweather = r ? "ok" : "err/skip"; })
-      .catch(() => { sources.openweather = "err"; }));
+      .then(r => { if (r) src[2] = r; sources.openweather = tierSourceStatus("openweather", r); })
+      .catch(() => { sources.openweather = tierSourceStatus("openweather", null); }));
   if (env.GOOGLE_WEATHER_KEY) jobs.push(
     tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), "google")
-      .then(r => { if (r) src[3] = r; sources.google = r ? "ok" : "err/skip"; })
-      .catch(() => { sources.google = "err"; }));
+      .then(r => { if (r) src[3] = r; sources.google = tierSourceStatus("google", r); })
+      .catch(() => { sources.google = tierSourceStatus("google", null); }));
   await Promise.all(jobs);
 
   const fogVotes = src.filter(v => v.fog === 1).length;
@@ -1508,6 +1631,7 @@ async function fetchBmd(lat, lon) {
       visM: best.visM,
       fog: (best.visM >= 0 && best.visM < 1000) || best.fogDesc ? 1 : 0 },
     freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
+    rep: best.rep, distKm: best.d,
   };
 }
 
@@ -1658,29 +1782,70 @@ function lightningText(hit) {
 
 // ---------------- tiered cache + quota ledger ----------------
 
-// Serve from Cache while fresh; otherwise fetch (counting against the
-// source quota ledger when quotaName is given) and cache the result.
-// Fetch errors are cached briefly as null so a dead source is not
-// hammered every 5 min, but retries within the tier interval.
+// Serve from cache while fresh; otherwise fetch (counting against
+// the source quota ledger when quotaName is given) and cache.
+// Record shape {v:2, at, data, retryAt, fails}: `at` is the last
+// SUCCESSFUL fetch time and is NEVER advanced on failure (Bug3 —
+// the old code rewrote `at` on every failure, so the 2xTTL stale
+// guard could never trip and days-old values alerted as fresh).
+// Backoff lives in retryAt only. Stale data may serve, marked
+// degraded in tierStatus, only while age < 2xTTL; beyond that it
+// returns null so no alert is built from it. Legacy records (no
+// v:2) have an untrustworthy `at` (possibly failure-advanced), so
+// they are never served: refetch now, or null/degraded on failure.
 const tierErrors = {};
+const tierStatus = {};
+function tierSourceStatus(name, data) {
+  if (data != null) return tierStatus[name] || "ok";
+  return tierStatus[name] || ("err:" + (tierErrors[name] || "?"));
+}
 async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
   const key = "src/" + name + "/" + locKey;
+  const now = Date.now();
   const hit = await cacheGet(key);
-  if (hit && Date.now() - hit.at < ttlSec * 1000) return hit.data;
-  if (quotaName && !(await ledgerAllow(quotaName))) return (hit && Date.now()-hit.at < ttlSec*2000) ? hit.data : null; // v3.83 stale guard
+  const legacy = !!(hit && hit.v !== 2);
+  const fetchedAt = hit && !legacy && hit.at ? hit.at : null;
+  const ageMs = fetchedAt ? now - fetchedAt : Infinity;
+  const serveStale = (why) => {
+    if (hit && !legacy && hit.data != null && ageMs < ttlSec * 2000) {
+      tierStatus[name] = "degraded:" + why + ":stale" +
+        Math.round(ageMs / 60000) + "m";
+      return hit.data;
+    }
+    tierStatus[name] = "degraded:" + why + ":no-data";
+    return null;
+  };
+  if (!legacy && hit && ageMs < ttlSec * 1000) {
+    tierStatus[name] = "ok";
+    return hit.data;
+  }
+  // Failure backoff window: do not hammer, serve stale-or-null.
+  if (!legacy && hit && hit.retryAt && now < hit.retryAt)
+    return serveStale("backoff");
+  if (!optionalBudgetOk()) return serveStale("budget");
+  if (quotaName && !(await ledgerAllow(quotaName)))
+    return serveStale("quota");
   try {
     const data = await fetcher();
-    await cachePut(key, { at: Date.now(), data }, ttlSec + 3600);
+    await cachePut(key, { v: 2, at: Date.now(), data, retryAt: 0, fails: 0 },
+      ttlSec + 2 * 24 * 3600);
+    tierStatus[name] = "ok";
+    delete tierErrors[name];
     return data;
   } catch (e) {
     tierErrors[name] = String(e && e.message || e);
-    // Keep last good data; only move retry time. Quota sources back
-    // off longer so a dead source cannot burn the monthly cap.
-    const retryMs = quotaName ? Math.max(15 * 60 * 1000, ttlSec * 500)
-                              : 5 * 60 * 1000;
-    await cachePut(key, { at: Date.now() - ttlSec * 1000 + retryMs,
-      data: hit ? hit.data : null }, ttlSec + 3600);
-    return (hit && Date.now()-hit.at < ttlSec*2000) ? hit.data : null; // stale guard: >2x ttl never served as current
+    const fails = (hit && !legacy ? hit.fails || 0 : 0) + 1;
+    // Quota sources back off longer so a dead source cannot burn
+    // the monthly cap; both grow with consecutive failures.
+    const baseMs = quotaName ? Math.max(15 * 60 * 1000, ttlSec * 500)
+                             : 5 * 60 * 1000;
+    const retryMs = Math.min(60 * 60 * 1000,
+      baseMs * Math.pow(2, Math.min(fails - 1, 3)));
+    await cachePut(key, { v: 2, at: fetchedAt || 0,
+      data: hit && !legacy ? hit.data : null,
+      retryAt: now + retryMs, fails }, ttlSec + 2 * 24 * 3600)
+      .catch(() => {});
+    return serveStale("fetch-failed");
   }
 }
 
@@ -1734,8 +1899,12 @@ async function quotaReport() {
   const now = Date.now();
   const d = new Date(now);
   const out = {};
+  const ledgerRows = await cacheGetManyRO(Object.entries(QUOTA).map(
+    ([name, q]) => "ledger/" + name + "/" + quotaPeriod(q.period, now)))
+    .catch(() => ({}));
   for (const [name, q] of Object.entries(QUOTA)) {
-    const cur = await cacheGet("ledger/" + name + "/" + quotaPeriod(q.period, now));
+    const cur = ledgerRows["ledger/" + name + "/" +
+      quotaPeriod(q.period, now)] || null;
     const used = cur ? cur.n : 0;
     let frac, elapsedDays;
     if (q.period === "day") {
@@ -1774,6 +1943,7 @@ async function pingHealth(env) {
   const hc = env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL;
   if (!hc) return;
   try {
+    bumpSubreq();
     const r = await fetch(hc, { method: "GET", signal: AbortSignal.timeout(5000) });
     await cachePut("healthcheck-last", { at: Date.now(), status: r.status }, 7 * 24 * 3600);
   } catch (e) {
@@ -1790,6 +1960,7 @@ async function pingHealthFail(env) {
   const base = hc.replace(/\/+$/, "");
   const failUrl = base.endsWith("/fail") ? base : base + "/fail";
   try {
+    bumpSubreq();
     const r = await fetch(failUrl,
       { method: "GET", signal: AbortSignal.timeout(5000) });
     await cachePut("healthcheck-last",
@@ -1813,6 +1984,7 @@ function cacheKey(name) {
   return new Request("https://instaweather-push.internal/" + name);
 }
 async function cacheGet(name) {
+  bumpSubreq();
   if (ENV && ENV.DB) {
     try {
       await dbInit();
@@ -1828,6 +2000,7 @@ async function cacheGet(name) {
   } catch { return null; }
 }
 async function cachePut(name, value, ttlSec) {
+  bumpSubreq();
   if (ENV && ENV.DB) {
     try {
       await dbInit();
@@ -1845,10 +2018,33 @@ async function cachePut(name, value, ttlSec) {
   }));
 }
 
+// Batched kv writes: one D1 batch instead of one subrequest per
+// key (Bug5). entries = [[name, value, ttlSec], ...]. Cache
+// fallback writes sequentially (best-effort, no D1 bound).
+async function cachePutMany(entries) {
+  if (!entries.length) return;
+  if (ENV && ENV.DB) {
+    try {
+      await dbInit();
+      bumpSubreq();
+      await ENV.DB.batch(entries.map(([name, value, ttlSec]) =>
+        ENV.DB.prepare(
+          "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
+          "ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp")
+          .bind(name, JSON.stringify(value), Date.now() + ttlSec * 1000)));
+      for (const [name] of entries)
+        try { await caches.default.delete(cacheKey(name)); } catch {}
+      return;
+    } catch { /* fall through to sequential */ }
+  }
+  for (const [name, value, ttlSec] of entries)
+    await cachePut(name, value, ttlSec);
+}
+
 // ---------------- FCM ----------------
 
 
-// ---------------- v3.85 BMD CAP + FCM delivery mapa ----------------
+// ---------------- BMD CAP + FCM delivery ledger ----------------
 const BMD_RSS = "https://cap.bmd.gov.bd/api/cap/rss.xml";
 const BMD_POLL_MS = 15 * 60 * 1000;
 function xmlTag(xml, tag) {
@@ -1886,7 +2082,7 @@ function pointInPolygon(lat, lon, poly) {
 }
 // Pure validator (self-check mirrors these rules): returns
 // {ok, sev, headline...} or {ok:false, why}. Never throws.
-function validateBmdCap(xml, lat, lon, now) {
+function validateBmdCap(xml, lat, lon, now, extraLat, extraLon) {
   try {
     const sender = xmlTag(xml, "sender").toLowerCase();
     const senderName = xmlTag(xml, "senderName");
@@ -1902,9 +2098,12 @@ function validateBmdCap(xml, lat, lon, now) {
       return { ok: false, why: "expired" };
     const areas = xmlTags(xml, "areaDesc");
     const polys = xmlTags(xml, "polygon");
+    // Optional second relevance point (e.g. a regular travel
+    // destination) comes from BMD_EXTRA_LAT/LON env, not code.
     const relevant = areas.some(a => /dhaka/i.test(a)) ||
       polys.some(p => pointInPolygon(lat, lon, p)) ||
-      polys.some(p => pointInPolygon(23.7465, 90.3760, p)); // Dhanmondi
+      (extraLat != null && extraLon != null &&
+        polys.some(p => pointInPolygon(extraLat, extraLon, p)));
     if (!relevant) return { ok: false, why: "area" };
     const headline = xmlTag(xml, "headline");
     if (!headline) return { ok: false, why: "headline" };
@@ -1915,96 +2114,167 @@ function validateBmdCap(xml, lat, lon, now) {
       expires, areas };
   } catch { return { ok: false, why: "parse" }; }
 }
-async function maybePollBmdCap(env) {
+const BMD_QUEUE_CAP = 50;
+const BMD_SEEN_CAP = 300;
+const BMD_MAX_ATTEMPTS = 20;
+// BMD CAP poll (Bug4): a GUID is marked seen ONLY after its CAP
+// document validated AND the alert was enqueued in pending (or on
+// a terminal reject: too old, bad link, wrong sender/status/
+// msgType, expired, irrelevant area, no headline). Fetch/parse/
+// enqueue failures keep the item in a persisted queue with backoff
+// and retry next minutes — never lost. At most maxItems CAP
+// documents are processed per invocation; the rest stay queued.
+// Single-flight D1 lock: overlapping crons cannot double-push.
+async function maybePollBmdCap(env, maxItems) {
+  const lock = await claimLock("bmdcap-lock", 180 * 1000).catch(() => null);
+  if (!lock) return { skipped: "locked" };
+  try { return await pollBmdCapLocked(env, maxItems || 3); }
+  finally { await releaseLock(lock).catch(() => {}); }
+}
+async function pollBmdCapLocked(env, maxItems) {
   const now = Date.now();
   const st = (await cacheGet("bmdcap").catch(() => null)) ||
-    { seen: [], fails: 0, nextPollAt: 0 };
-  if (st.nextPollAt && now < st.nextPollAt) return { skipped: true };
+    { seen: [], queue: [], fails: 0, nextPollAt: 0 };
+  st.seen = st.seen || [];
+  st.queue = st.queue || [];
+  const seen = new Set(st.seen);
+  const pollDue = !st.nextPollAt || now >= st.nextPollAt;
+  if (!pollDue && !st.queue.length) return { skipped: true };
   const sync = await cacheGet("sync").catch(() => null);
   const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
   const lon = sync ? sync.lon : (num(env.LON) ?? DEFAULT_LON);
   const token = (sync && sync.token) || env.DEVICE_TOKEN;
-  try {
-    const headers = { "User-Agent": "Instaweather/3.85 (personal weather app)" };
-    if (st.etag) headers["If-None-Match"] = st.etag;
-    if (st.lastModified) headers["If-Modified-Since"] = st.lastModified;
-    const res = await fetch(BMD_RSS,
-      { headers, signal: AbortSignal.timeout(10000) });
-    if (res.status === 304) {
-      await cachePut("bmdcap", { ...st, fails: 0, lastPollAt: now,
-        nextPollAt: now + BMD_POLL_MS }, 30 * 24 * 3600);
-      return { notModified: true };
-    }
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    const rss = await res.text();
-    if (rss.length > 512 * 1024) throw new Error("rss too large");
-    const items = [];
-    for (const chunk of rss.split(/<item>/).slice(1)) {
-      const guid = xmlTag(chunk, "guid"), link = xmlTag(chunk, "link");
-      const pub = Date.parse(xmlTag(chunk, "pubDate"));
-      if (guid && link) items.push({ guid, link, pub });
-    }
-    const seen = new Set(st.seen || []);
-    const fresh = items.filter(i => !seen.has(i.guid));
-    // Newest first; only recent items may alert (first-deploy
-    // flood guard), older/expired are just marked seen.
-    fresh.sort((a, b) => (b.pub || 0) - (a.pub || 0));
-    let alerted = 0;
-    for (const item of fresh) {
-      seen.add(item.guid);
-      if (alerted >= 2) continue;
-      if (!item.pub || now - item.pub > 48 * 3600 * 1000) continue;
-      let u; try { u = new URL(item.link); } catch { continue; }
-      if (u.protocol !== "https:" || u.hostname !== "cap.bmd.gov.bd" ||
-          !u.pathname.startsWith("/api/cap/")) continue;
-      const capRes = await fetch(u.toString(), {
-        headers: { "User-Agent": headers["User-Agent"] },
-        signal: AbortSignal.timeout(10000) }).catch(() => null);
-      if (!capRes || !capRes.ok) continue;
-      const xml = await capRes.text().catch(() => "");
-      if (!xml || xml.length > 512 * 1024) continue;
-      const v = validateBmdCap(xml, lat, lon, now);
-      if (!v.ok) continue;
-      const alertId = "bmd-" + item.guid.slice(0, 64);
-      const title = v.sev >= 3 ? "Emergency" : "BMD warning";
-      const body = (v.headline +
-        (v.instruction ? "\n" + v.instruction : "") +
-        "\nSource: Bangladesh Meteorological Department (BMD)")
-        .slice(0, 900);
-      await pendingStore({ alertId, key: "bmd_cap", title, body,
-        sev: v.sev, createdAt: now, lastPushAt: now }).catch(() => {});
-      let fcmOk = false;
-      if (token) {
-        const r = await sendPush(env, token, {
-          title, body, ttlSec: pendingExpiryMs(v.sev) / 1000,
-          data: { type: "alert", alertId, key: "bmd_cap",
-            keys: "bmd_cap", sev: String(v.sev), title, body,
-            ts: String(now) },
-          tag: "bmd_cap",
-        }).catch(() => ({ ok: false }));
-        fcmOk = !!r.ok;
+  const save = () => cachePut("bmdcap",
+    { ...st, seen: [...seen].slice(-BMD_SEEN_CAP),
+      queue: st.queue.slice(0, BMD_QUEUE_CAP) }, 30 * 24 * 3600);
+  let rssError = null, overflow = false;
+  if (pollDue && optionalBudgetOk()) {
+    try {
+      const headers = { "User-Agent": "Instaweather (personal weather app)" };
+      if (st.etag) headers["If-None-Match"] = st.etag;
+      if (st.lastModified) headers["If-Modified-Since"] = st.lastModified;
+      bumpSubreq();
+      const res = await fetch(BMD_RSS,
+        { headers, signal: AbortSignal.timeout(10000) });
+      if (res.status === 304) {
+        st.fails = 0; st.lastPollAt = now;
+        st.nextPollAt = now + BMD_POLL_MS;
+      } else {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const rss = await res.text();
+        if (rss.length > 512 * 1024) throw new Error("rss too large");
+        const queued = new Set(st.queue.map(q => q.guid));
+        const items = [];
+        for (const chunk of rss.split(/<item>/).slice(1)) {
+          const guid = xmlTag(chunk, "guid"), link = xmlTag(chunk, "link");
+          const pub = Date.parse(xmlTag(chunk, "pubDate"));
+          if (guid && link && !seen.has(guid) && !queued.has(guid))
+            items.push({ guid, link, pub: pub || null, attempts: 0,
+              nextTryAt: 0 });
+        }
+        items.sort((a, b) => (b.pub || 0) - (a.pub || 0)); // newest first
+        for (const it of items) {
+          if (st.queue.length >= BMD_QUEUE_CAP) { overflow = true; break; }
+          st.queue.push(it);
+        }
+        st.fails = 0; st.lastPollAt = now;
+        // ETag advances only when every fresh GUID is safely
+        // queued/seen; on overflow re-read the feed soon instead
+        // of losing the items that did not fit.
+        if (!overflow) {
+          st.etag = res.headers.get("etag") || st.etag || null;
+          st.lastModified = res.headers.get("last-modified") ||
+            st.lastModified || null;
+          st.nextPollAt = now + BMD_POLL_MS;
+        } else st.nextPollAt = now + 2 * 60 * 1000;
       }
-      await recordDelivery(alertId, { key: "bmd_cap", sev: v.sev,
-        createdAt: now, sentAt: token ? Date.now() : null,
-        fcmOk, noToken: !token }).catch(() => {});
-      alerted++;
-      st.lastAlertAt = now;
+      await save();
+    } catch (e) { rssError = e; }
+  }
+  // Process queued items (oldest warning first within a batch is
+  // less important than not losing any; queue order is newest-first
+  // from RSS merges, retries keep their place).
+  let alerted = 0, processed = 0;
+  const extraLat = num(env.BMD_EXTRA_LAT), extraLon = num(env.BMD_EXTRA_LON);
+  for (const item of [...st.queue]) {
+    if (processed >= maxItems || !optionalBudgetOk()) break;
+    if (item.nextTryAt && now < item.nextTryAt) continue;
+    processed++;
+    const dropTerminal = async () => {
+      seen.add(item.guid);
+      st.queue = st.queue.filter(q => q.guid !== item.guid);
+      await save().catch(() => {});
+    };
+    const retryLater = async () => {
+      item.attempts = (item.attempts || 0) + 1;
+      if (item.attempts >= BMD_MAX_ATTEMPTS) { await dropTerminal(); return; }
+      const waitMin = [1, 2, 5, 15][Math.min(item.attempts - 1, 3)];
+      item.nextTryAt = now + waitMin * 60 * 1000;
+      await save().catch(() => {});
+    };
+    // Terminal rejects (never alert, safe to mark seen):
+    if (!item.pub || now - item.pub > 48 * 3600 * 1000) {
+      await dropTerminal(); continue;
     }
-    await cachePut("bmdcap", { ...st, seen: [...seen].slice(-100),
-      fails: 0, lastPollAt: now, nextPollAt: now + BMD_POLL_MS,
-      etag: res.headers.get("etag") || st.etag || null,
-      lastModified: res.headers.get("last-modified") || st.lastModified || null },
-      30 * 24 * 3600);
-    return { alerted, fresh: fresh.length };
-  } catch (e) {
-    // Backoff 15/30/60/120 min; silent fallback, no alert.
+    let u; try { u = new URL(item.link); } catch { await dropTerminal(); continue; }
+    if (u.protocol !== "https:" || u.hostname !== "cap.bmd.gov.bd" ||
+        !u.pathname.startsWith("/api/cap/")) { await dropTerminal(); continue; }
+    bumpSubreq();
+    const capRes = await fetch(u.toString(), {
+      headers: { "User-Agent": "Instaweather (personal weather app)" },
+      signal: AbortSignal.timeout(10000) }).catch(() => null);
+    if (!capRes || !capRes.ok) { await retryLater(); continue; }
+    const xml = await capRes.text().catch(() => "");
+    if (!xml || xml.length > 512 * 1024) { await retryLater(); continue; }
+    const v = validateBmdCap(xml, lat, lon, now, extraLat, extraLon);
+    if (!v.ok) { await dropTerminal(); continue; } // terminal reject
+    const alertId = "bmd-" + item.guid.slice(0, 64);
+    const title = v.sev >= 3 ? "Emergency" : "BMD warning";
+    const body = (v.headline +
+      (v.instruction ? "\n" + v.instruction : "") +
+      "\nSource: Bangladesh Meteorological Department (BMD)")
+      .slice(0, 900);
+    // Enqueue first; only a successful enqueue earns seen+push.
+    const enqueued = await pendingStore({ alertId, key: "bmd_cap",
+      title, body, sev: v.sev, createdAt: now, lastPushAt: now })
+      .catch(() => false);
+    if (!enqueued) { await retryLater(); continue; }
+    seen.add(item.guid);
+    st.queue = st.queue.filter(q => q.guid !== item.guid);
+    st.lastAlertAt = now;
+    // Persist seen BEFORE push: a crash after this point cannot
+    // re-push; pending + repush cover a push that never lands.
+    try { await save(); }
+    catch { seen.delete(item.guid); st.queue.push(item); continue; }
+    let fcmOk = false;
+    if (token) {
+      const r = await sendPush(env, token, {
+        title, body, ttlSec: pendingExpiryMs(v.sev) / 1000,
+        data: { type: "alert", alertId, key: "bmd_cap",
+          keys: "bmd_cap", sev: String(v.sev), title, body,
+          ts: String(now) },
+        tag: "bmd_cap",
+      }).catch(() => ({ ok: false }));
+      fcmOk = !!r.ok;
+    }
+    await recordDelivery(alertId, { key: "bmd_cap", sev: v.sev,
+      createdAt: now, sentAt: token ? Date.now() : null,
+      fcmOk, noToken: !token }).catch(() => {});
+    alerted++;
+  }
+  if (rssError) {
+    // Backoff 15/30/60/120 min for the RSS fetch; queued items
+    // above were still processed. Silent fallback, no alert.
     const fails = (st.fails || 0) + 1;
     const wait = Math.min(120, 15 * Math.pow(2, Math.min(fails - 1, 3))) * 60 * 1000;
-    await cachePut("bmdcap", { ...st, fails, lastPollAt: now,
-      nextPollAt: now + wait, lastError: String(e && e.message || e).slice(0, 80) },
-      30 * 24 * 3600).catch(() => {});
-    return { error: true, fails };
+    st.fails = fails; st.lastPollAt = now;
+    st.nextPollAt = now + wait;
+    st.lastError = String(rssError && rssError.message || rssError).slice(0, 80);
+    await save().catch(() => {});
+    return { error: true, fails, alerted, queued: st.queue.length };
   }
+  await save().catch(() => {});
+  return { alerted, processed, queued: st.queue.length, overflow };
 }
 // Delivery ledger: one kv record per alert + recent index (50).
 async function recordDelivery(alertId, patch) {
@@ -2021,11 +2291,11 @@ async function recordDelivery(alertId, patch) {
     repushes: (cur.repushes || 0) + (patch.repush ? 1 : 0),
     receivedAt: cur.receivedAt || null, shownAt: cur.shownAt || null,
     soundAt: cur.soundAt || null, stoppedAt: cur.stoppedAt || null };
-  await cachePut("delivery/" + alertId, next, 14 * 24 * 3600);
   const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
   const kept = recent.filter(x => x.alertId !== alertId);
   kept.push(next);
-  await cachePut("delivery-recent", kept.slice(-50), 14 * 24 * 3600);
+  await cachePutMany([["delivery/" + alertId, next, 14 * 24 * 3600],
+    ["delivery-recent", kept.slice(-50), 14 * 24 * 3600]]);
 }
 async function deliveryAck(alertId, stage, deviceTs) {
   const now = Date.now();
@@ -2113,6 +2383,7 @@ async function sendPush(env, token, msg) {
       tag: msg.tag || "instaweather" };
   }
   const sendOne = async (m) => {
+    bumpSubreq();
     const res = await fetch(
       `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
       { method: "POST",
@@ -2152,6 +2423,7 @@ async function getAccessToken(env) {
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key,
     new TextEncoder().encode(unsigned));
   const jwt = `${unsigned}.${b64urlBytes(new Uint8Array(sig))}`;
+  bumpSubreq();
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${jwt}`,
@@ -2326,16 +2598,18 @@ function tafDenseFogSoon(rawTaf, nowMs, lat, lon) {
 // ---------------- small helpers ----------------
 
 async function fetchJson(u, headers) {
+  bumpSubreq();
   const res = await fetch(u, {
-    headers: { "User-Agent": "Instaweather/3.41 (personal weather app)", ...(headers || {}) },
+    headers: { "User-Agent": "Instaweather (personal weather app)", ...(headers || {}) },
     signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) throw new Error("HTTP " + res.status);
   return res.json();
 }
 async function fetchText(u) {
+  bumpSubreq();
   const res = await fetch(u, {
-    headers: { "User-Agent": "Instaweather/3.41 (personal weather app)" },
+    headers: { "User-Agent": "Instaweather (personal weather app)" },
     signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -2392,5 +2666,6 @@ export class HeartbeatDO {
 async function ensureHeartbeat(env) {
   if (!env.HEARTBEAT) return;
   const stub = env.HEARTBEAT.get(env.HEARTBEAT.idFromName("main"));
+  bumpSubreq();
   await stub.fetch("https://heartbeat/start");
 }

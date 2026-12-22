@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=105;
-    static final String SELF_NAME="3.85";
+    static final int SELF_CODE=106;
+    static final String SELF_NAME="3.86";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -185,9 +185,15 @@ public class UpdateManager {
                     .putString("pendingApkUrl",apkUrl)
                     .putString("pendingNotes",j.optString("notes","")).apply();
                 if(pr.getInt("notifiedUpdateCode",0)!=code){
-                    boolean sent=WeatherEngine.notifyAlert(ctx,"Instaweather update available",
-                        "Version "+vName+" is here. Open the app and tap Update.",2001);
-                    if(sent) pr.edit().putInt("notifiedUpdateCode",code).apply();
+                    // Mark notified only after confirmed
+                    // delivery (async on main thread).
+                    final int fCode=code;
+                    WeatherEngine.notifyAlertSev(ctx,
+                        "Instaweather update available",
+                        "Version "+vName+" is here. Open the app and tap Update.",
+                        2001,1,null,new Runnable(){public void run(){
+                            pr.edit().putInt("notifiedUpdateCode",fCode).apply();
+                        }});
                 }
                 lastError="";
                 return "new";

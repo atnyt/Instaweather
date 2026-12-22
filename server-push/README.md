@@ -1,50 +1,99 @@
-# Instaweather server-push test — v3.34 published 21 Dec 2026
+# Instaweather server-push
 
-Decision (21 Dec 2026): server focus first, push direct to Instaweather app.
-No Telegram/ntfy extra apps. Firebase project instaweather-62a8a created; v3.34 app update published with direct FCM registration (no extra library/app, no API key in source).
+Cloudflare Workers (free tier) that check the weather server-side and
+push alerts to the Instaweather app via FCM, so alerts arrive even
+when the phone app is frozen/removed from recents. The app also does
+its own local checks; the server is the always-awake road, not the
+only one. No Telegram/ntfy extra apps.
 
-## What is ready
-- `worker/src/index.js` — Cloudflare Worker: cron every 5 min, Open-Meteo check
-  (Muktarpur/Munshiganj saved place), rain/thunder alert, FCM HTTP v1 send,
-  `/test` endpoint (header `x-test-secret`), `/health`. Secrets only via env.
-- `worker/wrangler.toml` — cron trigger, optional KV dedupe binding.
-- `android/src/com/asif/abohawa/PushReceiver.java` — direct FCM registration
-  via Google services on the phone (legacy C2DM intents, microG-compatible),
-  high-importance `alerts` channel, token in private prefs, Safe copy row.
+## Pieces
+- `worker/src/index.js` — main worker. Cron `*/1 * * * *`:
+  heartbeat + control resend every minute, full weather check every
+  5 minutes (1-minute fast risk mode when thunder/rain/route risk),
+  pending-alert repush and BMD CAP polling on non-weather minutes
+  (phase separation keeps each invocation inside the free-tier
+  subrequest budget; optional work defers via persisted state).
+  Heartbeat Durable Object alarm every 20 s.
+- `watchdog/src/index.js` — independent watchdog, DO alarm every
+  10 s + 1-min cron re-arm. Reads heartbeat/last-run from shared D1;
+  down = heartbeat >90 s or weather check >12 min. Direct FCM
+  control push (data-only, `collapse_key: "control"`, HIGH for
+  server_down / NORMAL for server_ok), main-worker fallback with the
+  same controlId. Ack-resend: same controlId after ~3 min, max 3.
+- State in D1 (`kv` table + `pending_alerts`), Cache API fallback.
+- `app-scaffolding/PushService.java` — early scaffolding, kept for
+  reference; the live receiver is in the app source tree.
 
-## Asif steps (accounts, free, no card — stop if card asked)
-1. Firebase: console.firebase.google.com -> Create project "Instaweather"
-   -> Add Android app, package `com.asif.abohawa` -> download `google-services.json`
-   (this file is config, not secret; send file to Muse).
-2. Firebase -> Project settings -> Service accounts -> Generate new private key.
-   DO NOT send this file in chat. Values go into Cloudflare secrets by Asif himself:
-   `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`.
-3. Cloudflare: dash.cloudflare.com -> sign up (email only) -> Workers -> create
-   Worker, paste `worker/src/index.js`, add cron trigger `*/5 * * * *`,
-   set secrets above + `TEST_SECRET` (any long random text Asif invents).
-4. Muse then builds test app update with FCM receiver + Safe row showing device
-   token; Asif copies token into Cloudflare secret `DEVICE_TOKEN` himself.
+## Weather check
+Mirrors the app alert rules/text: thunder, rain_start/now/stop,
+heavy_rain, temp_change/swing, heat, wind, fog, fog_taf, aqi,
+lightning (Xweather, risk-gated), route_emergency/departure.
+Dedupe windows mirror the app; severity increase re-alerts. Every
+real alert is stored pending until the app acks it shown
+(sev3 6 h / sev2 3 h / sev1 1 h expiry, severity-aware cap:
+soft 20 unacked, sev3 overflow to hard 50, lowest severity evicted
+first). Unacked repush: sev3 at +2/+10/+30 min stages, sev2 at
++30 min, capped per invocation, highest severity first.
 
-## Test that decides
-- POST `/test` with secret header: push arrives with sound while app open.
-- Swipe-remove app, screen lock 30-60 min, `/test` again: must arrive with sound.
-- Reboot, do not open app, `/test`: must arrive.
-- Pass -> server becomes primary alert road; phone polling can slow down
-  (battery saving), Always-on decision after.
-- Fail -> server road dead on this phone; fall back to in-app Always-on hidden.
+Sources, tiered with a quota ledger (server share of each free
+limit, so app + server stay inside it):
+- Open-Meteo main + up-to-9-model blend every 5 min (counted,
+  10,000/day; blend lightens at >=90%, skips at >=100%, main never
+  stopped), AQI 15 min.
+- METAR/TAF (VGHS) + BMD WIS2 SYNOP 15 min; WeatherAPI/OpenWeather
+  15 min if keys set; Rainbow nowcast 10 min if key set (server cap
+  5,000/mo + app cap 4,500/mo = 9,500 < 10,000 free); Xweather
+  lightning risk-gated, server cap 900 polls/mo; Google Weather
+  hourly if key set (server 45/day + app guard 45/day).
+- Tier cache: last-success timestamp never advances on failure;
+  stale data serves only within 2xTTL and is reported `degraded:*`
+  in source status; beyond the guard it is not used for alerts.
+- Night 02:00-04:00 Asia/Dhaka: non-urgent sources slow down
+  (15->60 min, Rainbow 10->30, Google 60->120), never stop.
+- BMD CAP official warnings: RSS polled 15 min (ETag, backoff),
+  persisted GUID queue — a warning is marked seen only after it
+  validates and is enqueued; fetch failures retry with backoff,
+  max 3 CAP documents per invocation, single-flight lock.
 
-## App build notes (raw javac build, no Gradle)
-- Need firebase-messaging + firebase-common + play-services-tasks AARs and
-  androidx core; build.sh must extract classes.jar from AARs into d8 input.
-- google-services.json values -> res/values/google_services.xml
-  (google_app_id, google_api_key, project_id, gcm_defaultSenderId).
-- Manifest: service `.PushService` exported=false, intent-filter
-  `com.google.firebase.MESSAGING_EVENT`; meta-data default channel `alerts`.
-- Keep package + signing key identical so update installs over v3.33.
+## Endpoints
+Main worker:
+- `GET /health` — public: `{ok, down, heartbeatAgeSec,
+  lastRunAgeSec}` only. With `x-test-secret` or `x-app-secret`
+  (device token): sources, BMD state, delivery summary, quota
+  report, healthcheck configured flag.
+- `POST /test`, `/wake-test`, `/simulate` — `x-test-secret` header.
+- `POST /alert-down`, `/alert-ok` — watchdog control push
+  (`x-test-secret`, data-only).
+- `POST /ack` — app ack, `x-app-secret` = device token.
+- `POST /pending-alerts`, `/pending-test`, `/pending-test-delayed`,
+  `/delivery-stats` — device-token auth.
+- `POST /sync` — app sends `{lat, lon, name, token, route,
+  departure}`; header `x-app-secret` = current device token (on
+  rotation: OLD token in header, NEW in body). No app secret in APK.
+
+Watchdog:
+- `GET /status` — public `{ok, down}`; detail behind
+  `x-test-secret` or device token.
+- `POST /ack`, `POST /simulate-down` (`x-test-secret`).
+
+## Configuration (env/secrets only — nothing personal in repo)
+Main worker secrets: `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`,
+`FCM_PRIVATE_KEY`, `DEVICE_TOKEN`, `TEST_SECRET`. Optional source
+keys: `WEATHERAPI_KEY`, `OPENWEATHER_KEY`, `RAINBOW_KEY`,
+`XWEATHER_CLIENT_ID`, `XWEATHER_CLIENT_SECRET`,
+`GOOGLE_WEATHER_KEY`, `HEALTHCHECK_URL`. Optional vars: `LAT`,
+`LON`, `PLACE_NAME` (fallback place until app /sync; code default
+is generic Dhaka centre), `BMD_EXTRA_LAT`, `BMD_EXTRA_LON` (second
+BMD relevance point).
+Watchdog: same FCM secrets + `TEST_SECRET`, var `MAIN_URL`
+(main worker URL). `wrangler.toml` files carry a
+`REPLACE_WITH_D1_DATABASE_ID` placeholder — fill in locally before
+deploy, do not commit the real id or account subdomain.
 
 ## Honest limits
-- microG/container delivery on HarmonyOS 7 is unproven for sideload apps;
-  test above is the proof. Force-stop blocks push on every road.
-- Server location fixed to saved place until app->server location sync exists.
-- Lightning stays phone-side risk-gated for now (Xweather quota); server
-  lightning only with cap + phone polling off, later decision.
+- Force-stop / DND / offline phone blocks push on every road;
+  pending store + repush + app-open flush are the safety net.
+- Whole-Cloudflare outage is covered only by the external email
+  healthcheck (see `EMAIL-ALARM-SETUP.md`), not by the watchdog.
+- FCM delivery on HarmonyOS/microG-style setups is best-effort;
+  delivery ledger (`/delivery-stats`) shows what actually landed.

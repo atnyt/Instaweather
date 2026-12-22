@@ -6,7 +6,8 @@ crons = ["*/1 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "instaweather-state"
-database_id = "2e436179-831a-4276-8908-3c01b0647252"
+# Fill in locally before deploy; do not commit the real id.
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
 [[services]]
 binding = "MAIN"
 service = "instaweather-push"
@@ -17,3 +18,6 @@ class_name = "WatchdogDO"
 [[migrations]]
 tag = "v1-watchdog"
 new_sqlite_classes = ["WatchdogDO"]
+
+# Required var (set in dashboard, not in repo): MAIN_URL =
+# https://<main-worker>.<account>.workers.dev

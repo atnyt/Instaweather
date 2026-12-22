@@ -43,12 +43,31 @@ public class ListenerProbeService extends NotificationListenerService {
     static long offscreenIntervalMs(boolean lowBattery) {
         return offscreenIntervalMs(lowBattery, 0);
     }
-    // v3.83 adaptive: risk2 90s, risk1 3min, calm 5min, low 5min.
+    // Adaptive, same numbers as Scheduler.alarmIntervalMs:
+    // risk2 90s, risk1 3min, calm 5min; low battery stretches
+    // each step (risk2 3min, risk1 5min, calm 10min) instead of
+    // the old flat 5min that also slowed real storm risk.
     static long offscreenIntervalMs(boolean lowBattery, int risk) {
-        if (lowBattery) return 5 * 60 * 1000L;
-        if (risk >= 2) return 90 * 1000L;
-        if (risk == 1) return OFFSCREEN_CHECK_MS;
-        return 5 * 60 * 1000L;
+        if (risk >= 2) return lowBattery ? OFFSCREEN_CHECK_MS : 90 * 1000L;
+        if (risk == 1) return lowBattery ? 5 * 60 * 1000L : OFFSCREEN_CHECK_MS;
+        return lowBattery ? 10 * 60 * 1000L : 5 * 60 * 1000L;
+    }
+    // Heartbeat cadence (pure, unit-tested). 20s forever woke the
+    // process 4320x/day just to write prefs and re-check gates.
+    // Emergency window / server-down / emergency test / risk2 keep
+    // exactly 20s (sev3 behaviour unchanged); risk1 and short
+    // screen-off use 30s; calm with the screen off a long time
+    // backs off to 60s. Capped at 60s on purpose: the stale-
+    // heartbeat warning/rebind threshold is 90s, so a longer calm
+    // beat would false-alarm and cause rebind work. 30/60s still
+    // land on the prefetch/offscreen gates above.
+    static long heartbeatDelayMs(int risk, boolean lowBattery,
+            boolean interactive, long screenOffMs, boolean urgent) {
+        if (urgent || risk >= 2) return 20 * 1000L;
+        if (risk == 1) return lowBattery ? 60 * 1000L : 30 * 1000L;
+        if (!interactive && screenOffMs >= 10 * 60 * 1000L)
+            return 60 * 1000L;
+        return 30 * 1000L;
     }
     static int currentRisk(android.content.SharedPreferences pr) {
         try {
@@ -84,7 +103,22 @@ public class ListenerProbeService extends NotificationListenerService {
     // request, Workers quota-r 1.44%, battery estimate 2-3%.
     static long prefetchIntervalMs(boolean lowBattery,
             int failStreak) {
-        long base = lowBattery ? 5 * 60 * 1000L : 60 * 1000L; // risk handled by caller interval cap
+        return prefetchIntervalMs(lowBattery, failStreak, 0, false);
+    }
+    // Risk-aware prefetch: the old flat 60s fetched the pending
+    // queue 1440x/day even when calm. Danger keeps 60s (emergency
+    // window exactly as before, even on low battery); risk1 60s,
+    // calm 2min; low battery stretches calm to 5min and risk1 to
+    // 3min, risk2 to 2min. Server FCM push stays the instant
+    // path; this queue fetch is the screen-on backup. Failure
+    // backoff doubles from the base, capped as before.
+    static long prefetchIntervalMs(boolean lowBattery,
+            int failStreak, int risk, boolean emergencyOpen) {
+        long base;
+        if (emergencyOpen) base = 60 * 1000L;
+        else if (risk >= 2) base = lowBattery ? 2 * 60 * 1000L : 60 * 1000L;
+        else if (risk == 1) base = lowBattery ? 3 * 60 * 1000L : 60 * 1000L;
+        else base = lowBattery ? 5 * 60 * 1000L : 2 * 60 * 1000L;
         long iv = base;
         long cap = Math.max(base, 4 * 60 * 1000L); // v3.69 faster recovery
         for (int i = 0; i < failStreak && iv < cap; i++) iv *= 2;
@@ -192,8 +226,11 @@ public class ListenerProbeService extends NotificationListenerService {
         } catch (Exception ignored) {}
     }
 
-    // Heartbeat every 20s while connected: proof the listener
-    // process stayed alive through remove + lock (gap = death).
+    private volatile long screenOffSinceMs = 0;
+    // Heartbeat while connected: proof the listener process stayed
+    // alive through remove + lock (gap = death). Cadence adapts
+    // (heartbeatDelayMs): 20s in emergency/risk, backing off to
+    // 30-60s when calm, so proof costs less battery.
     private synchronized void stopHeartbeat(){
         beating=false; heartbeatGen++;
         if(heartbeatTask!=null) handler.removeCallbacks(heartbeatTask);
@@ -230,9 +267,37 @@ public class ListenerProbeService extends NotificationListenerService {
             maybePrefetch(app);
             }catch(Throwable ignored){}
             finally{
-                if(beating&&gen==heartbeatGen)
-                    handler.postDelayed(this,
-                        EmergencyTest.nextHeartbeatDelayMs(app));
+                if(beating&&gen==heartbeatGen){
+                    long delay;
+                    try{
+                        if(EmergencyTest.isScheduled(app)
+                                ||prefs(app).getBoolean(
+                                    "emergTestOn",false)){
+                            // Delayed/running emergency test keeps
+                            // its exact tick, unchanged.
+                            delay=EmergencyTest.nextHeartbeatDelayMs(app);
+                        }else{
+                            android.os.PowerManager pm=
+                                (android.os.PowerManager)app
+                                .getSystemService(Context.POWER_SERVICE);
+                            boolean interactive=pm!=null
+                                &&pm.isInteractive();
+                            long now2=System.currentTimeMillis();
+                            if(interactive) screenOffSinceMs=0;
+                            else if(screenOffSinceMs<=0)
+                                screenOffSinceMs=now2;
+                            boolean urgent=
+                                EmergencyCoordinator.isWindowOpen(app)
+                                ||ServerWatch.isServerDown(app);
+                            delay=heartbeatDelayMs(
+                                currentRisk(prefs(app)),
+                                lowBattery(app),interactive,
+                                interactive?0:now2-screenOffSinceMs,
+                                urgent);
+                        }
+                    }catch(Exception e){ delay=20*1000L; }
+                    handler.postDelayed(this,delay);
+                }
             }
         }};
         handler.post(heartbeatTask);
@@ -334,7 +399,9 @@ public class ListenerProbeService extends NotificationListenerService {
                         SharedPreferences pr3 = prefs(app);
                         long iv = prefetchIntervalMs(
                             lowBattery(app),
-                            pr3.getInt("prefetchFailStreak", 0));
+                            pr3.getInt("prefetchFailStreak", 0),
+                            currentRisk(pr3),
+                            EmergencyCoordinator.isWindowOpen(app));
                         if (shouldPrefetch(
                                 pr3.getLong("prefetchAt", 0),
                                 System.currentTimeMillis(), iv,
@@ -390,7 +457,8 @@ public class ListenerProbeService extends NotificationListenerService {
             // (local only, cheap, no network).
             PendingAlerts.flushLocal(app, now, false);
             long interval = prefetchIntervalMs(lowBattery(app),
-                pr.getInt("prefetchFailStreak", 0));
+                pr.getInt("prefetchFailStreak", 0), currentRisk(pr),
+                EmergencyCoordinator.isWindowOpen(app));
             if (!shouldPrefetch(pr.getLong("prefetchAt", 0), now,
                     interval, interactive)) return;
             if (ServerWatch.isServerDown(app)) return;
@@ -485,8 +553,8 @@ public class ListenerProbeService extends NotificationListenerService {
             .append(tf.format(new java.util.Date(own)))
             .append(")");
         long lc = pr.getLong("listenerCheckDoneAt", 0);
-        sb.append("\nOff-screen listener checks (3 min, "
-            + "low-battery 5 min): ")
+        sb.append("\nOff-screen listener checks (risk 90s/3 min, "
+            + "calm 5 min, low-battery longer): ")
           .append(pr.getLong("listenerCheckCount", 0));
         if (lc > 0) {
             sb.append(" (last ")
@@ -501,11 +569,13 @@ public class ListenerProbeService extends NotificationListenerService {
             if (lastAny > 0) sb.append("\nNext off-screen "
                 + "check due: ").append(tf.format(
                     new java.util.Date(lastAny
-                        + offscreenIntervalMs(false))))
+                        + offscreenIntervalMs(lowBattery(ctx),
+                            currentRisk(pr)))))
               .append(" (screen off thakle)");
         }
         long pf = pr.getLong("prefetchAt", 0);
-        sb.append("\nPrefetch (60s, low-battery 5 min): ")
+        sb.append("\nPrefetch (risk/emergency 60s, calm 2 min, "
+            + "low-battery longer): ")
           .append(pr.getLong("prefetchCount", 0)).append(" runs");
         if (pf > 0) sb.append(", last ")
             .append(tf.format(new java.util.Date(pf)))

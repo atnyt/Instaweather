@@ -1290,10 +1290,18 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Send test alert now (manual, not proof)",new View.OnClickListener(){
             public void onClick(View v){
-                boolean sent=WeatherEngine.notifyAlert(MainActivity.this,
+                // Main-thread notify is async: popup only on
+                // confirmed delivery, never assumed sent.
+                showPopup("Sending test alert...");
+                WeatherEngine.notifyAlertSev(MainActivity.this,
                     "Panel Always-on test",
-                    "Test alert arrived. Real alerts still work.",778);
-                showPopup(sent?"Test alert sent":"Test alert could not be sent. Check Alerts channel and Do Not Disturb.");
+                    "Test alert arrived. Real alerts still work.",778,1,null,
+                    new Runnable(){public void run(){
+                        runOnUiThread(new Runnable(){public void run(){
+                            showPopup("Test alert sent");
+                            refreshChannelStatus();
+                        }});
+                    }});
                 refreshChannelStatus();
             }}));
         actionBox.addView(menuDivider());
@@ -1373,6 +1381,8 @@ public class MainActivity extends Activity{
                                 :"\u00B7 Location off (saved place still works)");
             boolean net=false;
             try{
+                if(!WeatherEngine.ledgerAllowAndCount(MainActivity.this,"openmeteo"))
+                    throw new Exception("quota cap");
                 String r=WeatherEngine.httpGet("https://api.open-meteo.com/v1/forecast?latitude="
                     +pr.getFloat("lat",23.81f)+"&longitude="+pr.getFloat("lon",90.41f)
                     +"&current=temperature_2m");
@@ -2209,29 +2219,31 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // Rainbow API key entry. The key is stored only in this phone's
-    // private SharedPreferences ("rainbowKey", read by WeatherEngine).
+    // encrypted SecretStore ("rainbowKey", read by WeatherEngine).
     // It is never put in the source code or uploaded anywhere.
     // Settings line showing whether Rainbow really answered last time,
     // not just that a key is saved.
     String rainbowStatusText(){
-        if(pr.getString("rainbowKey","").length()==0) return "Rainbow: key needed";
+        if(SecretStore.get(pr,"rainbowKey").length()==0) return "Rainbow: key needed";
         String st=pr.getString("rainbowStatus","");
         if("ok".equals(st)) return "Rainbow: working";
         if("401".equals(st)) return "Rainbow: key not accepted";
         if("404".equals(st)||"nodata".equals(st)) return "Rainbow: no data here";
         if("429".equals(st)) return "Rainbow: monthly limit used";
+        if("cap".equals(st)) return "Rainbow: app monthly share used, Open-Meteo fallback";
         if(st!=null&&st.length()>0) return "Rainbow: not answering";
         return "Rainbow: on, not checked yet";
     }
     // Optional Fog/Cloudy vote keys (WeatherAPI / OpenWeather classic
-    // free). Stored only in this phone's private SharedPreferences,
+    // free). Stored encrypted (Keystore) on this phone only,
     // read by WeatherEngine; no key = that vote silently stays off.
     String apiKeyStatusText(String label,String pref,String statusPref){
-        if(pr.getString(pref,"").length()==0) return label+": off (optional key)";
+        if(SecretStore.get(pr,pref).length()==0) return label+": off (optional key)";
         String st=pr.getString(statusPref,"");
         if("ok".equals(st)) return label+": working";
         if("401".equals(st)||"403".equals(st)) return label+": key not accepted";
         if("429".equals(st)) return label+": limit used";
+        if("cap".equals(st)) return label+": app monthly cap reached, other sources used";
         if(st!=null&&st.length()>0) return label+": not answering";
         return label+": on, not checked yet";
     }
@@ -2242,7 +2254,7 @@ public class MainActivity extends Activity{
     View keyDialogView(EditText input,final String pref,
             final String label,final Runnable removeAction,
             final android.app.AlertDialog[] holder){
-        final String saved=pr.getString(pref,"");
+        final String saved=SecretStore.get(pr,pref);
         if(saved.length()==0) return input;
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2278,7 +2290,7 @@ public class MainActivity extends Activity{
     void showApiKeyDialog(final TextView status,final String label,
             final String pref,final String statusPref){
         final EditText input=new EditText(this);
-        input.setHint(pr.getString(pref,"").length()>0
+        input.setHint(SecretStore.get(pr,pref).length()>0
             ?"Saved - paste a new key to replace":"Paste your "+label+" API key");
         input.setHintTextColor(SUB);
         input.setTextColor(Color.WHITE);
@@ -2292,12 +2304,12 @@ public class MainActivity extends Activity{
         b.setMessage("Optional. Helps Fog/Cloudy accuracy. It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,pref,label,
-            new Runnable(){public void run(){ pr.edit().remove(pref).remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply(); status.setText(apiKeyStatusText(label,pref,statusPref)); showPopup(label+" key removed"); }},holder));
+            new Runnable(){public void run(){ SecretStore.remove(pr,pref); pr.edit().remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply(); status.setText(apiKeyStatusText(label,pref,statusPref)); showPopup(label+" key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                pr.edit().putString(pref,key)
+                SecretStore.put(pr,pref,key); pr.edit()
                     .remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply();
                 status.setText(label+": checking...");
                 showPopup(label+" key saved");
@@ -2313,7 +2325,7 @@ public class MainActivity extends Activity{
     }
 
     // Xweather (lightning) credentials: Client ID + Client Secret,
-    // stored only in this phone's private SharedPreferences
+    // stored encrypted (Keystore) on this phone only
     // ("xweatherClientId" / "xweatherClientSecret"), never uploaded.
     // Lightning is server-only since v3.36: the app does not poll
     // with this pair (WeatherEngine.LIGHTNING_POLLING=false). Saving the
@@ -2321,8 +2333,8 @@ public class MainActivity extends Activity{
     // endpoint (limit=1) so the Safe line shows working / not
     // accepted right away. No strikes nearby still means working.
     String xweatherStatusText(){
-        boolean hasId=pr.getString("xweatherClientId","").length()>0;
-        boolean hasSecret=pr.getString("xweatherClientSecret","").length()>0;
+        boolean hasId=SecretStore.get(pr,"xweatherClientId").length()>0;
+        boolean hasSecret=SecretStore.get(pr,"xweatherClientSecret").length()>0;
         if(!hasId&&!hasSecret) return "Xweather: off (lightning by server)";
         if(!hasId) return "Xweather: Client ID needed";
         if(!hasSecret) return "Xweather: Client Secret needed";
@@ -2334,6 +2346,7 @@ public class MainActivity extends Activity{
         if("ok".equals(st)) return "Xweather: working (local lightning reserve)";
         if("401".equals(st)) return "Xweather: ID/secret not accepted";
         if("429".equals(st)) return "Xweather: limit used";
+        if("cap".equals(st)) return "Xweather: app monthly reserve used, server lightning still on";
         if(st!=null&&st.length()>0) return "Xweather: not answering";
         return "Xweather: on, not checked yet";
     }
@@ -2341,7 +2354,7 @@ public class MainActivity extends Activity{
         final String pref=secret?"xweatherClientSecret":"xweatherClientId";
         final String label=secret?"Xweather Client Secret":"Xweather Client ID";
         final EditText input=new EditText(this);
-        input.setHint(pr.getString(pref,"").length()>0
+        input.setHint(SecretStore.get(pr,pref).length()>0
             ?"Saved - paste a new one to replace":"Paste your "+label);
         input.setHintTextColor(SUB);
         input.setTextColor(Color.WHITE);
@@ -2355,17 +2368,17 @@ public class MainActivity extends Activity{
         b.setMessage("Lightning alerts come from the server now; the app does not poll. It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,pref,label,
-            new Runnable(){public void run(){ pr.edit().remove(pref).remove("xweatherStatus").remove("lightningLastPollAt").remove("alert_lightning").remove("alertsev_lightning").apply(); status.setText(xweatherStatusText()); showPopup(label+" removed"); }},holder));
+            new Runnable(){public void run(){ SecretStore.remove(pr,pref); pr.edit().remove("xweatherStatus").remove("lightningLastPollAt").remove("alert_lightning").remove("alertsev_lightning").apply(); status.setText(xweatherStatusText()); showPopup(label+" removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Looks too short"); return; }
-                pr.edit().putString(pref,key).remove("xweatherStatus")
+                SecretStore.put(pr,pref,key); pr.edit().remove("xweatherStatus")
                         .remove("lightningLastPollAt").remove("alert_lightning")
                         .remove("alertsev_lightning").apply();
                 showPopup(label+" saved");
-                if(pr.getString("xweatherClientId","").length()>0
-                        &&pr.getString("xweatherClientSecret","").length()>0){
+                if(SecretStore.get(pr,"xweatherClientId").length()>0
+                        &&SecretStore.get(pr,"xweatherClientSecret").length()>0){
                     status.setText("Xweather: checking...");
                     new Thread(new Runnable(){public void run(){
                         xweatherCheck();
@@ -2382,9 +2395,17 @@ public class MainActivity extends Activity{
     }
     // One lightning query (limit=1) purely to verify the saved pair.
     void xweatherCheck(){
-        String id=pr.getString("xweatherClientId","");
-        String secret=pr.getString("xweatherClientSecret","");
+        String id=SecretStore.get(pr,"xweatherClientId");
+        String secret=SecretStore.get(pr,"xweatherClientSecret");
         if(id.length()==0||secret.length()==0) return;
+        // Key-check costs the same 10 accesses as a poll: count it
+        // in the shared monthly ledger BEFORE fetching, and skip
+        // the check entirely when the app reserve is spent (the
+        // saved pair stays saved; server lightning is unaffected).
+        if(!WeatherEngine.ledgerAllowAndCount(this,"xweather")){
+            pr.edit().putString("xweatherStatus","cap").apply();
+            return;
+        }
         try{
             double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
             String url="https://data.api.xweather.com/lightning/closest?p="
@@ -2535,14 +2556,13 @@ public class MainActivity extends Activity{
     // API, no billing). Adds a Google Weather Fog/Cloudy vote and
     // Google Places place search; both fall back to the existing
     // sources when the key is missing, rejected or out of daily
-    // quota. Stored only in this phone's private SharedPreferences
-    // ("googleDemoKey"), never uploaded. Saving tests it once
+    // quota. Stored only in this phone's encrypted SecretStore ("googleDemoKey"), never uploaded. Saving tests it once
     // against Google Weather so the Safe line shows the truth.
     String googleStatusText(){
-        if(pr.getString("googleDemoKey","").length()==0)
+        if(SecretStore.get(pr,"googleDemoKey").length()==0)
             return "Google: off (optional Demo Key)";
         String st=pr.getString("googleStatus","");
-        if("cap".equals(st)) return "Google: daily demo limit reached, back tomorrow";
+        if("cap".equals(st)) return "Google: app quota cap reached, other sources used";
         if("ok".equals(st)) return "Google: working (Weather "
             +WeatherEngine.googleCallsToday(pr,"googleWeatherCalls")
             +"/"+WeatherEngine.GOOGLE_DAY_CAP+" today)";
@@ -2554,7 +2574,7 @@ public class MainActivity extends Activity{
     }
     void showGoogleKeyDialog(final TextView status){
         final EditText input=new EditText(this);
-        input.setHint(pr.getString("googleDemoKey","").length()>0
+        input.setHint(SecretStore.get(pr,"googleDemoKey").length()>0
             ?"Saved - paste a new key to replace":"Paste your Google Demo Key");
         input.setHintTextColor(SUB);
         input.setTextColor(Color.WHITE);
@@ -2570,12 +2590,12 @@ public class MainActivity extends Activity{
             +"It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"googleDemoKey","Google Demo Key",
-            new Runnable(){public void run(){ pr.edit().remove("googleDemoKey").remove("googleStatus").remove("googleVoteAt").remove("googleVoteCache").remove("extraVoteAt").remove("extraVoteCache").remove("searchCache").apply(); status.setText(googleStatusText()); showPopup("Google Demo Key removed"); }},holder));
+            new Runnable(){public void run(){ SecretStore.remove(pr,"googleDemoKey"); pr.edit().remove("googleStatus").remove("googleVoteAt").remove("googleVoteCache").remove("extraVoteAt").remove("extraVoteCache").remove("searchCache").apply(); status.setText(googleStatusText()); showPopup("Google Demo Key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                pr.edit().putString("googleDemoKey",key)
+                SecretStore.put(pr,"googleDemoKey",key); pr.edit()
                     .remove("googleStatus").remove("googleVoteAt")
                     .remove("googleVoteCache").remove("extraVoteAt")
                     .remove("extraVoteCache").remove("searchCache").apply();
@@ -2583,7 +2603,7 @@ public class MainActivity extends Activity{
                 showPopup("Google Demo Key saved");
                 new Thread(new Runnable(){public void run(){
                     double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
-                    WeatherEngine.googleSkyFetch(pr,lat,lon,new double[]{-1,-1,0},true);
+                    WeatherEngine.googleSkyFetch(MainActivity.this,pr,lat,lon,new double[]{-1,-1,0},true);
                     runOnUiThread(new Runnable(){public void run(){
                         status.setText(googleStatusText());
                     }});
@@ -2594,12 +2614,12 @@ public class MainActivity extends Activity{
     }
 
     // Barikoi key entry: Bangladesh place search. Stored only in this
-    // phone's private SharedPreferences ("barikoiKey"), never uploaded.
+    // phone's encrypted SecretStore ("barikoiKey"), never uploaded.
     // Saving tests the key once (1 autocomplete call) so the Safe line
     // shows working / key not accepted right away.
     void showBarikoiKeyDialog(final TextView status){
         final EditText input=new EditText(this);
-        input.setHint(pr.getString("barikoiKey","").length()>0
+        input.setHint(SecretStore.get(pr,"barikoiKey").length()>0
             ?"Saved - paste a new key to replace":"Paste your Barikoi API key");
         input.setHintTextColor(SUB);
         input.setTextColor(Color.WHITE);
@@ -2613,12 +2633,12 @@ public class MainActivity extends Activity{
         b.setMessage("Makes Bangladesh place search accurate, like Google Maps. It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"barikoiKey","Barikoi key",
-            new Runnable(){public void run(){ pr.edit().remove("barikoiKey").remove("barikoiStatus").remove("searchCache").apply(); status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus")); showPopup("Barikoi key removed"); }},holder));
+            new Runnable(){public void run(){ SecretStore.remove(pr,"barikoiKey"); pr.edit().remove("barikoiStatus").remove("searchCache").apply(); status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus")); showPopup("Barikoi key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 final String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                pr.edit().putString("barikoiKey",key)
+                SecretStore.put(pr,"barikoiKey",key); pr.edit()
                     .remove("barikoiStatus").remove("searchCache").apply();
                 status.setText("Barikoi: checking...");
                 showPopup("Barikoi key saved");
@@ -2634,7 +2654,7 @@ public class MainActivity extends Activity{
     }
     void showRainbowKeyDialog(final TextView status){
         final EditText input=new EditText(this);
-        input.setHint(pr.getString("rainbowKey","").length()>0
+        input.setHint(SecretStore.get(pr,"rainbowKey").length()>0
             ?"Saved - paste a new key to replace":"Paste your Rainbow API key");
         input.setHintTextColor(SUB);
         input.setTextColor(Color.WHITE);
@@ -2648,12 +2668,12 @@ public class MainActivity extends Activity{
         b.setMessage("Paste your key. It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"rainbowKey","Rainbow key",
-            new Runnable(){public void run(){ pr.edit().remove("rainbowKey").remove("rainbowCacheAt").remove("rainbowCache").remove("rainbowStatus").remove("rainbowStatusAt").apply(); status.setText(rainbowStatusText()); showPopup("Rainbow key removed"); }},holder));
+            new Runnable(){public void run(){ SecretStore.remove(pr,"rainbowKey"); pr.edit().remove("rainbowCacheAt").remove("rainbowCache").remove("rainbowStatus").remove("rainbowStatusAt").apply(); status.setText(rainbowStatusText()); showPopup("Rainbow key removed"); }},holder));
         b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                pr.edit().putString("rainbowKey",key)
+                SecretStore.put(pr,"rainbowKey",key); pr.edit()
                     .remove("rainbowCacheAt").remove("rainbowCache")
                     .remove("rainbowStatus").remove("rainbowStatusAt").apply();
                 status.setText("Rainbow: checking...");
@@ -2671,7 +2691,7 @@ public class MainActivity extends Activity{
     // Prayer times for the saved location, refreshed daily (cache key =
     // date + place). Aladhan Karachi method, Hanafi Asr (Bangladesh
     // standard), with the same small safety margins as the Habibur
-    // Rahman Munshiganj timetable (Dhuhr +3, Asr/Maghrib +1).
+    // Rahman local timetable (Dhuhr +3, Asr/Maghrib +1).
     // Each waqt shows start + safe end: Fajr ends at sunrise, Dhuhr
     // safe end is the Shafi Asr time, Asr ends at Maghrib, Maghrib
     // ends at Isha, Isha ends at next Fajr.
@@ -3160,6 +3180,13 @@ public class MainActivity extends Activity{
         showPanel(radarScroll);
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) loadRadar();
     }
+    int frameTileCount(Bitmap[][] frame){
+        int n=0;
+        if(frame==null) return 0;
+        for(int ty=0;ty<3;ty++)for(int tx=0;tx<3;tx++)
+            if(frame[ty][tx]!=null) n++;
+        return n;
+    }
     int countRainPx(Bitmap[][] frame){
         int count=0;
         if(frame==null) return 0;
@@ -3315,14 +3342,25 @@ public class MainActivity extends Activity{
                     }
                     final long[] keptT=new long[keptTimes.size()];
                     for(int i=0;i<keptT.length;i++) keptT[i]=keptTimes.get(i);
-                    // v3.84 radar trend: rain area oldest vs latest.
+                    // Radar trend: rain area oldest vs latest,
+                    // ONLY same-layer full frames. Satellite
+                    // fallback (cloud, not rain) or any partial
+                    // frame (missing tiles = false no-rain)
+                    // must never label growing/shrinking.
                     String trendLabel="";
                     try{
-                        if(kept.size()>=2){
-                            int oldPx=countRainPx(kept.get(0));
-                            int newPx=countRainPx(kept.get(kept.size()-1));
+                        if(kept.size()>=2&&!satelliteLayer
+                                &&latestMissing==0){
+                            Bitmap[][] oldF=kept.get(0);
+                            Bitmap[][] newF=kept.get(kept.size()-1);
+                            int oldPx=countRainPx(oldF);
+                            int newPx=countRainPx(newF);
                             trendLabel=WeatherEngine.rainTrendLabel(
-                                WeatherEngine.rainTrend(oldPx,newPx));
+                                WeatherEngine.rainTrendGuarded(
+                                    oldPx,newPx,
+                                    frameTileCount(oldF),
+                                    frameTileCount(newF),
+                                    !satelliteLayer));
                         }
                     }catch(Exception ignored){}
                     final String trendFinal=trendLabel;
@@ -3728,13 +3766,14 @@ public class MainActivity extends Activity{
     }
     // Google Places Autocomplete (New) with the Demo Key. Predictions
     // carry no coordinates, so results keep place_id and the tap
-    // fetches Place Details for lat/lon. Daily guard 90 (demo limit
-    // 100/day); null on error/limit so Barikoi/Open-Meteo take over.
+    // fetches Place Details for lat/lon. Daily guard 45/API plus
+    // shared monthly ledger cap; null on error/limit so
+    // Barikoi/Open-Meteo take over.
     JSONArray googleFetch(String q,String key){
         if(key==null||key.length()<8) return null;
-        if(!WeatherEngine.googleCallAllowed(pr,"googlePlacesCalls")){
+        if(!WeatherEngine.googleAllowAndCount(this,pr,"googlePlacesCalls")){
             pr.edit().putString("googleStatus","cap").apply();
-            return null;
+            return null; // capped: Barikoi/Open-Meteo search takes over
         }
         try{
             if(googleSession==null)
@@ -3803,13 +3842,13 @@ public class MainActivity extends Activity{
     // coordinates, then the normal selectPlace flow. Failure keeps
     // the current place and says so; nothing silently changes.
     void googleSelect(final String place,final String placeId){
-        final String key=pr.getString("googleDemoKey","");
+        final String key=SecretStore.get(pr,"googleDemoKey");
         showPopup("Loading place...");
         new Thread(new Runnable(){public void run(){
             double la=999, lo=999; String name=place;
             try{
                 if(key.length()>=8
-                        &&WeatherEngine.googleCallAllowed(pr,"googlePlacesCalls")){
+                        &&WeatherEngine.googleAllowAndCount(MainActivity.this,pr,"googlePlacesCalls")){
                     String url="https://places.googleapis.com/v1/places/"
                         +URLEncoder.encode(placeId,"UTF-8")
                         +(googleSession!=null?"?sessionToken="
@@ -3838,6 +3877,10 @@ public class MainActivity extends Activity{
     // Null on network/parse error, empty array when truly no match.
     JSONArray openMeteoFetch(String url){
         try{
+            // Each geocoding search is an Open-Meteo call (the
+            // BD + global pair counts as two).
+            if(!WeatherEngine.ledgerAllowAndCount(this,"openmeteo"))
+                return null;
             JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
             JSONArray arr=root.optJSONArray("results");
             JSONArray out=new JSONArray();
@@ -3932,8 +3975,8 @@ public class MainActivity extends Activity{
     void searchPlace(final boolean live){
         final String q=searchInput.getText().toString().trim();
         if(q.length()==0){ if(!live) showPopup("Type a place name first"); return; }
-        final String key=pr.getString("barikoiKey","");
-        final String gkey=pr.getString("googleDemoKey","");
+        final String key=SecretStore.get(pr,"barikoiKey");
+        final String gkey=SecretStore.get(pr,"googleDemoKey");
         final boolean useGoogle=gkey.length()>=8&&q.length()>=3
             &&!"403".equals(pr.getString("googleStatus",""))
             &&!"429".equals(pr.getString("googleStatus",""));

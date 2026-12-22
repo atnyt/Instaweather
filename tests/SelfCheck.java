@@ -664,8 +664,8 @@ public class SelfCheck{
         oi.setAccessible(true);
         ok((Long)oi.invoke(null,false)==5*60*1000L,
            "offscreen interval 5min calm adaptive v3.83");
-        ok((Long)oi.invoke(null,true)==5*60*1000L,
-           "offscreen interval 5min low battery v3.64");
+        ok((Long)oi.invoke(null,true)==10*60*1000L,
+           "offscreen interval 10min calm low battery");
         ok((Boolean)soc.invoke(null,0L,0L,pt0,false),
            "offscreen check first time due");
 
@@ -778,12 +778,12 @@ public class SelfCheck{
         Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
             boolean.class,int.class);
         pi.setAccessible(true);
-        ok((Long)pi.invoke(null,false,0)==60*1000L,
-           "prefetch interval 60s normal v3.64");
+        ok((Long)pi.invoke(null,false,0)==2*60*1000L,
+           "prefetch interval 2min calm risk-aware");
         ok((Long)pi.invoke(null,true,0)==5*60*1000L,
            "prefetch interval 5min low battery");
-        ok((Long)pi.invoke(null,false,1)==2*60*1000L,
-           "prefetch backoff doubles from 60s v3.64");
+        ok((Long)pi.invoke(null,false,1)==4*60*1000L,
+           "prefetch backoff doubles from calm 2min");
         ok((Long)pi.invoke(null,false,9)==4*60*1000L,
            "prefetch backoff cap 4min v3.69");
         Method sp=lp.getDeclaredMethod("shouldPrefetch",
@@ -895,9 +895,44 @@ public class SelfCheck{
         // v3.84 +8 develop pure tests.
         Method qcap=we.getDeclaredMethod("quotaCapMonthly",String.class);
         qcap.setAccessible(true);
-        ok((Integer)qcap.invoke(null,"rainbow")==8500,"quota rainbow 8500 v3.84");
+        ok((Integer)qcap.invoke(null,"rainbow")==4500,"quota rainbow app share 4500");
         ok((Integer)qcap.invoke(null,"xweather")==450,"quota xweather reserve v3.84");
         ok((Integer)qcap.invoke(null,"unknown")==0,"quota unknown no cap v3.84");
+        ok((Integer)qcap.invoke(null,"weatherapi")>0,"quota weatherapi cap set");
+        ok((Integer)qcap.invoke(null,"openweather")>0,"quota openweather cap set");
+        ok((Integer)qcap.invoke(null,"google")==1200,"quota google monthly cap");
+        Method lan=we.getDeclaredMethod("ledgerAllowN",
+            int.class,int.class,int.class);
+        lan.setAccessible(true);
+        ok((Boolean)lan.invoke(null,4499,4500,1),"ledger last call fits cap");
+        ok(!(Boolean)lan.invoke(null,4500,4500,1),"ledger capped at cap");
+        ok(!(Boolean)lan.invoke(null,4495,4500,9),"ledger batch over cap refused");
+        ok((Boolean)lan.invoke(null,999999,0,1),"ledger no cap claimed allows");
+        Class<?> sch=Class.forName("com.asif.abohawa.Scheduler");
+        Method ai=sch.getDeclaredMethod("alarmIntervalMs",
+            int.class,boolean.class,boolean.class);
+        ai.setAccessible(true);
+        ok((Long)ai.invoke(null,2,false,false)==90*1000L,"alarm risk2 90s");
+        ok((Long)ai.invoke(null,1,false,false)==3*60*1000L,"alarm risk1 3min");
+        ok((Long)ai.invoke(null,0,false,false)==5*60*1000L,"alarm calm 5min");
+        ok((Long)ai.invoke(null,0,true,false)==10*60*1000L,"alarm calm low 10min");
+        ok((Long)ai.invoke(null,2,true,false)==3*60*1000L,"alarm risk2 low 3min");
+        ok((Long)ai.invoke(null,0,true,true)==3*60*1000L,"alarm emergency unchanged 3min");
+        Method pi4=lp.getDeclaredMethod("prefetchIntervalMs",
+            boolean.class,int.class,int.class,boolean.class);
+        pi4.setAccessible(true);
+        ok((Long)pi4.invoke(null,false,0,2,false)==60*1000L,"prefetch risk2 60s");
+        ok((Long)pi4.invoke(null,false,0,1,false)==60*1000L,"prefetch risk1 60s");
+        ok((Long)pi4.invoke(null,true,0,0,true)==60*1000L,"prefetch emergency 60s low battery");
+        ok((Long)pi4.invoke(null,true,0,1,false)==3*60*1000L,"prefetch risk1 low 3min");
+        Method hb=lp.getDeclaredMethod("heartbeatDelayMs",
+            int.class,boolean.class,boolean.class,long.class,boolean.class);
+        hb.setAccessible(true);
+        ok((Long)hb.invoke(null,0,false,false,20*60*1000L,true)==20*1000L,"heartbeat urgent 20s unchanged");
+        ok((Long)hb.invoke(null,2,false,false,20*60*1000L,false)==20*1000L,"heartbeat risk2 20s");
+        ok((Long)hb.invoke(null,0,false,false,20*60*1000L,false)==60*1000L,"heartbeat calm screen-off long 60s");
+        ok((Long)hb.invoke(null,0,false,true,0L,false)==30*1000L,"heartbeat calm screen-on 30s");
+        ok((Long)hb.invoke(null,1,true,false,20*60*1000L,false)==60*1000L,"heartbeat risk1 low 60s");
         Method sw84=we.getDeclaredMethod("sourceWeight",int.class,int.class);
         sw84.setAccessible(true);
         ok(close((Double)sw84.invoke(null,0,0),0.5),"source weight neutral v3.84");

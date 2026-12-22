@@ -99,14 +99,19 @@ public class AlarmReceiver extends BroadcastReceiver{
                                 && !BgTest.survivalPhase(app))
                             AlwaysOnService.revive(app);
                     }catch(Exception e){}
-                    // Skip duplicate fetch if a check just ran (watchdog overlap).
-                    long last=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
-                        .getLong("lastCheck",0);
+                    // Skip duplicate fetch if a check just ran (watchdog
+                    // overlap). The gap follows the adaptive interval:
+                    // risk2 alarms every 90s must not be swallowed by
+                    // the old fixed 2-min gate; calm/emergency keep it.
+                    SharedPreferences apr=app.getSharedPreferences(
+                        WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                    long last=apr.getLong("lastCheck",0);
                     boolean checkAllowed=PendingAlerts.interactive(app)
-                        ||app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
-                            .getBoolean("sysScreenOff",true)
+                        ||apr.getBoolean("sysScreenOff",true)
                         ||EmergencyCoordinator.isWindowOpen(app);
-                    if(checkAllowed&&System.currentTimeMillis()-last>2*60*1000){
+                    long dupGapMs=Math.min(2*60*1000L,
+                        Scheduler.alarmIntervalMs(app,apr)*3/4);
+                    if(checkAllowed&&System.currentTimeMillis()-last>dupGapMs){
                         try{ WeatherEngine.check(app,true); }catch(Exception e){}
                     }
                     // Background local watchdog (~12-min throttle,

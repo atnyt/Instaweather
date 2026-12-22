@@ -3,10 +3,34 @@ import android.app.*;
 import android.content.*;
 import android.os.Build;
 public class Scheduler{
+    // Adaptive alarm-chain interval (pure, unit-tested). The old
+    // fixed 3 min woke the phone 480x/day even when calm and on low
+    // battery. Risk keeps the fast cadence (risk2 90s, risk1 3min,
+    // same as the listener off-screen check); calm stretches to
+    // 5 min, low battery stretches further. An open sev3 emergency
+    // window is unchanged: exactly the old 3 min, whatever the
+    // battery. Server push + listener remain the instant paths;
+    // this chain is the local backup check.
+    static long alarmIntervalMs(int risk,boolean lowBattery,
+            boolean emergencyOpen){
+        if(emergencyOpen) return 3*60*1000L;
+        if(risk>=2) return lowBattery?3*60*1000L:90*1000L;
+        if(risk==1) return lowBattery?5*60*1000L:3*60*1000L;
+        return lowBattery?10*60*1000L:5*60*1000L;
+    }
+    static long alarmIntervalMs(Context ctx,SharedPreferences pr){
+        int risk=System.currentTimeMillis()>pr.getLong("riskUntil",0)
+            ?0:pr.getInt("riskLevel",0);
+        boolean emerg=false;
+        try{ emerg=EmergencyCoordinator.isWindowOpen(ctx); }
+        catch(Exception e){}
+        return alarmIntervalMs(risk,
+            ListenerProbeService.lowBattery(ctx),emerg);
+    }
     // Keep the existing cadence: opening the app must NOT push the next
-    // check 15 minutes into the future every time. Only (re)schedule when
-    // there is no live alarm or its time has already passed (alarm fired,
-    // boot, first run).
+    // check into the future every time. A stored trigger still ahead
+    // is kept, unless the adaptive interval just shrank (risk rose):
+    // then it is pulled in, never pushed out.
     public static void schedule(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
@@ -20,7 +44,8 @@ public class Scheduler{
         // Never trust PendingIntent existence: alarms are cancelled on app
         // update / permission change while the PI survives. Always re-arm,
         // at the stored time if it is still ahead (cadence preserved).
-        long trigger=(next>now&&next<=now+3*60*1000)?next:now+3*60*1000;
+        long interval=alarmIntervalMs(ctx,pr);
+        long trigger=next>now?Math.min(next,now+interval):now+interval;
         boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
@@ -36,11 +61,15 @@ public class Scheduler{
         pr.edit().putLong("nextCheckAt",ok?trigger:0).apply();
         // Backup repeating watchdog, offset so it does not duplicate the
         // exact alarm: if the one-shot chain is killed, this revives it.
+        // Its period follows the adaptive interval (calm/low battery
+        // wakes half as often as the old fixed 6 min; risk/emergency
+        // keeps 6 min).
         try{
             Intent i2=new Intent(ctx,AlarmReceiver.class);
             PendingIntent pi2=PendingIntent.getBroadcast(ctx,2002,i2,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+2*60*1000,6*60*1000,pi2);
+            long watchdogMs=Math.max(6*60*1000L,2*interval);
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+2*60*1000,watchdogMs,pi2);
         }catch(Exception e){}
         }catch(Exception e){}
     }

@@ -3,8 +3,8 @@
 // Down = heartbeat older than 90s (main writes it every minute),
 // or weather check older than 12 min while heartbeat lives.
 // Alert once per episode, recovery notice once. Direct FCM push
-// when this worker has its own FCM secrets (set by Asif in the
-// dashboard: FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY —
+// when this worker has its own FCM secrets (set in the dashboard:
+// FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY —
 // same values as main worker); until then falls back to main
 // /alert-down + /alert-ok (works while main HTTP is alive, which
 // covers cron-chain death; whole-Cloudflare outage is covered by
@@ -15,7 +15,9 @@
 // notification payload, so the app itself decides how to show them
 // (visible emergency weather alerts keep their notification payload
 // on the main worker). data = {type, controlId, ts, title, body,
-// alertId=controlId}, HIGH priority, TTL 900s. The app acks with
+// alertId=controlId}, collapse_key "control" (only the newest
+// control survives offline queueing), HIGH priority for
+// server_down / NORMAL for server_ok (same split as main), TTL 900s. The app acks with
 // POST /ack (here and on main) header x-app-secret = device token,
 // JSON {controlId, type, ts}. Last control {controlId, type, ts,
 // title, body, ackedAt, attempts, lastSentAt, lastAttemptAt} lives
@@ -25,7 +27,15 @@
 // server_down, still ok for server_ok). Simulated down uses an
 // ephemeral sim- controlId and never writes control state, so a
 // simulation can neither suppress nor fake a real ack.
-const MAIN = "https://instaweather-push.pallobhasan62.workers.dev";
+// Main worker URL from env (MAIN_URL var/secret) — the account's
+// workers.dev subdomain is not hard-coded in the repo. The service
+// binding (env.MAIN) routes by path, so the fallback host only
+// matters for the public /health verify, which is skipped when
+// MAIN_URL is unset.
+function mainUrl(env) {
+  return (env.MAIN_URL || "https://instaweather-push.example.workers.dev")
+    .replace(/\/+$/, "");
+}
 const HB_STALE_MS = 90 * 1000;
 const RUN_STALE_MS = 12 * 60 * 1000;
 // Keep these in sync with worker/src/index.js.
@@ -194,7 +204,8 @@ async function sendDirect(env, control) {
     data: { type: control.type, controlId: control.controlId,
       alertId: control.controlId, title: control.title, body: control.body,
       ts: String(control.ts) },
-    android: { priority: "HIGH", ttl: CONTROL_TTL },
+    android: { priority: control.type === "server_down" ? "HIGH" : "NORMAL",
+      ttl: CONTROL_TTL, collapse_key: "control" },
   };
   const res = await fetch(
     "https://fcm.googleapis.com/v1/projects/" + env.FCM_PROJECT_ID + "/messages:send",
@@ -219,7 +230,7 @@ async function sendControl(env, control, reason, simulate) {
   } catch {}
   try {
     const r = await env.MAIN.fetch(
-      MAIN + (control.type === "server_down" ? "/alert-down" : "/alert-ok"), {
+      mainUrl(env) + (control.type === "server_down" ? "/alert-down" : "/alert-ok"), {
         method: "POST",
         headers: { "x-test-secret": env.TEST_SECRET || "",
           "content-type": "application/json" },
@@ -294,7 +305,10 @@ async function check(env, simulate) {
       // there means D1 read lag, not a dead server -> no false alarm.
       let fresh = false;
       try {
-        const r = await fetch(MAIN + "/health", { signal: AbortSignal.timeout(5000) });
+        if (!env.MAIN_URL) throw new Error("MAIN_URL unset, skip verify");
+        const r = await fetch(mainUrl(env) + "/health", {
+          headers: { "x-test-secret": env.TEST_SECRET || "" },
+          signal: AbortSignal.timeout(5000) });
         const h = await r.json();
         fresh = h && h.heartbeatAgeSec != null && h.heartbeatAgeSec <= 90;
       } catch {}
@@ -399,6 +413,16 @@ export default {
     const u = new URL(req.url);
     if (u.pathname === "/status") {
       const st = await kvGet(env, "watchdog-state");
+      // Public shape minimal; detail behind x-test-secret or
+      // x-app-secret = device token (same auth as /ack).
+      const header = req.headers.get("x-app-secret") || "";
+      const sync = header ? await kvGet(env, "sync") : null;
+      const authed = (env.TEST_SECRET &&
+          safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
+        (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+        (sync && sync.token && safeEq(header, sync.token));
+      if (!authed)
+        return Response.json({ ok: true, down: st ? !!st.down : null });
       return Response.json({ ok: true, ...(st || {}),
         control: controlSummary(await kvGet(env, "control-last")),
         directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) });

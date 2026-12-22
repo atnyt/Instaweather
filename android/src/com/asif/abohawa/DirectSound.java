@@ -39,6 +39,13 @@ public class DirectSound {
         SOUND_EXEC.execute(new Runnable(){public void run(){
             play(app,sev,owner);}});
     }
+    // Stop the sev3 loop whoever owns it: Stop/tap must always
+    // be able to silence an emergency loop, even if the owner
+    // id in the tapped notification is stale/mismatched.
+    public static synchronized boolean stopSev3Loop(){
+        if(player==null||playingSev<3) return false;
+        stopLocked(); return true;
+    }
     public static synchronized boolean stopIfOwner(String owner){
         if(owner==null||owner.length()==0) return false;
         if(!owner.equals(playingOwner)) return false;
@@ -127,7 +134,10 @@ public class DirectSound {
         return play(ctx,sev,"");
     }
     public static synchronized boolean play(Context ctx,int sev,String owner){
-        playingOwner=owner==null?"":owner;
+        // Owner is assigned ONLY when a new player actually
+        // starts (below). A sev1/2 arriving during a sev3 loop
+        // must not steal the sev3 owner, or tap/Stop for the
+        // emergency could no longer stop its loop.
         long t0=System.currentTimeMillis();
         String result="fail";
         String source="bundled";
@@ -311,6 +321,7 @@ public class DirectSound {
                 mp.prepare(); mp.start(); source="bundled";
             }
             player=mp; playingSev=sev; paused=false;
+            playingOwner=owner==null?"":owner;
             playingSource=source;
             final int gen=++generation;
             final MediaPlayer mine=mp;

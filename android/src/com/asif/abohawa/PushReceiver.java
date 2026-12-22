@@ -576,11 +576,26 @@ public class PushReceiver extends BroadcastReceiver {
                         && controlId.length() > 0
                         ? Math.abs(controlId.hashCode() % 900)
                         : (int) (now % 900));
-                    WeatherEngine.notifyAlert(ctx, title, body, nid);
-                    if (controlId != null && controlId.length() > 0)
-                        prefs(ctx).edit()
-                            .putString("lastControlId", controlId)
-                            .putLong("lastControlAt", now).apply();
+                    // Mark control seen ONLY after confirmed
+                    // delivery (main-thread notify is async and
+                    // returns false until then); a failed notify
+                    // leaves it unmarked so a resend can buzz.
+                    final Context capp = ctx.getApplicationContext();
+                    final String fControlId = controlId;
+                    final long fNow = now;
+                    WeatherEngine.notifyAlertSev(ctx, title, body,
+                        nid, 1, null, new Runnable() {
+                            public void run() {
+                                if (fControlId != null
+                                        && fControlId.length() > 0)
+                                    prefs(capp).edit()
+                                        .putString("lastControlId",
+                                            fControlId)
+                                        .putLong("lastControlAt", fNow)
+                                        .apply();
+                            }});
+                    // Note: control ack below is receipt-only;
+                    // shown-state is lastControlId above.
                 }
                 // Ack receipt (also for a stale/resent control:
                 // receipt is true, and controlId keeps it from

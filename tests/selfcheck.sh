@@ -98,7 +98,7 @@ echo "PASS lightning wiring present"
 for pat in 'blendThread.start()' 'rainbowThread.start()' 'tafThread.start()' \
            'routeThread.start()' 'metarThread.start()' 'extraThread.start()' \
            'joinUntil(blendThread,deadline)' 'joinUntil(rainbowThread,deadline)' \
-           'httpGetRetry(url,background?3:1,background?45000:15000)' 'CHECK_LOCK' 'checkRunning' \
+           'httpGetRetryCounted(ctx,url,background?3:1,background?45000:15000,"openmeteo")' 'CHECK_LOCK' 'checkRunning' \
            'staleAgeLabel' 'FG_DEADLINE_MS=9000' 'BG_DEADLINE_MS=30000'; do
   grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
     || { echo "FAIL refresh wiring missing: $pat"; exit 1; }
@@ -533,7 +533,7 @@ echo "PASS tatkhonik instant + back one step v3.63 wiring present, no WifiLock"
 for pat in 'fetchPendingStaggered' 'shouldStagger' 'diagFetchStartAt' 'diagNotifyAt' 'Diagnostics: screenOn' 'prefetchAsync'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.64 pending missing: $pat"; exit 1; }
 done
-for pat in 'offscreenIntervalMs' 'listenerCheckDurationMs' 'Next off-screen' 'Prefetch (60s'; do
+for pat in 'offscreenIntervalMs' 'listenerCheckDurationMs' 'Next off-screen' 'Prefetch (risk/emergency 60s'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.64 listener missing: $pat"; exit 1; }
 done
 grep -qF 'alarm flush sobar age' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.64 alarm flush first missing"; exit 1; }
@@ -689,7 +689,7 @@ for pat in 'dualPlaceAlert' 'dhanmondiScheduleHint' 'staleWeight' 'apiLedgerAllo
 for pat in 'class Reconcile' 'shouldRun' 'reconcileWhy'; do grep -qF "$pat" android/src/com/asif/abohawa/Reconcile.java || { echo "FAIL v3.83 reconcile $pat"; exit 1; }; done
 grep -qF 'offscreenIntervalMs(lowBattery, risk)' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.83 adaptive"; exit 1; }
 grep -qF 'ackStageAsync' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.83 ack stage"; exit 1; }
-for pat in 'dual-track sev3' 'ackledger/' 'simidem/' 'cap: 900' 'stale guard'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.83 worker $pat"; exit 1; }; done
+for pat in 'dual-track sev3' 'ackledger/' 'simidem/' 'cap: 900' 'tierSourceStatus'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.83 worker $pat"; exit 1; }; done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 grep -qF 'pressureDropHint' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 motion hint"; exit 1; }
 grep -qF 'TYPE_SIGNIFICANT_MOTION' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 significant motion"; exit 1; }
@@ -705,4 +705,21 @@ grep -qF 'fcmLastLatencyMs' android/src/com/asif/abohawa/PushReceiver.java || { 
 grep -qF 'FCM delivery:' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.85 delivery status"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.85 BMD CAP + FCM delivery mapa"
+# quota + battery audit: caps enforced before fetch, per-call
+# Open-Meteo counting, adaptive alarm/prefetch/heartbeat, and the
+# build must never auto-create a signing keystore.
+for pat in 'return 4500' 'ledgerAllowAndCount(ctx,"weatherapi")' 'ledgerAllowAndCount(ctx,"openweather")' 'googleAllowAndCount' 'ledgerAllowAndCount(ctx,"xweather")' 'httpGetRetryCounted' 'modelBlend(fCtx,fLat,fLon)'; do grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL quota engine $pat"; exit 1; }; done
+grep -qF 'ledgerAllowAndCount(this,"xweather")' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL quota xweather key-check ledger"; exit 1; }
+for pat in 'alarmIntervalMs' 'heartbeatDelayMs' 'prefetchIntervalMs(lowBattery(app)'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL battery $pat"; exit 1; }; done
+if grep -q 'genkeypair' android/build.sh; then echo "FAIL build.sh auto-creates keystore"; exit 1; fi
+grep -qF 'refusing to build' android/build.sh || { echo "FAIL build.sh keystore guard missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS quota caps + adaptive battery + keystore guard"
+# v3.86 sob audit bug fix
+for pat in 'onAsyncDelivered' 'evictIndex' 'rainTrendGuarded'; do grep -rqF "$pat" android/src/ || { echo "FAIL v3.86 app $pat"; exit 1; }; done
+grep -qF 'stopSev3Loop' android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.86 stopSev3Loop"; exit 1; }
+grep -qF 'class SecretStore' android/src/com/asif/abohawa/SecretStore.java || { echo "FAIL v3.86 SecretStore"; exit 1; }
+for pat in 'bmdcap-lock' 'subreqUsed' 'collapse_key'; do grep -rqF "$pat" server-push/ || { echo "FAIL v3.86 server $pat"; exit 1; }; done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.86 sob audit bug fix"
 echo "ALL_SELFCHECKS_OK"

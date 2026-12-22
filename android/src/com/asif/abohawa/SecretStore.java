@@ -1,0 +1,143 @@
+package com.asif.abohawa;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+// API keys encrypted at rest: AES-256-GCM with a key held in
+// the Android Keystore (never leaves the phone, not in prefs
+// or source). Prefs hold only Base64(iv || ciphertext) under
+// "<name>_enc"; the plaintext pref is removed after a
+// successful encrypt. Legacy plaintext values migrate on
+// first read. If the Keystore is unavailable in some
+// container, the existing value keeps working (recorded in
+// secretStoreError) rather than breaking the feature, and a
+// new save falls back the same way - see status in Safe.
+// Keys are never logged anywhere in the app.
+public class SecretStore {
+    private static final String ALIAS = "instaweather_secrets_v1";
+    private static final String TRANSFORMATION =
+        "AES/GCM/NoPadding";
+
+    private static SecretKey key() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(ALIAS)) {
+            return (SecretKey) ks.getKey(ALIAS, null);
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT
+                | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(
+                KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build());
+        return kg.generateKey();
+    }
+
+    private static String encrypt(String plain) throws Exception {
+        Cipher c = Cipher.getInstance(TRANSFORMATION);
+        c.init(Cipher.ENCRYPT_MODE, key());
+        byte[] iv = c.getIV();
+        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+        byte[] out = new byte[iv.length + ct.length];
+        System.arraycopy(iv, 0, out, 0, iv.length);
+        System.arraycopy(ct, 0, out, iv.length, ct.length);
+        // IV length prefix so decrypt needs no assumptions.
+        return iv.length + ":" + Base64.encodeToString(out,
+            Base64.NO_WRAP);
+    }
+
+    private static String decrypt(String stored) throws Exception {
+        int colon = stored.indexOf(':');
+        int ivLen = Integer.parseInt(stored.substring(0, colon));
+        byte[] all = Base64.decode(stored.substring(colon + 1),
+            Base64.NO_WRAP);
+        byte[] iv = new byte[ivLen];
+        System.arraycopy(all, 0, iv, 0, ivLen);
+        Cipher c = Cipher.getInstance(TRANSFORMATION);
+        c.init(Cipher.DECRYPT_MODE, key(),
+            new GCMParameterSpec(128, iv));
+        return new String(c.doFinal(all, ivLen,
+            all.length - ivLen), "UTF-8");
+    }
+
+    // Read a secret, migrating legacy plaintext to encrypted
+    // storage on first read. Returns "" when absent/unreadable.
+    public static synchronized String get(SharedPreferences pr,
+            String name) {
+        try {
+            String enc = pr.getString(name + "_enc", "");
+            if (enc != null && enc.length() > 0) {
+                try { return decrypt(enc); }
+                catch (Exception e) {
+                    // Keystore key invalidated etc: keep the
+                    // ciphertext (may recover), report missing
+                    // so the user can re-save in Safe.
+                    pr.edit().putString("secretStoreError",
+                        e.getClass().getSimpleName()).apply();
+                    return "";
+                }
+            }
+            String plain = pr.getString(name, "");
+            if (plain == null || plain.length() == 0) return "";
+            // Migrate: encrypt, commit, drop plaintext.
+            try {
+                String migrated = encrypt(plain);
+                pr.edit().putString(name + "_enc", migrated)
+                    .remove(name).remove("secretStoreError")
+                    .commit();
+            } catch (Exception e) {
+                pr.edit().putString("secretStoreError",
+                    e.getClass().getSimpleName()).apply();
+                // Keep working with the existing value rather
+                // than silently losing the user's key.
+            }
+            return plain;
+        } catch (Exception e) { return ""; }
+    }
+
+    // Save a secret encrypted. Falls back to plaintext only
+    // if the Keystore itself is unavailable (recorded), so
+    // saving never silently fails in a container.
+    public static synchronized boolean put(SharedPreferences pr,
+            String name, String value) {
+        try {
+            if (value == null || value.length() == 0) {
+                remove(pr, name);
+                return true;
+            }
+            try {
+                String enc = encrypt(value);
+                return pr.edit().putString(name + "_enc", enc)
+                    .remove(name).remove("secretStoreError")
+                    .commit();
+            } catch (Exception e) {
+                pr.edit().putString("secretStoreError",
+                    e.getClass().getSimpleName()).apply();
+                return pr.edit().putString(name, value)
+                    .remove(name + "_enc").commit();
+            }
+        } catch (Exception e) { return false; }
+    }
+
+    public static synchronized void remove(SharedPreferences pr,
+            String name) {
+        try {
+            pr.edit().remove(name).remove(name + "_enc").apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean has(SharedPreferences pr, String name) {
+        return get(pr, name).length() > 0;
+    }
+}

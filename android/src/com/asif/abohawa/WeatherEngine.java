@@ -614,8 +614,8 @@ public class WeatherEngine {
         if(!LIGHTNING_POLLING) return null; // server-only (v3.36)
         try{
             SharedPreferences pr=p(ctx);
-            String id=pr.getString("xweatherClientId","");
-            String secret=pr.getString("xweatherClientSecret","");
+            String id=SecretStore.get(pr,"xweatherClientId");
+            String secret=SecretStore.get(pr,"xweatherClientSecret");
             if(id==null||secret==null||id.length()<8||secret.length()<8) return null;
             int risk=lightningRiskLevel(code,thunderNext,nowRaining,
                 rainProbNext,minutelyProb,gustNext);
@@ -628,6 +628,10 @@ public class WeatherEngine {
             if(dayCount>=LIGHTNING_DAY_CAP) return null;
             if(!lightningPollDue(now,pr.getLong("lightningLastPollAt",0),risk,
                     monthCount,pr.getString("xweatherStatus",""))) return null;
+            // Shared monthly ledger budget with the Safe key-check:
+            // polls + checks together stay inside the app reserve.
+            // Capped = no poll; the server push still carries lightning.
+            if(!ledgerAllowAndCount(ctx,"xweather")) return null;
             // Record the poll BEFORE fetching: a failed poll still costs
             // accesses and must still throttle the next attempt.
             pr.edit().putLong("lightningLastPollAt",now)
@@ -671,7 +675,7 @@ public class WeatherEngine {
         if(ageMs>=2*ttlMs) return 0;
         return 1.0-(ageMs-ttlMs)/(double)ttlMs;
     }
-    // Fri/Sat class evening (16:00-23:00) Dhanmondi likely. Pure.
+    // Fri/Sat evening (16:00-23:00) second place likely. Pure.
     static boolean dhanmondiScheduleHint(int dayOfWeek,int hour){
         return (dayOfWeek==Calendar.FRIDAY||dayOfWeek==Calendar.SATURDAY)
             &&hour>=16&&hour<23;
@@ -685,17 +689,27 @@ public class WeatherEngine {
                 &&!lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER);
         }catch(Exception e){ return true; }
     }
-    // v3.83 dual place: location OFF + saved place is Munshiganj or
-    // Dhanmondi -> also check the other, alert with place name so a
-    // trip never misses. Lightweight current+2h only, deduped by
-    // caller alert keys. Schedule hint only labels likelihood.
+    // Dual place: location OFF + saved place near one generic
+    // district centre -> also check the other centre, alert
+    // with place name so a trip never misses. No precise
+    // personal coordinates in source (public repo): generic
+    // district centroids only, unless the user saved an exact
+    // second place on-phone in prefs (dualLat/dualLon/dualName,
+    // never in code). Lightweight current+2h only.
     static Alert dualPlaceAlert(Context ctx,double lat,double lon){
         try{
             if(!locationOff(ctx)) return null;
-            double mLa=23.5596,mLo=90.5268,dLa=23.7461,dLo=90.3742;
+            SharedPreferences dp=p(ctx);
+            double mLa=23.5422,mLo=90.5305,dLa=23.8103,dLo=90.4125;
             double dM=distKm(lat,lon,mLa,mLo), dD=distKm(lat,lon,dLa,dLo);
             double oLa,oLo; String oName;
-            if(dM<15){ oLa=dLa;oLo=dLo;oName="Dhanmondi"; }
+            if(dp.contains("dualLat")&&dp.contains("dualLon")){
+                oLa=dp.getFloat("dualLat",0); oLo=dp.getFloat("dualLon",0);
+                oName=dp.getString("dualName","second place");
+                if(!validLatLon(oLa,oLo)
+                        ||distKm(lat,lon,oLa,oLo)<3) return null;
+            }
+            else if(dM<15){ oLa=dLa;oLo=dLo;oName="Dhaka"; }
             else if(dD<15){ oLa=mLa;oLo=mLo;oName="Munshiganj"; }
             else return null;
             Calendar c=Calendar.getInstance();
@@ -703,6 +717,7 @@ public class WeatherEngine {
                 c.get(Calendar.HOUR_OF_DAY));
             p(ctx).edit().putBoolean("dualHintDhanmondi",hint)
                 .putString("dualPlace",oName).apply();
+            if(!ledgerAllowAndCount(ctx,"openmeteo")) return null;
             String url="https://api.open-meteo.com/v1/forecast?latitude="+oLa
                 +"&longitude="+oLo+"&current=weather_code,precipitation"
                 +"&hourly=precipitation_probability,weather_code"
@@ -739,21 +754,33 @@ public class WeatherEngine {
             return null;
         }catch(Exception e){ return null; }
     }
-    // API ledger: count app-side calls per provider per day/month.
+    // API ledger: count app-side calls per provider per month.
+    // Synchronized + commit: parallel model/vote threads must not
+    // lose increments (read-modify-write race) and a process death
+    // must not resurrect spent quota. Count BEFORE the fetch: a
+    // failed call still cost quota at the provider.
     static void ledgerCount(Context ctx,String name){
+        ledgerCountN(ctx,name,1);
+    }
+    static synchronized void ledgerCountN(Context ctx,String name,int n){
+        if(n<=0) return;
         try{
             SharedPreferences pr=p(ctx);
             int mk=lightningMonthKey(System.currentTimeMillis());
             String k="ledger_"+name+"_"+mk;
-            pr.edit().putInt(k,pr.getInt(k,0)+1).apply();
+            pr.edit().putInt(k,pr.getInt(k,0)+n).commit();
         }catch(Exception e){}
+    }
+    // Pure: n more calls fit only if the whole batch stays in cap.
+    static boolean ledgerAllowN(int used,int cap,int n){
+        return cap<=0||used+n<=cap;
     }
     // ---- v3.84 +8 develop: calibration, alert tuning, quota caps,
     // radar trend, natural-proof instrumentation. All pure helpers
     // unit-tested; wiring never raises volume, never false-alerts
     // from a hint alone, and bounded so tuning cannot run away.
     static int quotaCapMonthly(String name){
-        if("rainbow".equals(name)) return 8500;      // 85% of 10,000 free
+        if("rainbow".equals(name)) return 4500;      // app share: server 5000, total 9500 < 10,000 free
         if("xweather".equals(name)) return 450;      // app reserve partition
         if("google".equals(name)) return 1200;       // ~40/day, under 45 guard
         if("weatherapi".equals(name)) return 40000;
@@ -769,10 +796,15 @@ public class WeatherEngine {
         }catch(Exception e){ return 0; }
     }
     // Check cap BEFORE spending quota; count only when allowed.
+    // False = capped: caller must fall back (cached/other source),
+    // never fetch anyway.
     static synchronized boolean ledgerAllowAndCount(Context ctx,String name){
+        return ledgerAllowAndCountN(ctx,name,1);
+    }
+    static synchronized boolean ledgerAllowAndCountN(Context ctx,String name,int n){
         int cap=quotaCapMonthly(name);
-        if(cap>0&&!apiLedgerAllow(ledgerUsed(ctx,name),cap)) return false;
-        ledgerCount(ctx,name);
+        if(!ledgerAllowN(ledgerUsed(ctx,name),cap,n)) return false;
+        ledgerCountN(ctx,name,n);
         return true;
     }
     // Laplace-smoothed source reliability, bounded 0.2..0.8 so one
@@ -814,6 +846,15 @@ public class WeatherEngine {
         if(newPx<oldPx*0.7&&oldPx-newPx>=20) return -1;
         return 0;
     }
+    // Guarded trend: only same-layer, full (9/9 tile) frames
+    // may be compared. Satellite fallback or a partial frame
+    // (missing tiles read as no-rain) must never produce a
+    // false growing/shrinking label.
+    static int rainTrendGuarded(int oldPx,int newPx,
+            int oldTiles,int newTiles,boolean sameLayer){
+        if(!sameLayer||oldTiles<9||newTiles<9) return 0;
+        return rainTrend(oldPx,newPx);
+    }
     static String rainTrendLabel(int trend){
         return trend>0?"rain area growing":trend<0?"rain area shrinking":"";
     }
@@ -823,17 +864,70 @@ public class WeatherEngine {
         return alertAt>0&&now-alertAt>=30*60*1000L
             &&now-alertAt<=3*3600*1000L;
     }
+    // Rolling calibration window: last 60 scored outcomes
+    // (1=hit,0=miss, oldest first). Lifetime counts never
+    // decayed, so ancient weather permanently skewed the
+    // probability/threshold; now old outcomes fall out, and
+    // a window untouched for 45+ days resets entirely.
+    static final int CALIB_WINDOW=60;
+    static final long CALIB_STALE_MS=45L*24*3600*1000;
+    static String windowAppend(String window,boolean hit){
+        String w=(window==null?"":window)+(hit?"1":"0");
+        if(w.length()>CALIB_WINDOW)
+            w=w.substring(w.length()-CALIB_WINDOW);
+        return w;
+    }
+    static int[] windowCounts(String window){
+        int hits=0,misses=0;
+        if(window!=null) for(int i=0;i<window.length();i++){
+            if(window.charAt(i)=='1') hits++;
+            else if(window.charAt(i)=='0') misses++;
+        }
+        return new int[]{hits,misses};
+    }
+    // Seed a window from legacy lifetime counts, preserving
+    // the observed rate (capped at window size) so calibration
+    // does not reset on upgrade; new outcomes then decay it.
+    static String windowSeed(int hits,int misses){
+        int total=hits+misses;
+        if(total<=0) return "";
+        int n=Math.min(CALIB_WINDOW,total);
+        int h=(int)Math.round(n*(hits/(double)total));
+        StringBuilder sb=new StringBuilder();
+        // Interleave so early eviction keeps the rate stable.
+        for(int i=0;i<n;i++)
+            sb.append((i+1)*h/n>i*h/n?"1":"0");
+        return sb.toString();
+    }
+    // Append one outcome to pref windowKey, migrating legacy
+    // lifetime hit/miss prefs on first use, and write the
+    // rolling counts back to those prefs for existing readers.
+    static void recordWindowOutcome(SharedPreferences pr,
+            String windowKey,String hitKey,String missKey,
+            boolean hit){
+        long now=System.currentTimeMillis();
+        String w=pr.getString(windowKey,null);
+        if(w==null) w=windowSeed(pr.getInt(hitKey,0),
+            pr.getInt(missKey,0));
+        long at=pr.getLong(windowKey+"At",0);
+        if(at>0&&now-at>CALIB_STALE_MS) w=""; // decay: stale reset
+        w=windowAppend(w,hit);
+        int[] c=windowCounts(w);
+        pr.edit().putString(windowKey,w)
+            .putLong(windowKey+"At",now)
+            .putInt(hitKey,c[0]).putInt(missKey,c[1]).apply();
+    }
     static void recordProof(Context ctx,String kind,boolean hit){
         try{
             SharedPreferences pr=p(ctx);
-            String hk="proof_"+kind+"_hit", mk="proof_"+kind+"_miss";
             String log=pr.getString("proofLog","");
             String entry=System.currentTimeMillis()+":"+kind+":"+(hit?"hit":"miss");
             log=log.length()==0?entry:entry+";"+log;
             if(log.length()>2000) log=log.substring(0,2000);
-            pr.edit().putInt(hit?hk:mk,pr.getInt(hit?hk:mk,0)+1)
-                .putLong("lastProofAt",System.currentTimeMillis())
+            pr.edit().putLong("lastProofAt",System.currentTimeMillis())
                 .putString("proofLog",log).apply();
+            recordWindowOutcome(pr,"proof_"+kind+"_window",
+                "proof_"+kind+"_hit","proof_"+kind+"_miss",hit);
         }catch(Exception e){}
     }
     // Score pending rain_start/thunder alerts + the stored rain
@@ -861,9 +955,9 @@ public class WeatherEngine {
             if(predAt>0&&now-predAt>=90*60*1000L&&now-predAt<=3*3600*1000L){
                 int predProb=pr.getInt("calibPredProb",0);
                 boolean hit=(predProb>=50)==nowRaining;
-                String hk="calib_rain_hit", mk="calib_rain_miss";
-                pr.edit().putInt(hit?hk:mk,pr.getInt(hit?hk:mk,0)+1)
-                    .remove("calibPredAt").apply();
+                pr.edit().remove("calibPredAt").apply();
+                recordWindowOutcome(pr,"calib_rain_window",
+                    "calib_rain_hit","calib_rain_miss",hit);
                 predAt=0;
             }else if(predAt>0&&now-predAt>3*3600*1000L){
                 pr.edit().remove("calibPredAt").apply();
@@ -1006,25 +1100,52 @@ public class WeatherEngine {
             .toLowerCase(java.util.Locale.US);
         return s.contains(" test")||s.startsWith("test ")||s.contains("test alert")||s.contains("emergency test");
     }
+    // Entry format hash@ts#sev, written ONLY after confirmed
+    // delivery (see notifyAlertSevInner). Legacy hash@ts entries
+    // (claimed before delivery by old builds) count as sev1, so
+    // a sev2/3 rise is never suppressed by a possibly-blocked
+    // old claim. Suppression is severity-aware: an identical
+    // alert already delivered at >= this severity suppresses;
+    // a higher severity always bypasses and buzzes.
     static boolean notifyHashSeen(SharedPreferences pr,String hash,long now){
+        return notifyHashSeen(pr,hash,now,1);
+    }
+    static boolean notifyHashSeen(SharedPreferences pr,String hash,long now,int sev){
         for(String e:pr.getString("lastNotifyHashes","").split(";")){
             int at=e.lastIndexOf('@'); if(at<=0) continue;
             if(!e.substring(0,at).equals(hash)) continue;
-            try{long ts=Long.parseLong(e.substring(at+1));
-                if(now-ts>=0&&now-ts<DUPLICATE_WINDOW_MS) return true;
+            try{
+                String rest=e.substring(at+1);
+                int hashMark=rest.indexOf('#');
+                long ts=Long.parseLong(hashMark<0?rest
+                    :rest.substring(0,hashMark));
+                int seenSev=hashMark<0?1
+                    :Integer.parseInt(rest.substring(hashMark+1));
+                if(seenSev>=sev&&now-ts>=0
+                        &&now-ts<DUPLICATE_WINDOW_MS) return true;
             }catch(Exception ignored){}
         }
-        return duplicateSuppressed(pr.getString("lastNotifyHash",""),
+        // Legacy single slot: only suppresses sev1 (see above).
+        return sev<=1&&duplicateSuppressed(
+            pr.getString("lastNotifyHash",""),
             pr.getLong("lastNotifyAt",0),hash,now);
     }
     static void claimNotifyHash(SharedPreferences pr,String hash,long now){
-        StringBuilder sb=new StringBuilder(hash).append('@').append(now);
+        claimNotifyHash(pr,hash,now,1);
+    }
+    static void claimNotifyHash(SharedPreferences pr,String hash,long now,int sev){
+        StringBuilder sb=new StringBuilder(hash).append('@')
+            .append(now).append('#').append(Math.max(1,sev));
         int kept=1;
         for(String e:pr.getString("lastNotifyHashes","").split(";")){
             int at=e.lastIndexOf('@');
             if(at<=0||kept>=12) continue;
             if(e.substring(0,at).equals(hash)) continue;
-            try{long ts=Long.parseLong(e.substring(at+1));
+            try{
+                String rest=e.substring(at+1);
+                int hashMark=rest.indexOf('#');
+                long ts=Long.parseLong(hashMark<0?rest
+                    :rest.substring(0,hashMark));
                 if(now-ts>=0&&now-ts<DUPLICATE_WINDOW_MS){sb.append(';').append(e);kept++;}
             }catch(Exception ignored){}
         }
@@ -1038,15 +1159,37 @@ public class WeatherEngine {
         return notifyAlertSev(ctx,title,body,id,sev,null);
     }
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId){
+        return notifyAlertSev(ctx,title,body,id,sev,canonicalId,null);
+    }
+    // onDelivered (optional) runs on the delivery thread ONLY
+    // after confirmed delivery, for callers that must not ack
+    // or mark-seen before that (control pushes, pending).
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered){
         // v3.82 audit: main thread-e sound copy/prepare na.
+        // Truthful return: main-thread delivery is async, so
+        // return false (not confirmed) instead of assuming
+        // delivered. Callers keep/requeue pending and do not
+        // ack; on confirmed success the callback below acks
+        // the canonical pending alert and drops its local copy.
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
             final Context app=ctx.getApplicationContext();
             new Thread(new Runnable(){public void run(){
-                notifyAlertSevInner(app,title,body,id,sev,canonicalId);
+                boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId);
+                if(ok){
+                    if(canonicalId!=null&&canonicalId.length()>0)
+                        PendingAlerts.onAsyncDelivered(app,canonicalId);
+                    if(onDelivered!=null){
+                        try{ onDelivered.run(); }catch(Exception ignored){}
+                    }
+                }
             }}).start();
-            return true;
+            return false;
         }
-        return notifyAlertSevInner(ctx,title,body,id,sev,canonicalId);
+        boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId);
+        if(ok&&onDelivered!=null){
+            try{ onDelivered.run(); }catch(Exception ignored){}
+        }
+        return ok;
     }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId){
         try{
@@ -1074,17 +1217,18 @@ public class WeatherEngine {
         String hash=alertHash(title,body);
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
-        if(!testAlert&&notifyHashSeen(pr,hash,nowMs))
-            return true; // already buzzed once, duplicate sunno
-        if(!testAlert) claimNotifyHash(pr,hash,nowMs);
+        if(!testAlert&&notifyHashSeen(pr,hash,nowMs,sev))
+            return true; // already delivered at >=sev, duplicate sunno
+        // No dedupe claim yet: claim only after confirmed
+        // delivery below, so a blocked/failed alert is never
+        // suppressed for 30 min and a severity rise can buzz.
         if(notifBlocked){
-            if(!emerg) return false;
+            if(!emerg) return false; // unclaimed: retry can deliver
             EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
                 String.valueOf(nowMs)).apply();
             boolean ok=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
-            pr.edit().putString("lastNotifyHash",hash)
-                .putLong("lastNotifyAt",nowMs).apply();
+            if(ok&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
             return ok;
         }
         // v3.72 central sev3 window: sob path (push/local/
@@ -1094,6 +1238,8 @@ public class WeatherEngine {
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if(emerg){i.putExtra("emergency_ack",true);i.putExtra("emergency_id",canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);}
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(nm==null) return false; // before sound: unclaimed, retryable
         // v3.65 direct sound first, same moment as post. Only
         // definite failure falls back to old sounding channel,
         // so never double sound, never silent.
@@ -1133,11 +1279,9 @@ public class WeatherEngine {
              .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
              .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE);
         }
-        NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if(nm==null) return false;
         nm.notify(id,b.build());
-        pr.edit().putString("lastNotifyHash",hash)
-            .putLong("lastNotifyAt",nowMs).apply();
+        // Confirmed posted: now claim the dedupe hash.
+        if(!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
         return true;
         }catch(Exception e){ return false; }
     }
@@ -1197,6 +1341,26 @@ public class WeatherEngine {
         }
         throw last;
     }
+    // Same retry, but every attempt is a real provider call: check
+    // the ledger cap and count BEFORE each attempt, so retries can
+    // neither undercount nor spend past the cap.
+    static String httpGetRetryCounted(Context ctx,String url,int attempts,
+            long budgetMs,String ledgerName) throws Exception{
+        Exception last=null;
+        long start=System.currentTimeMillis();
+        for(int attempt=0;attempt<attempts;attempt++){
+            if(budgetMs>0&&attempt>0
+                    &&System.currentTimeMillis()-start>budgetMs) break;
+            if(!ledgerAllowAndCount(ctx,ledgerName))
+                throw last!=null?last:new Exception("quota cap "+ledgerName);
+            try{ return httpGet(url); }
+            catch(Exception e){
+                last=e;
+                if(attempt<attempts-1){ try{ Thread.sleep(1500L*(attempt+1)); }catch(Exception ie){} }
+            }
+        }
+        throw last;
+    }
     // ---- v3.32 Google Demo Key (optional, Safe: googleDemoKey) ----
     // Free Maps Demo Key: 100 calls/day per API, no billing. The app
     // guards itself at 45/day per API (v3.36: the server shares the
@@ -1226,6 +1390,22 @@ public class WeatherEngine {
         if(!c.startsWith(googleDayKey(System.currentTimeMillis())+":")) return 0;
         try{ return Integer.parseInt(c.substring(11)); }catch(Exception e){ return 0; }
     }
+    // Both Google guards atomically, checked BEFORE counting either:
+    // the per-API daily demo guard (45/day) AND the shared monthly
+    // ledger cap ("google", Weather + Places together). Counting
+    // one then being refused by the other would burn quota that was
+    // never spent. False = capped, caller falls back.
+    static synchronized boolean googleAllowAndCount(Context ctx,
+            SharedPreferences pr,String pref){
+        if(!ledgerAllowN(ledgerUsed(ctx,"google"),
+                quotaCapMonthly("google"),1)) return false;
+        if(!googleUnderCap(googleCallsToday(pr,pref))) return false;
+        ledgerCountN(ctx,"google",1);
+        String day=googleDayKey(System.currentTimeMillis());
+        pr.edit().putString(pref,day+":"
+            +(googleCallsToday(pr,pref)+1)).commit();
+        return true;
+    }
     // Fog vote only on measured visibility under 1 km (same rule as
     // every other source); a FOG condition type with no visibility
     // reading also counts, HAZE never does.
@@ -1248,9 +1428,9 @@ public class WeatherEngine {
     // {sky, visM, fogFlag}. Cached 30 min per place (max ~48 calls a
     // day, well inside the demo guard). force=true skips the cache
     // (Safe save check). Returns true when Google answered.
-    static boolean googleSkyFetch(SharedPreferences pr,double lat,double lon,
+    static boolean googleSkyFetch(Context ctx,SharedPreferences pr,double lat,double lon,
             double[] row,boolean force){
-        String key=pr.getString("googleDemoKey","");
+        String key=SecretStore.get(pr,"googleDemoKey");
         if(key==null||key.length()<8) return false;
         long now=System.currentTimeMillis();
         if(!force&&now>=pr.getLong("googleVoteAt",0)&&now-pr.getLong("googleVoteAt",0)<30*60*1000L
@@ -1266,16 +1446,18 @@ public class WeatherEngine {
                 }
             }catch(Exception e){}
         }
-        if(!googleCallAllowed(pr,"googleWeatherCalls")){
+        if(!googleAllowAndCount(ctx,pr,"googleWeatherCalls")){
             pr.edit().putString("googleStatus","cap").apply();
-            return false;
+            return false; // capped: other sky votes still run
         }
         try{
-            String url="https://weather.googleapis.com/v1/currentConditions:lookup?key="
-                +URLEncoder.encode(key,"UTF-8")
-                +"&location.latitude="+lat+"&location.longitude="+lon
+            // Key in header, never in URL query (URLs get
+            // logged/cached by intermediaries; headers do not).
+            String url="https://weather.googleapis.com/v1/currentConditions:lookup"
+                +"?location.latitude="+lat+"&location.longitude="+lon
                 +"&unitsSystem=METRIC";
-            JSONObject root=new JSONObject(httpGet(url));
+            JSONObject root=new JSONObject(httpGetWithHeader(
+                url,"X-Goog-Api-Key",key));
             if(!root.isNull("cloudCover"))
                 row[0]=cloudCode(0,root.optDouble("cloudCover",-1));
             JSONObject vis=root.optJSONObject("visibility");
@@ -1573,11 +1755,19 @@ public class WeatherEngine {
             .remove("alert_route_departure").remove("alertsev_route_departure")
             .apply();
     }
+    // GET with the API key in a header. Providers that only
+    // accept query keys (WeatherAPI, OpenWeather, Barikoi,
+    // Xweather) still use query over HTTPS; those URLs are
+    // never logged and error messages carry only HTTP codes.
     static String httpGetKey(String url,String key) throws Exception{
+        return httpGetWithHeader(url,"Ocp-Apim-Subscription-Key",key);
+    }
+    static String httpGetWithHeader(String url,String header,
+            String key) throws Exception{
         HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
         con.setConnectTimeout(6000); con.setReadTimeout(8000);
         con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
-        con.setRequestProperty("Ocp-Apim-Subscription-Key",key);
+        con.setRequestProperty(header,key);
         try{
             int rc=con.getResponseCode();
             if(rc<200||rc>=300) throw new Exception("HTTP "+rc);
@@ -1622,7 +1812,7 @@ public class WeatherEngine {
     }
     static double[] rainbowBuckets(Context ctx,double lat,double lon){
         android.content.SharedPreferences pr=p(ctx);
-        String key=pr.getString("rainbowKey","");
+        String key=SecretStore.get(pr,"rainbowKey");
         if(key==null||key.length()<8) return null;
         long now=System.currentTimeMillis();
         long cacheAt=pr.getLong("rainbowCacheAt",0);
@@ -1649,7 +1839,13 @@ public class WeatherEngine {
                 return rainbowBucketsFromMinutes(ts2,rt2,now/1000);
             }catch(Exception e){ return null; }
         }
-        if(!ledgerAllowAndCount(ctx,"rainbow")) return null; // v3.84 quota cap
+        if(!ledgerAllowAndCount(ctx,"rainbow")){
+            // App share (4500) spent; server keeps its 5000 share.
+            // Null = Open-Meteo buckets take over, as on any failure.
+            pr.edit().putString("rainbowStatus","cap")
+                .putLong("rainbowStatusAt",now).apply();
+            return null;
+        }
         try{
             String url="https://api.rainbow.ai/nowcast/v1/precip-global/"+lon+"/"+lat;
             JSONObject root=new JSONObject(httpGetKey(url,key));
@@ -1699,7 +1895,7 @@ public class WeatherEngine {
     }
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.
-    static double[] modelBlend(final double lat,final double lon){
+    static double[] modelBlend(final Context ctx,final double lat,final double lon){
         final String[] models={"ecmwf_ifs","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global","ecmwf_aifs025"};
         final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
         final boolean[] ok=new boolean[models.length];
@@ -1708,6 +1904,10 @@ public class WeatherEngine {
             final int idx=i;
             th[i]=new Thread(new Runnable(){public void run(){
                 try{
+                    // Each model is its own Open-Meteo call: count
+                    // per model, not once per blend. Capped model
+                    // is skipped; <2 models = no blend, main wins.
+                    if(!ledgerAllowAndCount(ctx,"openmeteo")) return;
                     String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
                         +"&current=temperature_2m,weather_code,cloud_cover,precipitation,wind_gusts_10m"
                         +"&models="+models[idx]+"&timezone=Asia%2FDhaka";
@@ -1893,8 +2093,12 @@ public class WeatherEngine {
             }catch(Exception e){ pr.edit().putString("bmdStatus","error").apply(); }
         }});
         th[1]=new Thread(new Runnable(){public void run(){
-            String key=pr.getString("weatherApiKey","");
+            String key=SecretStore.get(pr,"weatherApiKey");
             if(key==null||key.length()<8) return;
+            if(!ledgerAllowAndCount(ctx,"weatherapi")){
+                pr.edit().putString("weatherApiStatus","cap").apply();
+                return; // capped: BMD/OpenWeather/Google/main still vote
+            }
             try{
                 String url="https://api.weatherapi.com/v1/current.json?key="
                     +URLEncoder.encode(key,"UTF-8")+"&q="+lat+","+lon+"&aqi=no";
@@ -1910,8 +2114,12 @@ public class WeatherEngine {
             }
         }});
         th[2]=new Thread(new Runnable(){public void run(){
-            String key=pr.getString("openWeatherKey","");
+            String key=SecretStore.get(pr,"openWeatherKey");
             if(key==null||key.length()<8) return;
+            if(!ledgerAllowAndCount(ctx,"openweather")){
+                pr.edit().putString("openWeatherStatus","cap").apply();
+                return; // capped: BMD/WeatherAPI/Google/main still vote
+            }
             try{
                 // Classic free Current Weather only, never One Call.
                 String url="https://api.openweathermap.org/data/2.5/weather?lat="+lat+"&lon="+lon
@@ -1930,8 +2138,8 @@ public class WeatherEngine {
         }});
         th[3]=new Thread(new Runnable(){public void run(){
             // Google Weather vote (Demo Key in Safe, 30-min cache,
-            // 90/day guard inside). No key = silent skip.
-            googleSkyFetch(pr,lat,lon,src[3],false);
+            // daily+monthly guards inside). No key = silent skip.
+            googleSkyFetch(ctx,pr,lat,lon,src[3],false);
         }});
         for(Thread t:th) t.start();
         long deadline=System.currentTimeMillis()+3500;
@@ -1995,6 +2203,10 @@ public class WeatherEngine {
         String departWhy=null;
         for(double[] pt:pts){
             try{
+                // One Open-Meteo call per route point. Capped =
+                // skip the point; the cached route emergency and
+                // home check still run.
+                if(!ledgerAllowAndCount(ctx,"openmeteo")) continue;
                 String url="https://api.open-meteo.com/v1/forecast?latitude="+pt[0]+"&longitude="+pt[1]
                     +"&current=temperature_2m,weather_code,precipitation,wind_gusts_10m"
                     +"&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m"
@@ -2213,6 +2425,7 @@ public class WeatherEngine {
         final int[] aqiBox={-1}; final double[] pmBox={-1};
         Thread aqiThread=new Thread(new Runnable(){public void run(){
             try{
+                if(!ledgerAllowAndCount(fCtx,"openmeteo")) return; // last AQI baseline kept
                 String aurl="https://air-quality-api.open-meteo.com/v1/air-quality?latitude="+fLat+"&longitude="+fLon+"&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
                 JSONObject acur=new JSONObject(httpGet(aurl)).optJSONObject("current");
                 if(acur!=null&&!acur.isNull("us_aqi")) aqiBox[0]=acur.optInt("us_aqi",-1);
@@ -2221,7 +2434,7 @@ public class WeatherEngine {
         }}); aqiThread.start();
         final double[][] blendBox=new double[1][];
         Thread blendThread=new Thread(new Runnable(){public void run(){
-            try{ blendBox[0]=modelBlend(fLat,fLon); }catch(Exception e){}
+            try{ blendBox[0]=modelBlend(fCtx,fLat,fLon); }catch(Exception e){}
         }}); blendThread.start();
         final double[][] rainbowBox=new double[1][];
         Thread rainbowThread=new Thread(new Runnable(){public void run(){
@@ -2246,7 +2459,9 @@ public class WeatherEngine {
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
                 +"&timezone=Asia%2FDhaka&forecast_days=7";
-            JSONObject root=new JSONObject(httpGetRetry(url,background?3:1,background?45000:15000));
+            // Main forecast counted per attempt. Capped -> error
+            // path -> cached UI + offline emergency still show.
+            JSONObject root=new JSONObject(httpGetRetryCounted(ctx,url,background?3:1,background?45000:15000,"openmeteo"));
             JSONObject cur=root.optJSONObject("current");
             if(cur==null||cur.isNull("temperature_2m")||cur.isNull("weather_code")
                ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")
@@ -2455,7 +2670,9 @@ public class WeatherEngine {
             pr.edit().putInt("riskLevel",riskLvl)
                 .putLong("riskUntil",riskLvl>0?System.currentTimeMillis()+60*60*1000L:0)
                 .apply();
-            ledgerCount(ctx,"openmeteo");
+            // Open-Meteo already counted per call above (main per
+            // attempt + 9 blend models + AQI + route/dual points);
+            // the old single count here undercounted ~12x.
             // v3.84: score past alerts/forecast vs reality now,
             // then calibrate this check's rain probability.
             evaluateProofAndCalibration(ctx,nowRaining,isThunder(code),rainProbNext);
