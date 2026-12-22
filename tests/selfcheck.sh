@@ -563,4 +563,11 @@ grep -qF 'natural Drip-like tone' android/src/com/asif/abohawa/DirectSound.java 
 test -s android/res/raw/alert_tone.b64 || { echo "FAIL v3.66 drip tone missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS natural Drip tone v3.66 wiring present, no WifiLock"
+# v3.67 exact system Drip via RingtoneManager + stop/reset button.
+for pat in 'systemToneUri' 'RingtoneManager.TYPE_NOTIFICATION' 'getActualDefaultRingtoneUri' 'stopAndReset' 'directSource'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.67 missing: $pat"; exit 1; }
+done
+grep -qF 'Stop / reset sound' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.67 stop button missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS exact system Drip + stop/reset v3.67 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

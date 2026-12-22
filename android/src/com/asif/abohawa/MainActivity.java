@@ -1609,6 +1609,13 @@ public class MainActivity extends Activity{
                 refreshBgInfo();
             }}));
         actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Stop / reset sound",new View.OnClickListener(){
+            public void onClick(View v){
+                DirectSound.stopAndReset(MainActivity.this);
+                showPopup("Sound stopped");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));
         actionBox.addView(menuDivider());
