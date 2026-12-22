@@ -206,6 +206,14 @@ public class MainActivity extends Activity{
         lp.setMargins(0,dp(6),0,dp(6)); c.setLayoutParams(lp);
         return c;
     }
+    // v3.73 premium serial section header: eksathe jegula
+    // eksathe, alada jegula alada card-e.
+    TextView sectionHeader(String text){
+        TextView t=tv(text,11,SUB,3);
+        t.setLetterSpacing(0.14f);
+        t.setPadding(dp(6),dp(16),0,dp(2));
+        return t;
+    }
     String fmtTime(String iso){
         try{
             SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.ENGLISH);
@@ -1476,6 +1484,7 @@ public class MainActivity extends Activity{
         head.addView(back);
         head.addView(tv("Settings",22,Color.WHITE,3));
         page.addView(head);
+        page.addView(sectionHeader("APP"));
         LinearLayout cardBox=card();
         final TextView[] updLabel=new TextView[1];
         // Settings outside: only Test, Safe, Update (Asif, 22 Dec
@@ -1486,8 +1495,10 @@ public class MainActivity extends Activity{
         cardBox.addView(menuDivider());
         cardBox.addView(menuRow("Safe",new View.OnClickListener(){
             public void onClick(View v){ openSafe(); }}));
-        cardBox.addView(menuDivider());
-        cardBox.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
+        page.addView(cardBox);
+        page.addView(sectionHeader("UPDATE"));
+        LinearLayout updBox=card();
+        updBox.addView(menuRow("Update",new View.OnClickListener(){public void onClick(View v){
             updLabel[0].setText("Checking...");
             new Thread(new Runnable(){public void run(){
                 final String r=UpdateManager.check(MainActivity.this,true);
@@ -1504,10 +1515,12 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
-        cardBox.addView(menuDivider());
+        page.addView(updBox);
+        page.addView(sectionHeader("BACKGROUND"));
+        LinearLayout bgBox=card();
         // Manual Always-on ON/OFF (authorised): 60-min auto-off,
         // label shows live reason + auto-off time.
-        cardBox.addView(menuRow("Always-on: OFF - tap to turn ON (60 min)",
+        bgBox.addView(menuRow("Always-on: OFF - tap to turn ON (60 min)",
             new View.OnClickListener(){public void onClick(View v){
                 if(AlwaysOnService.shouldBeOn(MainActivity.this)){
                     AlwaysOnService.stopManual(MainActivity.this);
@@ -1521,7 +1534,7 @@ public class MainActivity extends Activity{
                 refreshAlwaysOnBtn();
             }}));
         alwaysOnLabel=menuRowLabel;
-        page.addView(cardBox);
+        page.addView(bgBox);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0,dp(10),0,0);
@@ -1599,6 +1612,7 @@ public class MainActivity extends Activity{
         head.addView(back);
         head.addView(tv("Test",22,Color.WHITE,3));
         page.addView(head);
+        page.addView(sectionHeader("ALERT SYSTEMS"));
         LinearLayout actionBox=card();
         actionBox.addView(toggleRow("Screen-on system","sysScreenOn"));
         actionBox.addView(menuDivider());
@@ -1607,26 +1621,34 @@ public class MainActivity extends Activity{
         actionBox.addView(toggleRow("Prefetch system","sysPrefetch"));
         actionBox.addView(menuDivider());
         actionBox.addView(toggleRow("Screen-off sound","sysScreenOffSound"));
+        page.addView(actionBox);
+        page.addView(sectionHeader("EMERGENCY"));
+        LinearLayout emergBox=card();
+        emergBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
         actionBox.addView(menuDivider());
-        actionBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("DND access settings",new View.OnClickListener(){
+        emergBox.addView(menuDivider());
+        emergBox.addView(menuRow("DND access settings",new View.OnClickListener(){
             public void onClick(View v){
                 try{ startActivity(new Intent(
                     android.provider.Settings
                     .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); }
                 catch(Exception e){ showPopup("DND settings khula gelo na"); }
             }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Self-test",new View.OnClickListener(){
+        emergBox.addView(menuDivider());
+        emergBox.addView(menuRow("Sound test",new View.OnClickListener(){
+            public void onClick(View v){ openSound(); }}));
+        page.addView(emergBox);
+        page.addView(sectionHeader("TESTS"));
+        LinearLayout testsBox=card();
+        testsBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){ openSelfTest(); }}));
-        actionBox.addView(menuDivider());
+        testsBox.addView(menuDivider());
         // Background test: real Always-on emergency path for
         // 3 minutes, heartbeat-log proof, verdict notification.
         // Separate tests (v3.49): remove-only and screen-off
         // only, one variable at a time. Combined remove+lock
         // masked which one killed the service.
-        actionBox.addView(menuRow("Background test (remove)",new View.OnClickListener(){
+        testsBox.addView(menuRow("Background test (remove)",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this,BgTest.MODE_REMOVE);
                 if(at>0) showPopup("Background test started. Remove the app from recents, keep the screen on. Result in 3 minutes.");
@@ -1634,8 +1656,8 @@ public class MainActivity extends Activity{
                 else showPopup("Could not start the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Screen off test",new View.OnClickListener(){
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Screen off test",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this,BgTest.MODE_SCREEN);
                 if(at>0) showPopup("Screen off test started. Lock the screen, do not remove the app. Result in 3 minutes.");
@@ -1643,11 +1665,11 @@ public class MainActivity extends Activity{
                 else showPopup("Could not start the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
-        actionBox.addView(menuDivider());
+        testsBox.addView(menuDivider());
         // Decisive alarm test: one exact alarm only, no
         // service. Remove app + lock screen; result in
         // 2 minutes, or FAIL recorded on next app open.
-        actionBox.addView(menuRow("Alarm test",new View.OnClickListener(){
+        testsBox.addView(menuRow("Alarm test",new View.OnClickListener(){
             public void onClick(View v){
                 long at=AlarmTest.start(MainActivity.this);
                 if(at>0) showPopup("Alarm test on. Remove app, lock screen.");
@@ -1655,31 +1677,34 @@ public class MainActivity extends Activity{
                 else showPopup("Could not start. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Panel Always-on test",new View.OnClickListener(){
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Panel Always-on test",new View.OnClickListener(){
             public void onClick(View v){ openChannelTest(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Pending alert test",new View.OnClickListener(){
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Pending alert test",new View.OnClickListener(){
             public void onClick(View v){ openPendingTest(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
-        actionBox.addView(menuDivider());
+        testsBox.addView(menuDivider());
         actionBox.addView(menuRow("Sound test",new View.OnClickListener(){
             public void onClick(View v){ openSound(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
+        testsBox.addView(menuDivider());
+        page.addView(testsBox);
+        page.addView(sectionHeader("PHONE SETTINGS"));
+        LinearLayout phoneBox=card();
+        phoneBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Notification settings",new View.OnClickListener(){
+        phoneBox.addView(menuDivider());
+        phoneBox.addView(menuRow("Notification settings",new View.OnClickListener(){
             public void onClick(View v){ openNotifSettings(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
+        phoneBox.addView(menuDivider());
+        phoneBox.addView(menuRow("Exact alarm settings",new View.OnClickListener(){
             public void onClick(View v){ openExactAlarmSettings(); }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Battery settings",new View.OnClickListener(){
+        phoneBox.addView(menuDivider());
+        phoneBox.addView(menuRow("Battery settings",new View.OnClickListener(){
             public void onClick(View v){ openBatterySettings(); }}));
-        page.addView(actionBox);
+        page.addView(phoneBox);
         testScroll=new ScrollView(this);
         testScroll.setBackgroundColor(BLACK);
         testScroll.setVerticalScrollBarEnabled(false);
@@ -1921,6 +1946,7 @@ public class MainActivity extends Activity{
         head.addView(back);
         head.addView(tv("Safe",22,Color.WHITE,3));
         page.addView(head);
+        page.addView(sectionHeader("WEATHER API KEYS"));
         LinearLayout cardBox=card();
         final TextView rb=tv(rainbowStatusText(),12,SUB,1);
         rainbowStatusTv=rb;
@@ -1943,13 +1969,6 @@ public class MainActivity extends Activity{
         ow.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(ow);
         cardBox.addView(menuDivider());
-        final TextView bk=tv(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"),12,SUB,1);
-        barikoiStatusTv=bk;
-        cardBox.addView(menuRow("Barikoi key",new View.OnClickListener(){
-            public void onClick(View v){ showBarikoiKeyDialog(bk); }}));
-        bk.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(bk);
-        cardBox.addView(menuDivider());
         final TextView xw=tv(xweatherStatusText(),12,SUB,1);
         xweatherStatusTv=xw;
         cardBox.addView(menuRow("Xweather Client ID",new View.OnClickListener(){
@@ -1958,21 +1977,32 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showXweatherDialog(xw,true); }}));
         xw.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(xw);
-        cardBox.addView(menuDivider());
+        page.addView(cardBox);
+        page.addView(sectionHeader("PLACE & GOOGLE"));
+        LinearLayout placeBox=card();
+        final TextView bk=tv(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"),12,SUB,1);
+        barikoiStatusTv=bk;
+        placeBox.addView(menuRow("Barikoi key",new View.OnClickListener(){
+            public void onClick(View v){ showBarikoiKeyDialog(bk); }}));
+        bk.setPadding(dp(4),0,0,dp(8));
+        placeBox.addView(bk);
+        placeBox.addView(menuDivider());
         final TextView gg=tv(googleStatusText(),12,SUB,1);
         googleStatusTv=gg;
-        cardBox.addView(menuRow("Google Demo Key",new View.OnClickListener(){
+        placeBox.addView(menuRow("Google Demo Key",new View.OnClickListener(){
             public void onClick(View v){ showGoogleKeyDialog(gg); }}));
         gg.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(gg);
-        cardBox.addView(menuDivider());
+        placeBox.addView(gg);
+        page.addView(placeBox);
+        page.addView(sectionHeader("SERVER"));
+        LinearLayout serverBox=card();
         final TextView pu=tv(pushStatusText(),12,SUB,1);
         pushStatusTv=pu;
-        cardBox.addView(menuRow("Server push token",new View.OnClickListener(){
+        serverBox.addView(menuRow("Server push token",new View.OnClickListener(){
             public void onClick(View v){ showPushDialog(pu); }}));
         pu.setPadding(dp(4),0,0,dp(8));
-        cardBox.addView(pu);
-        page.addView(cardBox);
+        serverBox.addView(pu);
+        page.addView(serverBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
         safeScroll.setVerticalScrollBarEnabled(false);

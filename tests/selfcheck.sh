@@ -270,11 +270,11 @@ echo "PASS v3.40 emergency/DO heartbeat wiring present"
 for pat in 'testScroll' 'buildTestPage()' 'openTest()' 'showPanel(testScroll)' \
            'selfTestScroll' 'buildSelfTestPage()' 'openSelfTest()' \
            'showPanel(selfTestScroll)' 'cardBox.addView(menuRow("Test"' \
-           'actionBox.addView(menuRow("Self-test"' \
-           'actionBox.addView(menuRow("Background test (remove)"' \
-           'actionBox.addView(menuRow("Notification settings"' \
-           'actionBox.addView(menuRow("Exact alarm settings"' \
-           'actionBox.addView(menuRow("Battery settings"'; do
+           'testsBox.addView(menuRow("Self-test"' \
+           'testsBox.addView(menuRow("Background test (remove)"' \
+           'phoneBox.addView(menuRow("Notification settings"' \
+           'phoneBox.addView(menuRow("Exact alarm settings"' \
+           'phoneBox.addView(menuRow("Battery settings"'; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL settings layout missing: $pat"; exit 1; }
 done
@@ -611,4 +611,8 @@ for pat in 'EmergencyCoordinator' 'emergWakeLock' 'setWakeMode' 'ACTION_STOP' 'm
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.72 emergency listener stack, no WifiLock"
+for pat in 'sectionHeader' 'ALERT SYSTEMS' 'EMERGENCY' 'PHONE SETTINGS' 'WEATHER API KEYS' 'PLACE & GOOGLE' 'BACKGROUND'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.73 settings serial missing: $pat"; exit 1; }
+done
+echo "PASS v3.73 premium serial settings groups"
 echo "ALL_SELFCHECKS_OK"
