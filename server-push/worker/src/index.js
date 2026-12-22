@@ -294,6 +294,7 @@ export default {
       // control push got no ack in ~3 min, resend same controlId.
       await maybeResendControl(env).catch(() => {});
       await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
+      await materializePushTest(env).catch(() => {}); // v3.89
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       let fast = false;
@@ -411,6 +412,7 @@ export default {
       if (url.pathname === "/delivery-stats") return deliveryStats(req, env);
       if (url.pathname === "/pending-test") return pendingTest(req, env);
       if (url.pathname === "/pending-test-delayed") return pendingTestDelayed(req, env);
+      if (url.pathname === "/push-test-delayed") return pushTestDelayed(req, env);
       if (url.pathname === "/sync") {
         if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
         return sync(req, env);
@@ -1016,6 +1018,104 @@ async function materializeDelayedPending() {
         eventId: d.alertId, ts: String(Date.now()) }, ttlSec: 3600 });
   } catch {}
   return true;
+}
+
+
+// POST /push-test-delayed (v3.89): device-auth, fixed template
+// only, delayMin 2|10|30 or {cancel:true}. One active test,
+// max 20 schedules/day. DO alarm (20s) + cron materialize:
+// companion notification (system shows/sounds) + data copy
+// type=push_test (app records delay; never BACKUP/Always-on).
+async function pushTestDelayed(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  let body = {};
+  try {
+    const text = await req.text();
+    if (text.length > 512) return json({ ok: false, error: "too large" }, 413);
+    if (text) body = JSON.parse(text);
+  } catch { return json({ ok: false, error: "bad json" }, 400); }
+  const now = Date.now();
+  let list = (await cacheGet("push-tests").catch(() => null)) || [];
+  if (!Array.isArray(list)) list = [];
+  list = list.filter(r => r && r.dueAt > now - 86400000);
+  if (body.cancel === true) {
+    list = list.map(r => r.status === "scheduled"
+      ? { ...r, status: "cancelled", cancelledAt: now } : r);
+    await cachePut("push-tests", list, 86400);
+    await cachePut("push-test", { status: "cancelled" }, 86400);
+    return json({ ok: true, cancelled: true });
+  }
+  const delays = body.sequence === true ? [2, 10, 30]
+    : [body.delayMin];
+  if (!delays.every(d => [2, 10, 30].includes(d)))
+    return json({ ok: false, error: "delayMin must be 2, 10 or 30" }, 400);
+  const active = list.filter(r => r.status === "scheduled" && r.dueAt > now);
+  if (active.length + delays.length > 3)
+    return json({ ok: false,
+      error: "max 3 tests scheduled, cancel first" }, 409);
+  const dayKey = "push-test-day/" + new Date().toISOString().slice(0, 10);
+  const used = (await cacheGet(dayKey).catch(() => null)) || { n: 0 };
+  if (used.n + delays.length > 30)
+    return json({ ok: false, error: "daily test limit 30 reached" }, 429);
+  await cachePut(dayKey, { n: used.n + delays.length }, 2 * 86400);
+  const recs = delays.map(delayMin => ({
+    testId: "pushtest-" + crypto.randomUUID(),
+    scheduledAt: now, dueAt: now + delayMin * 60000,
+    delayMin, status: "scheduled", attempts: 0 }));
+  list.push(...recs);
+  await cachePut("push-tests", list.slice(-10), 86400);
+  await cachePut("push-test", recs[recs.length - 1], 86400);
+  await ensureHeartbeat(env).catch(() => {});
+  return json({ ok: true, tests: recs.map(r => ({
+      testId: r.testId, scheduledAt: now, dueAt: r.dueAt,
+      delayMin: r.delayMin })),
+    testId: recs[0].testId, scheduledAt: now,
+    dueAt: recs[0].dueAt, delayMin: recs[0].delayMin });
+}
+async function materializePushTest(env) {
+  let list = (await cacheGet("push-tests").catch(() => null)) || [];
+  if (!Array.isArray(list) || !list.length) return false;
+  let changed = false, anyOk = false;
+  for (let i = 0; i < list.length; i++) {
+    const rec = list[i];
+    if (!rec || rec.status !== "scheduled" || rec.dueAt > Date.now())
+      continue;
+    const claim = { ...rec, status: "sending",
+      attempts: (rec.attempts || 0) + 1, claimAt: Date.now() };
+    list[i] = claim; changed = true;
+    await cachePut("push-tests", list, 86400); // claim before send
+    const sync = await cacheGet("sync").catch(() => null);
+    const token = (sync && sync.token) || (env && env.DEVICE_TOKEN);
+    const sentAt = Date.now();
+    const title = "Server push test (" + rec.delayMin + " min)";
+    const body = "TEST only. Delayed server push arrived. " +
+      "Open Instaweather Test page for delay result.";
+    const data = { type: "push_test", testId: rec.testId,
+      alertId: rec.testId, companion: "1", sev: "1",
+      title, body, dueAt: String(rec.dueAt),
+      sentAt: String(sentAt), ts: String(sentAt) };
+    let notifOk = false, dataOk = false;
+    if (env && token) {
+      const a = await sendPush(env, token, { title, body,
+        data: { ...data, track: "notif" }, tag: rec.testId,
+        priority: "HIGH", collapseKey: "push-test-notify-" + rec.delayMin,
+        ttlSec: 3600 }).catch(() => ({ ok: false }));
+      notifOk = !!a.ok;
+      const b = await sendPush(env, token, { data,
+        priority: "HIGH", collapseKey: "push-test-data-" + rec.delayMin,
+        ttlSec: 3600 }).catch(() => ({ ok: false }));
+      dataOk = !!b.ok;
+    }
+    const ok = notifOk || dataOk;
+    anyOk = anyOk || ok;
+    list[i] = { ...claim,
+      status: ok ? "sent" : (claim.attempts >= 3 ? "failed" : "scheduled"),
+      sentAt, notifOk, dataOk };
+    await cachePut("push-tests", list, 86400);
+  }
+  return anyOk;
 }
 
 // POST /ack: app confirms a control push. Auth x-app-secret must
@@ -3330,6 +3430,7 @@ export class HeartbeatDO {
     ENV = this.env;
     try { await cachePut("heartbeat", { at: Date.now() }, 3600); } catch {}
     try { await materializeDelayedPending(); } catch {} // v3.58
+    try { await materializePushTest(this.env); } catch {} // v3.89
     finally {
       try { await this.state.storage.setAlarm(Date.now() + 20000); }
       catch {} // cron (1 min) re-arms if this ever fails

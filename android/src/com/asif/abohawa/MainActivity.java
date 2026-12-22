@@ -174,7 +174,7 @@ public class MainActivity extends Activity{
     // Premium serial menu row: tiny dot, label, chevron, hairline divider.
     TextView menuRowLabel;
     TextView alwaysOnLabel;
-    TextView emergTestLabel, emergTestStatusTv;
+    TextView emergTestLabel, emergTestStatusTv, pushTestStatusTv;
     boolean pendingBusy=false;
     TextView emergPillTv; String emergPillNormal=""; boolean emergBase=false;
     LinearLayout menuRow(String text,View.OnClickListener click){
@@ -896,6 +896,10 @@ public class MainActivity extends Activity{
     void openChannelTest(){
         showPanel(channelScroll);
         refreshChannelStatus();
+    }
+    void refreshPushTest(){
+        if(pushTestStatusTv!=null)
+            pushTestStatusTv.setText(PushTest.statusLine(this));
     }
     void openPendingTest(){
         showPanel(pendingScroll);
@@ -1810,6 +1814,48 @@ public class MainActivity extends Activity{
         testsBox.addView(menuDivider());
         testsBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
+        testsBox.addView(menuDivider());
+        // v3.89 Server push delayed test 2/10/30 min + cancel
+        testsBox.addView(menuRow("Server push test ALL (2+10+30 min)",
+            new View.OnClickListener(){public void onClick(View v){
+                PushTest.scheduleSequenceAsync(MainActivity.this,
+                    new Runnable(){public void run(){
+                        runOnUiThread(new Runnable(){public void run(){
+                            refreshPushTest();
+                            showPopup(PushTest.statusLine(MainActivity.this));
+                        }});}});
+                showPopup("Scheduling 2+10+30 min push tests...");
+            }}));
+        testsBox.addView(menuDivider());
+        for(final int dm:new int[]{2,10,30}){
+            testsBox.addView(menuRow("Server push test ("+dm+" min)",
+                new View.OnClickListener(){public void onClick(View v){
+                    PushTest.scheduleAsync(MainActivity.this,dm,
+                        new Runnable(){public void run(){
+                            runOnUiThread(new Runnable(){public void run(){
+                                refreshPushTest();
+                                showPopup(PushTest.statusLine(MainActivity.this));
+                            }});}});
+                    showPopup("Scheduling "+dm+" min push test...");
+                }}));
+            testsBox.addView(menuDivider());
+        }
+        testsBox.addView(menuRow("Cancel all server push tests",
+            new View.OnClickListener(){public void onClick(View v){
+                PushTest.cancelAsync(MainActivity.this,
+                    new Runnable(){public void run(){
+                        runOnUiThread(new Runnable(){public void run(){
+                            refreshPushTest();
+                            showPopup("Push test cancelled.");
+                        }});}});
+            }}));
+        testsBox.addView(menuDivider());
+        pushTestStatusTv=tv(PushTest.statusLine(this),12,SUB,1);
+        pushTestStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        pushTestStatusTv.setLineSpacing(dp(4),1f);
+        pushTestStatusTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ refreshPushTest(); }});
+        testsBox.addView(pushTestStatusTv);
         testsBox.addView(menuDivider());
         testsBox.addView(menuRow("Sound test",new View.OnClickListener(){
             public void onClick(View v){ openSound(); }}));

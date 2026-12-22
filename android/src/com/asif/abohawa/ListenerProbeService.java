@@ -500,6 +500,10 @@ public class ListenerProbeService extends NotificationListenerService {
             if (!getPackageName().equals(sbn.getPackageName()))
                 return;
             SharedPreferences pr = prefs(getApplicationContext());
+            String tag = sbn.getTag();
+            if (tag != null && tag.startsWith("pushtest-"))
+                PushTest.recordShown(getApplicationContext(), tag,
+                    System.currentTimeMillis());
             pr.edit().putLong("listenerOwnNotifAt",
                     System.currentTimeMillis())
                 .putLong("listenerOwnNotifCount",

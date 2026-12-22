@@ -734,4 +734,8 @@ echo "PASS v3.87 server primary app backup"
 grep -qF 'companion' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.88 companion app"; exit 1; }
 for pat in 'buildNotificationMessage_' 'channel_id' 'control-notify' 'companion'; do grep -qF "$pat" server-push/apps-script-watchdog/Code.gs || { echo "FAIL v3.88 apps script $pat"; exit 1; }; done
 echo "PASS v3.88 watchdog notification companion"
+# v3.89 server push delayed test
+for pat in 'push-test-delayed' 'materializePushTest' 'push_test'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.89 worker $pat"; exit 1; }; done
+for pat in 'class PushTest' 'Server push test' 'push_test'; do grep -rqF "$pat" android/src/ || { echo "FAIL v3.89 app $pat"; exit 1; }; done
+echo "PASS v3.89 server push delayed test"
 echo "ALL_SELFCHECKS_OK"

@@ -732,6 +732,21 @@ public class PushReceiver extends BroadcastReceiver {
                 PendingAlerts.prefetchAsync(ctx);
                 return;
             }
+            // v3.89 push_test: record delay only. System
+            // companion shows/sounds; never BACKUP/Always-on,
+            // never weather dedupe, no second app notification.
+            if (normType.equals("push_test")) {
+                long dueAt = 0, sentAt = 0;
+                try { dueAt = Long.parseLong(firstOf(intent, "dueAt")); }
+                catch (Exception ignored) {}
+                try { sentAt = Long.parseLong(firstOf(intent, "sentAt", "ts")); }
+                catch (Exception ignored) {}
+                PushTest.recordReceived(ctx,
+                    firstOf(intent, "testId", "alertId"),
+                    dueAt, sentAt, now);
+                prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
+                return;
+            }
             // v3.56 push wake: any push jagale pending flush too
             // (dedupe by alertId, shown alert never repeats).
             PendingAlerts.flushAsync(ctx, "push wake");

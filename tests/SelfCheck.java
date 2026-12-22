@@ -962,6 +962,12 @@ public class SelfCheck{
         ok((Boolean)pd.invoke(null,pt0,pt0+60*60*1000L),"proof due 1h v3.84");
         ok(!(Boolean)pd.invoke(null,pt0,pt0+4*3600*1000L),"proof expired 4h v3.84");
 
+        Class<?> pt=Class.forName("com.asif.abohawa.PushTest");
+        Method vd=pt.getDeclaredMethod("verdict",long.class,long.class,long.class);
+        vd.setAccessible(true);
+        ok(((String)vd.invoke(null,100000L,130000L,130000L)).startsWith("PASS"),"push test PASS v3.89");
+        ok(((String)vd.invoke(null,100000L,220000L,220000L)).startsWith("LATE"),"push test LATE v3.89");
+        ok(((String)vd.invoke(null,100000L,0L,500000L)).startsWith("FAIL"),"push test FAIL v3.89");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
