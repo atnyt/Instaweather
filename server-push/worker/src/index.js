@@ -43,6 +43,16 @@
 //                    rotation the app sends the OLD token in the
 //                    header and the NEW token in the body.
 //
+// FCM priority: HIGH only sev2/sev3 alerts + server_down; NORMAL
+// for loc/pending_wake/sev1/server_ok/test. collapse_key on loc
+// ("loc") and control pushes ("control"). Unacked pending alerts
+// repush: sev3 at +10/+30 min, sev2 once at +30 min (test keys
+// excluded). Main source (Open-Meteo) failing 2 checks in a row =
+// one sev2 source_down alert + healthchecks /fail ping; recovery
+// sends a sev1 source_ok notice. Open-Meteo calls are counted in
+// the quota ledger (10,000/day): blend lightens to 3 models at
+// >=90% and skips at >=100%; the main call is never stopped.
+//
 // Control state: D1/Cache key "control-last" {controlId, type, ts,
 // title, body, ackedAt, attempts, lastSentAt, lastAttemptAt}
 // (attempts = FCM-accepted sends), shared with the watchdog worker
@@ -76,6 +86,11 @@ const QUOTA = {
   openweather: { cap: 45000, period: "month", essential: false },
   xweather:    { cap: 1350,  period: "month", essential: true },
   google:      { cap: 45,    period: "day",   essential: false },
+  // openmeteo free 10,000/day: COUNTED only (ledgerCount), never
+  // ledgerAllow-gated, so the main call can never be stopped by
+  // the guard. At >=90% the 9-model blend lightens to 3 models,
+  // at >=100% blend skips; main + route + AQI keep counting.
+  openmeteo:   { cap: 10000, period: "day",   essential: true },
 };
 const QUOTA_GUARD = 0.9;
 // Control push (server_down/server_ok) — keep in sync with
@@ -98,6 +113,8 @@ export default {
       // Backup ack-resender (watchdog is primary, every 10s): if a
       // control push got no ack in ~3 min, resend same controlId.
       await maybeResendControl(env).catch(() => {});
+      // Unacked sev2/sev3 pending repush (+10/+30, +30) each minute.
+      await maybeRepushPending(env).catch(() => {});
       await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
@@ -122,12 +139,16 @@ export default {
         if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
       }
       if (due) {
-        try { await runCheck(env, fast); }
+        // Success ping only when the check actually ran with the
+        // main source up; otherwise it would clear a source-down
+        // /fail ping (or mask a crashed check) at healthchecks.
+        let ok = false;
+        try { ok = await runCheck(env, fast) !== false; }
         catch (e) {
           await saveLastRun(Date.now(), { runCheck: "err:" +
             String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
         }
-        await pingHealth(env);
+        if (ok) await pingHealth(env);
       }
     })().catch(() => {}));
   },
@@ -225,6 +246,7 @@ async function health(env) {
     // Last server_down/server_ok control + ack state (no token).
     control: controlSummary(await cacheGet("control-last").catch(() => null)),
     pendingCount: (await pendingRows().catch(() => [])).length,
+    sourceDown: await cacheGet("source-down").catch(() => null),
     riskMode: await cacheGet("riskmode").catch(() => null),
     quota,
     configured: {
@@ -409,28 +431,40 @@ async function alertControl(req, env, down) {
 function pendingExpiryMs(sev) {
   return (sev >= 3 ? 6 : sev === 2 ? 3 : 1) * 3600 * 1000;
 }
+let pendingReady = false;
 async function pendingInit() {
   if (!ENV || !ENV.DB) return false;
+  if (pendingReady) return true;
   await dbInit();
   await ENV.DB.prepare(
     "CREATE TABLE IF NOT EXISTS pending_alerts (" +
     "alertId TEXT PRIMARY KEY, key TEXT, title TEXT, body TEXT," +
     " sev INTEGER, createdAt INTEGER, expiresAt INTEGER, ackedAt INTEGER)"
   ).run();
+  // Migration-safe: ADD COLUMN throws if it already exists.
+  for (const col of ["repushCount INTEGER", "lastPushAt INTEGER"]) {
+    try {
+      await ENV.DB.prepare(
+        "ALTER TABLE pending_alerts ADD COLUMN " + col).run();
+    } catch {}
+  }
+  pendingReady = true;
   return true;
 }
 async function pendingStore(a) {
   const now = Date.now();
   const row = { ...a, createdAt: a.createdAt || now,
-    expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1) };
+    expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1),
+    repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null };
   if (await pendingInit().catch(() => false)) {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     await ENV.DB.prepare(
-      "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt)" +
-      " VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(alertId) DO NOTHING")
+      "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt)" +
+      " VALUES (?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(alertId) DO NOTHING")
       .bind(row.alertId, row.key || "", row.title || "", row.body || "",
-        row.sev || 1, row.createdAt, row.expiresAt).run();
+        row.sev || 1, row.createdAt, row.expiresAt,
+        row.repushCount, row.lastPushAt).run();
     // Cap 20 newest unacked.
     await ENV.DB.prepare(
       "DELETE FROM pending_alerts WHERE ackedAt IS NULL AND alertId NOT IN" +
@@ -451,13 +485,14 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
     return (r && r.results) || [];
   }
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
-  return list.filter(x => x.expiresAt > now);
+  return list.filter(x => x.expiresAt > now)
+    .map(x => ({ repushCount: 0, lastPushAt: null, ...x }));
 }
 async function pendingAck(alertId) {
   if (await pendingInit().catch(() => false)) {
@@ -471,6 +506,81 @@ async function pendingAck(alertId) {
   if (kept.length === list.length) return false;
   await cachePut("pending-list", kept, 7 * 24 * 3600);
   return true;
+}
+// Unacked repush: sev3 at +10 and +30 min, sev2 once at +30 min,
+// sev1 never. Claim-before-send (conditional UPDATE on the old
+// repushCount) so overlapping crons cannot double-send; a failed
+// send rolls the count back but keeps lastPushAt, spacing the
+// retry >=5 min. Test pendings are never repushed (they exist to
+// prove the no-push app-open flush).
+async function pendingClaimRepush(alertId, from, to, now) {
+  if (await pendingInit().catch(() => false)) {
+    const r = await ENV.DB.prepare(
+      "UPDATE pending_alerts SET repushCount = ?, lastPushAt = ?" +
+      " WHERE alertId = ? AND ackedAt IS NULL" +
+      " AND COALESCE(repushCount, 0) = ?")
+      .bind(to, now, alertId, from).run();
+    return !!(r && r.meta && r.meta.changes === 1);
+  }
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  const x = list.find(v => v.alertId === alertId);
+  if (!x || (x.repushCount || 0) !== from) return false;
+  x.repushCount = to; x.lastPushAt = now;
+  await cachePut("pending-list", list, 7 * 24 * 3600);
+  return true;
+}
+async function pendingUnclaimRepush(alertId, claimed, backTo) {
+  if (await pendingInit().catch(() => false)) {
+    await ENV.DB.prepare(
+      "UPDATE pending_alerts SET repushCount = ?" +
+      " WHERE alertId = ? AND ackedAt IS NULL AND repushCount = ?")
+      .bind(backTo, alertId, claimed).run();
+    return;
+  }
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  const x = list.find(v => v.alertId === alertId);
+  if (x && x.repushCount === claimed) {
+    x.repushCount = backTo;
+    await cachePut("pending-list", list, 7 * 24 * 3600);
+  }
+}
+async function maybeRepushPending(env) {
+  const now = Date.now();
+  const rows = await pendingRows().catch(() => []);
+  if (!rows.length) return { repushed: 0 };
+  const sync = await cacheGet("sync").catch(() => null);
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  if (!token) return { repushed: 0 };
+  let n = 0;
+  for (const row of rows) {
+    if ((row.sev || 1) < 2) continue;
+    if (row.key === "pending_test" ||
+        row.key === "pending_delayed_test") continue;
+    const age = now - row.createdAt;
+    // Stage reached by age; a late first check sends once and
+    // jumps straight to that stage (no back-to-back duplicates).
+    const stage = row.sev >= 3
+      ? (age >= 30 * 60 * 1000 ? 2 : age >= 10 * 60 * 1000 ? 1 : 0)
+      : (age >= 30 * 60 * 1000 ? 1 : 0);
+    const done = row.repushCount || 0;
+    if (!stage || done >= stage) continue;
+    if (row.lastPushAt && now - row.lastPushAt < 5 * 60 * 1000) continue;
+    if (!(await pendingClaimRepush(row.alertId, done, stage, now)
+        .catch(() => false))) continue;
+    const r = await sendPush(env, token, {
+      title: row.title, body: row.body,
+      ttlSec: Math.max(60, Math.floor((row.expiresAt - now) / 1000)),
+      data: { type: "alert", alertId: row.alertId, key: row.key || "",
+        keys: row.key || "", sev: String(row.sev), title: row.title,
+        body: row.body, ts: String(row.createdAt),
+        repush: String(stage) },
+      tag: row.key || "instaweather",
+    }).catch(() => ({ ok: false }));
+    if (r.ok) n++;
+    else await pendingUnclaimRepush(row.alertId, stage, done)
+      .catch(() => {});
+  }
+  return { repushed: n };
 }
 async function deviceAuthed(req, env) {
   const stored = await cacheGet("sync");
@@ -702,14 +812,34 @@ async function runCheck(env, fast) {
   // Fast risk mode (1 min): main only, blend skipped (9 calls
   // saved per fast run); tiered sources stay cached.
   if (fast) sources.fastRisk = true;
+  // Open-Meteo ledger guard: count main+blend attempts in one
+  // increment before the parallel fetch (no RMW race). >=90% of
+  // 10,000/day: blend lightens 9 -> 3 models; >=100%: blend
+  // skips. The main call is NEVER stopped by the guard. AQI and
+  // route calls count themselves in fetchAqi/routeAlerts.
+  const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
+  const blendModels = fast || omUsed >= QUOTA.openmeteo.cap ? null
+    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD
+      ? MODELS.slice(0, 3) : MODELS;
+  if (blendModels && blendModels.length < MODELS.length)
+    sources.blendLightened = blendModels.length;
+  await ledgerCount("openmeteo",
+    1 + (blendModels ? blendModels.length : 0)).catch(() => 0);
+  sources.openMeteoCallsToday = omUsed + 1 +
+    (blendModels ? blendModels.length : 0);
   const [main, blend, aqi] = await Promise.all([
     fetchMain(lat, lon).catch(() => null),
-    fast ? Promise.resolve(null) : fetchBlend(lat, lon).catch(() => null),
+    blendModels ? fetchBlend(lat, lon, blendModels).catch(() => null)
+      : Promise.resolve(null),
     tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
   ]);
   sources.openMeteo = main ? "ok" : "err";
-  sources.blend = fast ? "skipped-fast" : (blend ? "ok" : "err");
-  if (!main) { await saveLastRun(now, sources, []); return; }
+  sources.blend = fast ? "skipped-fast"
+    : !blendModels ? "skipped-quota" : (blend ? "ok" : "err");
+  // Source-down episode: 2 consecutive main failures -> one sev2
+  // alert + healthchecks /fail; first success after -> recovery.
+  await noteMainSource(env, !!main, token, place, now).catch(() => {});
+  if (!main) { await saveLastRun(now, sources, []); return false; }
 
   let { temp, feels, code, precip, gust, cloudCover } = main;
   if (blend) {
@@ -874,7 +1004,7 @@ async function runCheck(env, fast) {
     // Pending first: even if this push never arrives (screen
     // off / frozen), app open flushes it until expiry/ack.
     await pendingStore({ alertId, key: fresh[0].key, title, body,
-      sev: maxSev, createdAt: now }).catch(() => {});
+      sev: maxSev, createdAt: now, lastPushAt: now }).catch(() => {});
     const r = await sendPush(env, token, {
       title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
       data: { type: "alert", alertId, key: fresh[0].key,
@@ -931,6 +1061,68 @@ async function runCheck(env, fast) {
     await cachePut("riskmode", { until: 0 }, 60).catch(() => {});
   }
   await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
+  return true;
+}
+
+// Main-source episode tracker (kv "source-down" {fails, alertedAt,
+// alertId}). State is written BEFORE the alert push so a crash or
+// overlapping cron cannot re-alert the same episode; the pending
+// store + sev2 repush cover a push that never arrives. Recovery
+// acks the source_down pending so it is not repushed after the
+// source is back. kv read-modify-write is not atomic: two truly
+// simultaneous runChecks could double-count a failure (cron runs
+// are 1 min apart, main fetch times out at 9s, so overlap is not
+// expected in practice).
+async function noteMainSource(env, ok, token, place, now) {
+  const st = (await cacheGet("source-down").catch(() => null)) ||
+    { fails: 0 };
+  if (ok) {
+    if (st.alertedAt) {
+      const alertId = "source-ok-" + now.toString(36);
+      const title = "Weather source back";
+      const body = "Open-Meteo is answering again. " +
+        `Server weather checks are normal.\n${place}`;
+      await pendingStore({ alertId, key: "source_ok", title, body,
+        sev: 1, createdAt: now, lastPushAt: now }).catch(() => {});
+      if (st.alertId) await pendingAck(st.alertId).catch(() => {});
+      await cachePut("source-down", { fails: 0, at: now },
+        7 * 24 * 3600).catch(() => {});
+      if (token) await sendPush(env, token, {
+        title, body, ttlSec: 3600,
+        data: { type: "alert", alertId, key: "source_ok",
+          keys: "source_ok", sev: "1", title, body, ts: String(now) },
+        tag: "source_ok",
+      }).catch(() => {});
+    } else if (st.fails) {
+      await cachePut("source-down", { fails: 0, at: now },
+        7 * 24 * 3600).catch(() => {});
+    }
+    return;
+  }
+  const fails = (st.fails || 0) + 1;
+  const next = { ...st, fails, at: now };
+  const alertNow = fails >= 2 && !st.alertedAt;
+  let alertId = null, title = null, body = null;
+  if (alertNow) {
+    alertId = "source-down-" + now.toString(36);
+    title = "Weather source problem";
+    body = `Main weather source (Open-Meteo) failed ${fails} ` +
+      "checks in a row. Server alerts may be delayed until it " +
+      `recovers.\n${place}`;
+    next.alertedAt = now;
+    next.alertId = alertId;
+  }
+  await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
+  if (!alertNow) return;
+  await pendingStore({ alertId, key: "source_down", title, body,
+    sev: 2, createdAt: now, lastPushAt: now }).catch(() => {});
+  if (token) await sendPush(env, token, {
+    title, body, ttlSec: pendingExpiryMs(2) / 1000,
+    data: { type: "alert", alertId, key: "source_down",
+      keys: "source_down", sev: "2", title, body, ts: String(now) },
+    tag: "source_down",
+  }).catch(() => {});
+  await pingHealthFail(env).catch(() => {});
 }
 
 async function saveLastRun(now, sources, alertKeys, extra) {
@@ -959,6 +1151,7 @@ async function routeAlerts(sync, now, prev) {
       "&current=temperature_2m,weather_code,precipitation,wind_gusts_10m" +
       "&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m" +
       "&timezone=Asia%2FDhaka&forecast_days=2";
+    await ledgerCount("openmeteo", 1).catch(() => 0);
     const root = await fetchJson(u).catch(() => null);
     if (!root || !root.current) continue;
     const cur = root.current, h = root.hourly || {};
@@ -1072,8 +1265,9 @@ function aggregates(main, now) {
     minutelyRain, minutelyProbNext };
 }
 
-async function fetchBlend(lat, lon) {
-  const results = await Promise.all(MODELS.map(async m => {
+async function fetchBlend(lat, lon, models) {
+  const list = models && models.length ? models : MODELS;
+  const results = await Promise.all(list.map(async m => {
     try {
       const u = "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
         "&longitude=" + lon +
@@ -1112,6 +1306,7 @@ async function fetchBlend(lat, lon) {
 }
 
 async function fetchAqi(lat, lon) {
+  await ledgerCount("openmeteo", 1).catch(() => 0);
   const u = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" +
     lat + "&longitude=" + lon + "&current=pm2_5,us_aqi&timezone=Asia%2FDhaka";
   const cur = (await fetchJson(u)).current;
@@ -1449,6 +1644,27 @@ async function ledgerAllow(name) {
     40 * 24 * 3600);
   return true;
 }
+// Count-only ledger access (Open-Meteo): increments by n and
+// returns the period total; never blocks the caller. Same
+// "ledger/<name>/<period>" kv row as ledgerAllow, so /health
+// quotaReport picks it up unchanged.
+async function ledgerUsed(name) {
+  const q = QUOTA[name];
+  if (!q) return 0;
+  const cur = await cacheGet("ledger/" + name + "/" +
+    quotaPeriod(q.period));
+  return cur ? cur.n || 0 : 0;
+}
+async function ledgerCount(name, n) {
+  const q = QUOTA[name];
+  if (!q || !n) return 0;
+  const key = "ledger/" + name + "/" + quotaPeriod(q.period);
+  const cur = await cacheGet(key);
+  const total = (cur ? cur.n || 0 : 0) + n;
+  await cachePut(key, { n: total, since: (cur && cur.since) || Date.now() },
+    40 * 24 * 3600);
+  return total;
+}
 function quotaPeriod(kind, nowMs) {
   const iso = new Date(nowMs || Date.now()).toISOString();
   return kind === "day" ? iso.slice(0, 10) : iso.slice(0, 7);
@@ -1509,6 +1725,25 @@ async function pingHealth(env) {
       7 * 24 * 3600).catch(() => {});
   }
 }
+// healthchecks.io fail signal for a source-down episode: GET
+// <ping-url>/fail (URL itself is never logged or returned).
+async function pingHealthFail(env) {
+  const hc = env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL;
+  if (!hc) return;
+  const base = hc.replace(/\/+$/, "");
+  const failUrl = base.endsWith("/fail") ? base : base + "/fail";
+  try {
+    const r = await fetch(failUrl,
+      { method: "GET", signal: AbortSignal.timeout(5000) });
+    await cachePut("healthcheck-last",
+      { at: Date.now(), status: r.status, fail: true }, 7 * 24 * 3600);
+  } catch (e) {
+    await cachePut("healthcheck-last",
+      { at: Date.now(), status: 0, fail: true,
+        error: String(e && e.message || e).slice(0, 80) },
+      7 * 24 * 3600).catch(() => {});
+  }
+}
 let dbReady = false;
 async function dbInit() {
   if (dbReady || !ENV || !ENV.DB) return;
@@ -1559,9 +1794,25 @@ async function sendPush(env, token, msg) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "FCM secrets not set" };
   const access = await getAccessToken(env);
-  const message = { token, data: msg.data || {},
-    android: { priority: "HIGH",
-      ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s" } };
+  // Priority split: HIGH only sev2/sev3 alerts and server_down;
+  // NORMAL for loc, pending_wake, sev1, server_ok, test (a NORMAL
+  // data push may wait for the next device wake — intended for
+  // non-urgent wakes, saves the HIGH quota for real alerts).
+  // collapse_key: only the newest loc / control push is kept by
+  // FCM while the device is offline. msg.priority / msg.collapseKey
+  // override the derivation when a caller needs to force it.
+  const data = msg.data || {};
+  const sev = parseInt(data.sev, 10);
+  const high = msg.priority ? msg.priority === "HIGH"
+    : data.type === "server_down" || sev >= 2;
+  const collapseKey = msg.collapseKey ||
+    (data.type === "loc" ? "loc"
+      : (data.type === "server_down" || data.type === "server_ok")
+        ? "control" : null);
+  const message = { token, data,
+    android: { priority: high ? "HIGH" : "NORMAL",
+      ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s",
+      ...(collapseKey ? { collapse_key: collapseKey } : {}) } };
   if (msg.title) {
     message.notification = { title: msg.title, body: msg.body };
     message.android.notification = { channel_id: "alerts", sound: "default",

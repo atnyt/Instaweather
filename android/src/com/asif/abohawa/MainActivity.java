@@ -1548,7 +1548,7 @@ public class MainActivity extends Activity{
     LinearLayout toggleRow(final String label,final String prefKey){
         SharedPreferences pr=getSharedPreferences(
             WeatherEngine.PREFS,MODE_PRIVATE);
-        boolean on=pr.getBoolean(prefKey,true);
+        boolean on=pr.getBoolean(prefKey,!"emergMinVolume".equals(prefKey));
         final LinearLayout r=new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -1567,7 +1567,7 @@ public class MainActivity extends Activity{
             public void onClick(View v){
                 SharedPreferences pr2=getSharedPreferences(
                     WeatherEngine.PREFS,MODE_PRIVATE);
-                boolean now=!pr2.getBoolean(prefKey,true);
+                boolean now=!pr2.getBoolean(prefKey,!"emergMinVolume".equals(prefKey));
                 pr2.edit().putBoolean(prefKey,now).apply();
                 t.setText(label+": "+(now?"ON":"OFF"));
                 sw.setText(now?"\u25CF ON":"\u25CB OFF");
@@ -1625,7 +1625,6 @@ public class MainActivity extends Activity{
         page.addView(sectionHeader("EMERGENCY"));
         LinearLayout emergBox=card();
         emergBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
-        actionBox.addView(menuDivider());
         emergBox.addView(menuDivider());
         emergBox.addView(menuRow("DND access settings",new View.OnClickListener(){
             public void onClick(View v){
@@ -1634,9 +1633,6 @@ public class MainActivity extends Activity{
                     .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); }
                 catch(Exception e){ showPopup("DND settings khula gelo na"); }
             }}));
-        emergBox.addView(menuDivider());
-        emergBox.addView(menuRow("Sound test",new View.OnClickListener(){
-            public void onClick(View v){ openSound(); }}));
         page.addView(emergBox);
         page.addView(sectionHeader("TESTS"));
         LinearLayout testsBox=card();
@@ -1687,7 +1683,7 @@ public class MainActivity extends Activity{
         testsBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
         testsBox.addView(menuDivider());
-        actionBox.addView(menuRow("Sound test",new View.OnClickListener(){
+        testsBox.addView(menuRow("Sound test",new View.OnClickListener(){
             public void onClick(View v){ openSound(); }}));
         testsBox.addView(menuDivider());
         page.addView(testsBox);
@@ -1748,14 +1744,6 @@ public class MainActivity extends Activity{
                 refreshSoundStatus();
             }});
         page.addView(play);
-        Button playAlarm=btn("Play (alarm)");
-        playAlarm.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){
-                boolean ok=DirectSound.play(MainActivity.this,3);
-                showPopup(ok?"Playing (alarm)":"Sound failed");
-                refreshSoundStatus();
-            }});
-        page.addView(playAlarm);
         Button pause=btn("Pause");
         pause.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){

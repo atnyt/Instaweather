@@ -83,6 +83,7 @@ public class NetJobService extends JobService{
 
     public boolean onStartJob(final JobParameters params){
         PendingAlerts.ensureRegistered(this);
+        try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
         final int gen=++jobGen;
         final Context app=getApplicationContext();
         new Thread(new Runnable(){public void run(){

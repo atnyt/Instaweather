@@ -47,7 +47,7 @@ public class EmergencyCoordinator {
         return Math.max(vol, floor);
     }
     static boolean heartbeatStalePure(long heartbeatAt, long now) {
-        return heartbeatAt > 0 && now - heartbeatAt > 90 * 1000L;
+        return heartbeatAt <= 0 || now - heartbeatAt > 90 * 1000L;
     }
 
     public static synchronized void onSev3(Context ctx,
@@ -149,7 +149,7 @@ public class EmergencyCoordinator {
     }
 
     static boolean minVolumeEnabled(Context ctx) {
-        return prefs(ctx).getBoolean("emergMinVolume", true);
+        return prefs(ctx).getBoolean("emergMinVolume", false);
     }
 
     // DND sotti status: policy access grant, channel bypass,
@@ -176,7 +176,11 @@ public class EmergencyCoordinator {
                 AudioManager.STREAM_ALARM) : -1;
             int max = am != null ? am.getStreamMaxVolume(
                 AudioManager.STREAM_ALARM) : -1;
-            return "DND: " + (filter == 1 ? "off" : "ON")
+            String fname = filter==1?"off":filter==2?"priority-only":filter==3?"total-silence":filter==4?"alarms-only":"unknown";
+            String verdict = filter==3 ? "sev3 sound may be blocked (total silence)"
+                : (vol==0 && !minVolumeEnabled(app)) ? "sev3 silent (alarm volume 0, min volume OFF - your choice)"
+                : "sev3 sound will play at your alarm volume";
+            return "DND: " + fname + " - " + verdict + "\nDND detail: "
                 + ", policy access " + (policy ? "GRANTED" : "not granted")
                 + ", emergency channel bypass "
                 + (bypass ? "yes" : "no")

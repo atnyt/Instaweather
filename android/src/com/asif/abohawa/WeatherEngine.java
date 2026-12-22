@@ -790,6 +790,9 @@ public class WeatherEngine {
         return notifyAlertSev(ctx,title,body,id,1);
     }
     public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev){
+        return notifyAlertSev(ctx,title,body,id,sev,null);
+    }
+    public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev,String canonicalId){
         try{
         boolean emerg=sev>=3;
         ensureDirectChannels(ctx);
@@ -820,7 +823,7 @@ public class WeatherEngine {
             return true; // already buzzed once, duplicate sunno
         if(notifBlocked){
             if(!emerg) return false;
-            EmergencyCoordinator.onSev3(ctx,hash,"blocked-notif");
+            EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
                 String.valueOf(nowMs)).apply();
             boolean ok=DirectSound.play(ctx,sev);
@@ -830,7 +833,7 @@ public class WeatherEngine {
         }
         // v3.72 central sev3 window: sob path (push/local/
         // pending-prefetch/offline queue) ekhanei ashe.
-        if(emerg) EmergencyCoordinator.onSev3(ctx,hash,"notify");
+        if(emerg) EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"notify");
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if(emerg) i.putExtra("emergency_ack",true);

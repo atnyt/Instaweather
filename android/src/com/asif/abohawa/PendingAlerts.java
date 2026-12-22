@@ -54,8 +54,8 @@ public class PendingAlerts {
     static boolean holdEligible(int sev, boolean hold,
             boolean screenOn, long queuedAt, long now,
             boolean screenOffSoundOn) {
-        if (screenOffSoundOn) return true;
-        return holdEligible(sev, hold, screenOn, queuedAt, now);
+        if (screenOffSoundOn || sev >= 3 || screenOn) return true;
+        return !hold; // OFF absolute: sev1/2 wait for screen-on
     }
     static boolean screenOffSoundOn(Context ctx) {
         return prefs(ctx).getBoolean("sysScreenOffSound", true);
@@ -131,6 +131,8 @@ public class PendingAlerts {
         return now - lastScreenFlushAt >= 3 * 1000L;
     }
     static void onScreenOn(final Context app, String action) {
+        try { EmergencyCoordinator.maybeRebind(app); } catch (Exception ignored) {}
+        try { prefs(app).edit().putLong("listenerScreenOnAt", System.currentTimeMillis()).apply(); } catch (Exception ignored) {}
         // v3.69 toggle OFF: hudai run waste na.
         if (!prefs(app).getBoolean("sysScreenOn", true)) return;
         // v3.59 local instant: screen khullei alert, server
@@ -307,7 +309,8 @@ public class PendingAlerts {
         int shown = 0;
         long now = System.currentTimeMillis();
         try {
-            shown += flushLocal(app, now, true);
+            android.os.PowerManager pm=(android.os.PowerManager)app.getSystemService(Context.POWER_SERVICE);
+            shown += flushLocal(app, now, pm!=null&&pm.isInteractive());
             return shown + flushServer(app, why, true);
         } catch (Exception e) { return shown; }
     }
@@ -461,6 +464,7 @@ public class PendingAlerts {
     // queue while screen off, hold sev1/2 for screen-on.
     // Returns true when the server answered (backoff reset).
     static boolean prefetch(Context app) {
+        if (!prefs(app).getBoolean("sysPrefetch", true)) return true;
         boolean[] ok = new boolean[1];
         flushServerHoldOk(app, "prefetch", true,
             prefetchHold(screenOffSoundOn(app)), ok);
@@ -604,9 +608,7 @@ public class PendingAlerts {
                     if (holdEligible(sev,
                             a.optBoolean("hold", false),
                             screenOn, queuedAt, now,
-                            screenOffSoundOn(app)
-                                || EmergencyCoordinator
-                                    .isWindowOpen(app))) claim.add(a);
+screenOffSoundOn(app))) claim.add(a);
                     else keep.put(a);
                 }
                 if (claim.isEmpty()) {
@@ -624,7 +626,7 @@ public class PendingAlerts {
                     boolean delivered = WeatherEngine.notifyAlertSev(
                         app, a.optString("title", "Instaweather"),
                         a.optString("body", ""),
-                        a.optInt("nid", 1098), sev);
+                        a.optInt("nid", 1098), sev, alertId);
                     if (delivered) {
                         shown++;
                         prefs(app).edit().putLong("diagNotifyAt",

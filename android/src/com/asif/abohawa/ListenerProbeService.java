@@ -123,33 +123,7 @@ public class ListenerProbeService extends NotificationListenerService {
             .putLong("listenerConnectedAt",
                 System.currentTimeMillis())
             .putBoolean("listenerConnected", true).apply();
-        // Screen-on ear inside the listener process anchor.
-        try {
-            if (screenReceiver == null) {
-                screenReceiver = new BroadcastReceiver() {
-                    @Override public void onReceive(Context c,
-                            Intent i) {
-                        String a = i.getAction();
-                        if (Intent.ACTION_SCREEN_ON.equals(a)
-                                || Intent.ACTION_USER_PRESENT
-                                    .equals(a)) {
-                            prefs(app).edit().putLong(
-                                "listenerScreenOnAt",
-                                System.currentTimeMillis())
-                                .putString("listenerScreenOnAction",
-                                    a).apply();
-                            // Pending flush at screen-on, no
-                            // stale gate (same path as v3.56).
-                            PendingAlerts.onScreenOn(app, a);
-                        }
-                    }
-                };
-                IntentFilter f = new IntentFilter();
-                f.addAction(Intent.ACTION_SCREEN_ON);
-                f.addAction(Intent.ACTION_USER_PRESENT);
-                registerReceiver(screenReceiver, f);
-            }
-        } catch (Exception ignored) {}
+        // Single screen-on receiver lives in PendingAlerts.
         try { PendingAlerts.ensureRegistered(app); }
         catch (Exception ignored) {}
         startHeartbeat(app);
@@ -275,9 +249,7 @@ public class ListenerProbeService extends NotificationListenerService {
 
     private void maybeOffscreenCheck(final Context app) {
         try {
-            if (!prefs(app).getBoolean("sysScreenOff", true)
-                    && !EmergencyCoordinator.isWindowOpen(app)
-                    && !ServerWatch.isServerDown(app)) return;
+            if (!prefs(app).getBoolean("sysScreenOff", true)) return; // OFF absolute
             if (offscreenChecking) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -362,9 +334,7 @@ public class ListenerProbeService extends NotificationListenerService {
     private boolean prefetching = false;
     private void maybePrefetch(final Context app) {
         try {
-            if (!prefs(app).getBoolean("sysPrefetch", true)
-                    && !EmergencyCoordinator.isWindowOpen(app)
-                    && !ServerWatch.isServerDown(app)) return;
+            if (!prefs(app).getBoolean("sysPrefetch", true)) return; // OFF absolute
             if (prefetching) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);

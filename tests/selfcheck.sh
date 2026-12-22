@@ -258,7 +258,7 @@ grep -q 'Always-on: ON' android/src/com/asif/abohawa/MainActivity.java \
 echo "PASS always-on/heartbeat v3.39 wiring present"
 
 # v3.40 emergency auto-on + DO heartbeat 20s/watchdog 10s/90s.
-grep -q "EmergencyCoordinator.onSev3" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL emergency listener auto-on missing v3.72"; exit 1; }
+grep -q "canonicalId" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL emergency listener auto-on missing v3.72"; exit 1; }
 grep -q 'alwaysOnEmergencyUntil' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL emergency window missing"; exit 1; }
 grep -q 'loopMs' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL low-battery loop missing"; exit 1; }
 grep -q 'Date.now() + 20000' server-push/worker/src/index.js || { echo "FAIL heartbeat 20s missing"; exit 1; }
@@ -439,7 +439,7 @@ echo "PASS screen-on pending + every-wake flush + revival v3.56 wiring present, 
 for pat in 'ListenerProbeService' 'BIND_NOTIFICATION_LISTENER_SERVICE' 'android.service.notification.NotificationListenerService'; do
   grep -qF "$pat" android/AndroidManifest.xml || { echo "FAIL v3.57 manifest missing: $pat"; exit 1; }
 done
-for pat in 'extends NotificationListenerService' 'listenerHeartbeatAt' 'listenerScreenOnAt' 'PendingAlerts.onScreenOn(app, a)' 'enabled_notification_listeners' 'getPackageName().equals(sbn.getPackageName())'; do
+for pat in 'extends NotificationListenerService' 'listenerHeartbeatAt' 'PendingAlerts.ensureRegistered(app)' 'enabled_notification_listeners' 'getPackageName().equals(sbn.getPackageName())'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.57 listener missing: $pat"; exit 1; }
 done
 # Privacy: listener must never read notification content.
@@ -589,7 +589,7 @@ done
 grep -qF '4 * 60 * 1000L' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.69 backoff cap missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.69 unreachable + sound chain wiring present, no WifiLock"
-for pat in 'volumeFraction' 'mp.setVolume(vfrac,vfrac)' 'getStreamMaxVolume' 'directVolumePct'; do
+for pat in 'volumeFraction' 'mp.setVolume(1.0f,1.0f)' 'getStreamMaxVolume' 'directVolumePct'; do
   grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.69 volume missing: $pat"; exit 1; }
 done
 echo "PASS v3.69 volume follows system stream"
@@ -621,4 +621,13 @@ grep -qF 'manual Always-on system ALERT SYSTEMS' android/src/com/asif/abohawa/Ma
 grep -qF 'manualOrTestOpen' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.74 automatic panel gate missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.74 always-on in ALERT SYSTEMS, no BACKGROUND, no WifiLock"
+# v3.75 final
+[ "$(grep -c 'menuRow("Sound test"' android/src/com/asif/abohawa/MainActivity.java)" = "1" ] || { echo "FAIL v3.75 duplicate Sound test"; exit 1; }
+if grep -qF 'Play (alarm)' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v3.75 play alarm extra"; exit 1; fi
+for pat in 'chosen-copy' 'mp.setVolume(1.0f,1.0f)' 'vibrationRepeatIndex'; do grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.75 sound $pat"; exit 1; }; done
+grep -qF 'getBoolean("emergMinVolume", false)' android/src/com/asif/abohawa/EmergencyCoordinator.java || { echo "FAIL v3.75 minvol default"; exit 1; }
+grep -qF 'canonicalId' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.75 canonical"; exit 1; }
+for pat in 'collapse_key' 'repushCount' 'source-down'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.75 server $pat"; exit 1; }; done
+node --check server-push/worker/src/index.js || { echo "FAIL v3.75 worker syntax"; exit 1; }
+echo "PASS v3.75 final sound/volume/canonical/server"
 echo "ALL_SELFCHECKS_OK"

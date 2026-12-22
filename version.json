@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.74: Manual Always-on system moved into Test ALERT SYSTEMS group (premium serial), separate BACKGROUND section removed. Automatic panel still never launches.",
- "versionCode": 94,
- "versionName": "3.74"
+ "notes": "v3.75 final: one Sound test, chosen-copy sound, volume follows system (app never raises, min volume default OFF), listener coordinator cleanup, canonical emergency ID, DND verdict, server FCM priority/repush/source-down.",
+ "versionCode": 95,
+ "versionName": "3.75"
 }

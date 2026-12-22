@@ -4,6 +4,13 @@ import android.media.*;
 import android.net.Uri;
 import android.os.*;
 
+// Chosen sound is copied into app storage (size-capped) and
+// the copy plays first, so a lost URI permission / removed
+// file cannot silence alerts. Player volume is always 1.0:
+// the AudioAttributes usage routes to the notification/alarm
+// stream and the system stream volume alone sets loudness.
+// The app never raises stream volume on its own; emergency
+// min volume is OFF unless the user explicitly turned it ON.
 // v3.67 exact system Drip/default notification sound via
 // RingtoneManager URI (user's selected Drip, not synthesized),
 // bundled natural Drip-like tone only as fallback.
@@ -29,6 +36,30 @@ public class DirectSound {
     private static PowerManager.WakeLock emergWakeLock;
     private static int raisedFromVol=-1;
     private static int raisedToVol=-1;
+    // Chosen-copy cap: an alert sound, not a song library.
+    // Anything bigger is refused as a copy (the chosen URI
+    // itself still plays) so app storage cannot balloon.
+    static final long CHOSEN_COPY_MAX_BYTES=10L*1024*1024;
+    // Pure: copy accepted only when non-empty and within cap.
+    static boolean chosenCopySizeOk(long size){
+        return size>0&&size<=CHOSEN_COPY_MAX_BYTES;
+    }
+    // Pure: sev3 vibration repeats until stop/pause/deadline
+    // cancels it; sev1/2 buzz once.
+    static int vibrationRepeatIndex(int sev){
+        return sev>=3?0:-1;
+    }
+    // Emergency min volume: default OFF. Only an explicit
+    // stored user choice of ON enables the floor; this code
+    // never writes/enables the pref itself. (Existing pref,
+    // ON or OFF, is respected exactly as stored.)
+    static boolean emergencyMinVolumeEnabled(Context app){
+        try{
+            return app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE)
+                .getBoolean("emergMinVolume",false);
+        }catch(Exception e){ return false; }
+    }
 
     // Pure: sev3 alarm usage, sev1/2 notification usage.
     static int directUsage(int sev){
@@ -48,11 +79,12 @@ public class DirectSound {
     static String usageName(int sev){
         return sev>=3?"alarm":"notification";
     }
-    // v3.69 volume niyom: player volume follows the system
-    // notification (sev1/2) / alarm (sev3) stream volume.
-    // Container mapped usage to a fixed loud path ignoring
-    // the stream level (eto sound, kome bare na). Scale
-    // explicitly: fraction = streamVol / streamMax.
+    // Kept for API/self-check compatibility and diagnostics
+    // (stream level as a fraction). It must NOT scale the
+    // player: setVolume(vol/max) double-scales on top of the
+    // stream volume, which is exactly the fixed/wrong-feel
+    // loudness reported on the phone. Player stays 1.0 and
+    // the usage stream volume governs, live.
     static float volumeFraction(int vol,int max){
         if(max<=0) return 1.0f;
         if(vol<=0) return 0.0f;
@@ -97,12 +129,14 @@ public class DirectSound {
                         emergWakeLock.acquire(75000);
                     }
                 }catch(Exception ignored){ emergWakeLock=null; }
-                // Emergency min volume: alarm volume 0/kom
-                // thakle loop-er somoy 40% floor, pore ferot.
+                // Emergency min volume: ONLY when the user
+                // explicitly turned it ON (default OFF, never
+                // enabled here) alarm volume gets a 40% floor
+                // for the loop, restored after. Otherwise the
+                // app never raises stream volume.
                 try{
                     if(audioMgr!=null
-                            &&EmergencyCoordinator
-                                .minVolumeEnabled(app)){
+                            &&emergencyMinVolumeEnabled(app)){
                         int mx=audioMgr.getStreamMaxVolume(
                             AudioManager.STREAM_ALARM);
                         int target=EmergencyCoordinator
@@ -128,53 +162,51 @@ public class DirectSound {
                     .setAudioAttributes(aa).build();
                 audioMgr.requestAudioFocus(focusReq);
             }
-            // v3.69 candidate chain: chosen -> exact Drip ->
-            // system default -> bundled ONLY if every system
-            // candidate fails prepare. Each candidate is fully
-            // prepared before accepting, so a URI that sets but
-            // cannot play no longer silently becomes bundled,
-            // and diagnostics record why candidates failed.
+            // candidate chain: chosen-copy (app storage) ->
+            // chosen URI -> exact Drip -> system default ->
+            // bundled ONLY if every candidate fails prepare.
+            // ensureChosenCopy (re)copies here too, so a sound
+            // chosen before this feature, or whose async copy
+            // has not finished, is copied on first play and
+            // the copy is what plays. Each candidate is fully
+            // prepared before accepting, and diagnostics
+            // record why candidates failed.
             Uri chosen=chosenUri(app);
+            java.io.File copyFile=chosen!=null
+                ?ensureChosenCopy(app,chosen):null;
             Uri drip=dripUri(app);
             Uri def=defaultToneUri(app);
-            Uri[] candUris={chosen,drip,def};
-            String[] candNames={"chosen","system-drip","system-default"};
+            Uri[] candUris={null,chosen,drip,def};
+            String[] candPaths={
+                copyFile!=null?copyFile.getAbsolutePath():null,
+                null,null,null};
+            String[] candNames={"chosen-copy","chosen",
+                "system-drip","system-default"};
             MediaPlayer mp=null; String candErr="";
-            for(int ci=0;ci<candUris.length&&mp==null;ci++){
-                if(candUris[ci]==null) continue;
+            for(int ci=0;ci<candNames.length&&mp==null;ci++){
+                if(candUris[ci]==null&&candPaths[ci]==null)
+                    continue;
                 boolean dup=false;
-                for(int cj=0;cj<ci;cj++)
-                    if(candUris[ci].equals(candUris[cj])) dup=true;
+                if(candUris[ci]!=null)
+                    for(int cj=0;cj<ci;cj++)
+                        if(candUris[ci].equals(candUris[cj]))
+                            dup=true;
                 if(dup) continue;
-                MediaPlayer trial=new MediaPlayer();
                 try{
-                    trial.setAudioAttributes(aa);
-                    if(sev>=3) try{ trial.setWakeMode(app,
-                        PowerManager.PARTIAL_WAKE_LOCK); }
-                        catch(Exception ignored){}
-                    try{ trial.setDataSource(app,candUris[ci]); }
-                    catch(Exception e1){
-                        // Container content URIs sometimes need
-                        // an open file descriptor instead.
-                        android.os.ParcelFileDescriptor pfd=app
-                            .getContentResolver()
-                            .openFileDescriptor(candUris[ci],"r");
-                        if(pfd==null) throw e1;
-                        openPfd=pfd; // closed in stopLocked
-                        trial.reset(); trial.setAudioAttributes(aa);
-                    if(sev>=3) try{ trial.setWakeMode(app,
-                        PowerManager.PARTIAL_WAKE_LOCK); }
-                        catch(Exception ignored){}
-                        trial.setDataSource(pfd.getFileDescriptor());
-                    }
-                    trial.prepare();
-                    mp=trial; source=candNames[ci];
+                    mp=tryPrepare(app,aa,sev,
+                        candUris[ci],candPaths[ci]);
+                    source=candNames[ci];
                 }catch(Exception e2){
                     candErr+=candNames[ci]+":"+
                         e2.getClass().getSimpleName()+" ";
-                    try{ trial.release(); }catch(Exception ignored){}
-                    if(openPfd!=null){ try{ openPfd.close(); }
-                        catch(Exception ignored){} openPfd=null; }
+                    if(ci==0){
+                        // Copy exists but cannot play: drop it
+                        // so the next play recopies from the
+                        // URI instead of failing on it forever.
+                        deleteChosenCopyFiles(app);
+                        recordCopyError(app,"copy-unplayable:"
+                            +e2.getClass().getSimpleName());
+                    }
                 }
             }
             try{ app.getSharedPreferences(WeatherEngine.PREFS,
@@ -196,11 +228,20 @@ public class DirectSound {
             mp.setLooping(sev>=3);
             int maxVol=audioMgr!=null?audioMgr
                 .getStreamMaxVolume(directStream(sev)):-1;
-            float vfrac=volumeFraction(vol,maxVol);
-            mp.setVolume(vfrac,vfrac);
+            // Player volume 1.0, always. The usage above
+            // routes to the notification (sev1/2) / alarm
+            // (sev3) stream, and that stream's system volume
+            // alone sets loudness: volume keys change it live
+            // during playback and stream vol 0 is silent.
+            // Scaling the player by vol/max on top of the
+            // stream double-scales and felt fixed/wrong.
+            mp.setVolume(1.0f,1.0f);
+            // Diagnostic only: stream level as a percent.
+            int streamPct=(vol>=0&&maxVol>0)
+                ?Math.round(volumeFraction(vol,maxVol)*100):-1;
             try{ app.getSharedPreferences(WeatherEngine.PREFS,
                 Context.MODE_PRIVATE).edit()
-                .putInt("directVolumePct",Math.round(vfrac*100))
+                .putInt("directVolumePct",streamPct)
                 .putInt("directVolumeMax",maxVol).apply(); }
             catch(Exception ignored){}
             final MediaPlayer mpRef=mp;
@@ -221,7 +262,7 @@ public class DirectSound {
                     PowerManager.PARTIAL_WAKE_LOCK); }
                     catch(Exception ignored){}
                 mp.setDataSource(toneFile(app).getAbsolutePath());
-                mp.setLooping(sev>=3); mp.setVolume(vfrac,vfrac);
+                mp.setLooping(sev>=3); mp.setVolume(1.0f,1.0f);
                 mp.prepare(); mp.start(); source="bundled";
             }
             player=mp; playingSev=sev; paused=false;
@@ -263,11 +304,272 @@ public class DirectSound {
             return u!=null&&u.length()>0?Uri.parse(u):null;
         }catch(Exception e){ return null; }
     }
-    public static void setChosenUri(Context app,Uri u,String title){
-        app.getSharedPreferences(WeatherEngine.PREFS,
-            Context.MODE_PRIVATE).edit()
-            .putString("chosenSoundUri",u==null?"":u.toString())
-            .putString("chosenSoundTitle",title==null?"":title).apply();
+    // Prepare one candidate fully or throw. Exactly one of
+    // uri/path is non-null. A pfd fallback descriptor stays
+    // open in openPfd on success (closed in stopLocked) and
+    // is closed here on any failure.
+    static MediaPlayer tryPrepare(Context app,AudioAttributes aa,
+            int sev,Uri uri,String path) throws Exception{
+        MediaPlayer trial=new MediaPlayer();
+        try{
+            trial.setAudioAttributes(aa);
+            if(sev>=3) try{ trial.setWakeMode(app,
+                PowerManager.PARTIAL_WAKE_LOCK); }
+                catch(Exception ignored){}
+            if(path!=null){
+                trial.setDataSource(path);
+            }else try{ trial.setDataSource(app,uri); }
+            catch(Exception e1){
+                // Container content URIs sometimes need
+                // an open file descriptor instead.
+                android.os.ParcelFileDescriptor pfd=app
+                    .getContentResolver()
+                    .openFileDescriptor(uri,"r");
+                if(pfd==null) throw e1;
+                openPfd=pfd; // closed in stopLocked
+                trial.reset(); trial.setAudioAttributes(aa);
+                if(sev>=3) try{ trial.setWakeMode(app,
+                    PowerManager.PARTIAL_WAKE_LOCK); }
+                    catch(Exception ignored){}
+                trial.setDataSource(pfd.getFileDescriptor());
+            }
+            trial.prepare();
+            return trial;
+        }catch(Exception e){
+            try{ trial.release(); }catch(Exception ignored){}
+            if(openPfd!=null){ try{ openPfd.close(); }
+                catch(Exception ignored){} openPfd=null; }
+            throw e;
+        }
+    }
+    public static void setChosenUri(Context ctx,Uri u,String title){
+        final Context app=ctx.getApplicationContext();
+        synchronized(DirectSound.class){
+            app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+                .putString("chosenSoundUri",u==null?"":u.toString())
+                .putString("chosenSoundTitle",
+                    title==null?"":title)
+                .remove("chosenCopyPath").remove("chosenCopyForUri")
+                .remove("chosenCopySize").remove("chosenCopyError")
+                .apply();
+            // Old copy invalidated at once: it must never
+            // play for the new (or cleared) choice.
+            deleteChosenCopyFiles(app);
+        }
+        if(u!=null){
+            // Copy off the caller's (UI) thread. play() also
+            // ensures the copy synchronously, so an immediate
+            // test play still uses the copy, never races it:
+            // both paths hold the class lock while copying.
+            final Uri fu=u;
+            Thread t=new Thread(new Runnable(){
+                public void run(){
+                    synchronized(DirectSound.class){
+                        Uri cur=chosenUri(app);
+                        if(cur!=null&&cur.equals(fu))
+                            ensureChosenCopy(app,fu);
+                    }
+                }});
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+    // Copy the chosen sound into app-private storage, or
+    // return the existing valid copy for this exact URI.
+    // Returns null (and records chosenCopyError) when the
+    // sound is empty, over the size cap, truncated, or
+    // unreadable; the caller then falls back to the URI.
+    // Caller must hold the DirectSound class lock (play and
+    // the setChosenUri copy thread both do), so a half-
+    // written copy is never observed.
+    static java.io.File ensureChosenCopy(Context app,Uri chosen){
+        try{
+            SharedPreferences pr=app.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            String uriStr=chosen.toString();
+            String path=pr.getString("chosenCopyPath","");
+            if(path!=null&&path.length()>0
+                    &&uriStr.equals(
+                        pr.getString("chosenCopyForUri",""))){
+                java.io.File f=new java.io.File(path);
+                if(isInFilesDir(app,f)&&f.isFile()
+                        &&f.length()==pr.getLong("chosenCopySize",-1)
+                        &&chosenCopySizeOk(f.length()))
+                    return f;
+                // Stale/corrupt copy: remove before recopying.
+                deleteChosenCopyFiles(app);
+                pr.edit().remove("chosenCopyPath")
+                    .remove("chosenCopyForUri")
+                    .remove("chosenCopySize").apply();
+            }
+            long declared=queryDeclaredSize(app,chosen);
+            if(declared>CHOSEN_COPY_MAX_BYTES){
+                recordCopyError(app,"too-large "+declared
+                    +" bytes, cap "+CHOSEN_COPY_MAX_BYTES);
+                return null;
+            }
+            if(declared==0){
+                recordCopyError(app,"empty file");
+                return null;
+            }
+            java.io.File dir=app.getFilesDir();
+            if(dir==null){
+                recordCopyError(app,"no app storage");
+                return null;
+            }
+            String ext=chosenExtension(app,chosen);
+            java.io.File tmp=new java.io.File(dir,
+                "chosen_sound_copy.tmp");
+            java.io.File dst=new java.io.File(dir,
+                "chosen_sound_copy"
+                +(ext.length()>0?"."+ext:""));
+            long total=0; boolean tooLarge=false;
+            java.io.InputStream in=null;
+            java.io.FileOutputStream out=null;
+            try{
+                in=app.getContentResolver().openInputStream(chosen);
+                if(in==null) throw new java.io.IOException(
+                    "no stream for chosen URI");
+                out=new java.io.FileOutputStream(tmp);
+                byte[] buf=new byte[16384]; int n;
+                while((n=in.read(buf))>0){
+                    total+=n;
+                    if(total>CHOSEN_COPY_MAX_BYTES){
+                        tooLarge=true; break;
+                    }
+                    out.write(buf,0,n);
+                }
+                out.flush();
+                try{ out.getFD().sync(); }
+                catch(Exception ignored){}
+            }catch(Exception e){
+                closeQuietly(in); closeQuietly(out);
+                try{ tmp.delete(); }catch(Exception ignored){}
+                recordCopyError(app,
+                    e.getClass().getSimpleName());
+                return null;
+            }
+            closeQuietly(in); closeQuietly(out);
+            if(tooLarge){
+                try{ tmp.delete(); }catch(Exception ignored){}
+                recordCopyError(app,"too-large over cap "
+                    +CHOSEN_COPY_MAX_BYTES+" bytes");
+                return null;
+            }
+            if(!chosenCopySizeOk(total)){
+                try{ tmp.delete(); }catch(Exception ignored){}
+                recordCopyError(app,"empty file");
+                return null;
+            }
+            if(declared>0&&total!=declared){
+                try{ tmp.delete(); }catch(Exception ignored){}
+                recordCopyError(app,"truncated copy "+total
+                    +" of "+declared+" bytes");
+                return null;
+            }
+            if(dst.exists()) dst.delete();
+            if(!tmp.renameTo(dst)){
+                try{ tmp.delete(); }catch(Exception ignored){}
+                recordCopyError(app,"could not save copy");
+                return null;
+            }
+            deleteStaleChosenCopies(app,dst);
+            pr.edit().putString("chosenCopyPath",
+                    dst.getAbsolutePath())
+                .putString("chosenCopyForUri",uriStr)
+                .putLong("chosenCopySize",total)
+                .remove("chosenCopyError").apply();
+            return dst;
+        }catch(Exception e){
+            recordCopyError(app,e.getClass().getSimpleName());
+            return null;
+        }
+    }
+    static void closeQuietly(java.io.Closeable c){
+        if(c!=null) try{ c.close(); }catch(Exception ignored){}
+    }
+    static void recordCopyError(Context app,String err){
+        try{
+            app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+                .putString("chosenCopyError",err==null?"":err)
+                .remove("chosenCopyPath")
+                .remove("chosenCopyForUri")
+                .remove("chosenCopySize").apply();
+        }catch(Exception ignored){}
+    }
+    static boolean isInFilesDir(Context app,java.io.File f){
+        try{
+            java.io.File dir=app.getFilesDir();
+            if(dir==null) return false;
+            return dir.getCanonicalPath().equals(
+                f.getCanonicalFile().getParent());
+        }catch(Exception e){ return false; }
+    }
+    static void deleteChosenCopyFiles(Context app){
+        deleteStaleChosenCopies(app,null);
+    }
+    // Delete chosen_sound_copy* in app storage except keep.
+    static void deleteStaleChosenCopies(Context app,
+            java.io.File keep){
+        try{
+            java.io.File dir=app.getFilesDir();
+            if(dir==null) return;
+            java.io.File[] files=dir.listFiles();
+            if(files==null) return;
+            for(int i=0;i<files.length;i++){
+                if(!files[i].getName()
+                        .startsWith("chosen_sound_copy"))
+                    continue;
+                if(keep!=null&&files[i].getAbsolutePath()
+                        .equals(keep.getAbsolutePath()))
+                    continue;
+                try{ files[i].delete(); }
+                catch(Exception ignored){}
+            }
+        }catch(Exception ignored){}
+    }
+    // Declared size via OpenableColumns, -1 when unknown
+    // (system ringtone URIs often do not expose it; the
+    // streaming cap check still applies either way).
+    static long queryDeclaredSize(Context app,Uri uri){
+        android.database.Cursor c=null;
+        try{
+            c=app.getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.SIZE},
+                null,null,null);
+            if(c!=null&&c.moveToFirst()){
+                int idx=c.getColumnIndex(
+                    android.provider.OpenableColumns.SIZE);
+                if(idx>=0&&!c.isNull(idx)) return c.getLong(idx);
+            }
+        }catch(Exception ignored){}
+        finally{ if(c!=null) try{ c.close(); }
+            catch(Exception ignored){} }
+        return -1;
+    }
+    static String chosenExtension(Context app,Uri uri){
+        String ext=null;
+        try{
+            String mime=app.getContentResolver().getType(uri);
+            if(mime!=null) ext=android.webkit.MimeTypeMap
+                .getSingleton().getExtensionFromMimeType(mime);
+        }catch(Exception ignored){}
+        if(ext==null||ext.length()==0){
+            try{
+                String seg=uri.getLastPathSegment();
+                if(seg!=null){
+                    int dot=seg.lastIndexOf('.');
+                    if(dot>=0&&dot<seg.length()-1)
+                        ext=seg.substring(dot+1);
+                }
+            }catch(Exception ignored){}
+        }
+        if(ext==null) return "";
+        ext=ext.toLowerCase(java.util.Locale.US)
+            .replaceAll("[^a-z0-9]","");
+        return ext.length()<=5?ext:"";
     }
     static Uri dripUri(Context app){
         try{
@@ -333,9 +635,20 @@ public class DirectSound {
                 :"Drip: NOT exposed to this app in the container");
             sb.append("\nNotification sounds visible: ").append(count);
             if(titles.length()>0) sb.append("\n").append(titles);
-            if(chosen!=null&&chosen.length()>0)
+            if(chosen!=null&&chosen.length()>0){
                 sb.append("\nChosen sound: ").append(chosen);
-            else if(drip==null)
+                String copyPath=pr.getString("chosenCopyPath","");
+                String copyErr=pr.getString("chosenCopyError","");
+                if(copyPath!=null&&copyPath.length()>0)
+                    sb.append("\nChosen copy: saved in app storage (")
+                      .append(pr.getLong("chosenCopySize",0)/1024)
+                      .append(" KB), plays first");
+                else
+                    sb.append("\nChosen copy: not saved")
+                      .append(copyErr!=null&&copyErr.length()>0
+                          ?" ("+copyErr+")":"")
+                      .append("; chosen URI will be used");
+            }else if(drip==null)
                 sb.append("\nNo chosen sound. Use Choose sound below and pick your Drip file/system sound; it will be stored and used for alerts.");
             sb.append("\n").append(statusLine(app));
             sb.append("\nPlayer: ").append(playerState());
@@ -351,7 +664,11 @@ public class DirectSound {
     public static synchronized boolean pause(){
         try{
             if(player!=null&&player.isPlaying()){
-                player.pause(); paused=true; return true;
+                player.pause(); paused=true;
+                // Repeating sev3 vibration must not buzz on
+                // while the sound is paused.
+                cancelVibration(appCtx);
+                return true;
             }
         }catch(Exception ignored){}
         return false;
@@ -359,20 +676,15 @@ public class DirectSound {
     public static synchronized boolean resume(){
         try{
             if(player!=null&&paused){
-                // Re-read system volume: follows current level.
-                if(appCtx!=null){
-                    AudioManager am=(AudioManager)appCtx
-                        .getSystemService(Context.AUDIO_SERVICE);
-                    if(am!=null){
-                        int v=am.getStreamVolume(
-                            directStream(playingSev));
-                        int mx=am.getStreamMaxVolume(
-                            directStream(playingSev));
-                        float f=volumeFraction(v,mx);
-                        player.setVolume(f,f);
-                    }
-                }
-                player.start(); paused=false; return true;
+                // Re-read system volume is unnecessary: player
+                // volume stays 1.0 and the usage stream volume
+                // governs loudness live, exactly as set by
+                // the user. Never scale, never raise.
+                player.setVolume(1.0f,1.0f);
+                player.start(); paused=false;
+                if(playingSev>=3&&appCtx!=null)
+                    vibrate(appCtx,playingSev);
+                return true;
             }
         }catch(Exception ignored){}
         return false;
@@ -416,22 +728,41 @@ public class DirectSound {
     }
     static void vibrate(Context app,int sev){
         try{
+            if(app==null) return;
             Vibrator v=(Vibrator)app.getSystemService(
                 Context.VIBRATOR_SERVICE);
             if(v==null) return;
-            long[] pat=sev>=3?new long[]{0,400,150,400,150,400}
+            // Sev3 pattern repeats (index 0) for as long as
+            // the sev3 loop runs; every stop path, pause and
+            // the 60s deadline cancel it via stopLocked/
+            // pause. Trailing 800ms gap keeps repeats apart.
+            long[] pat=sev>=3?new long[]{0,400,200,400,800}
                              :new long[]{0,250,120,250};
+            int repeat=vibrationRepeatIndex(sev);
             if(Build.VERSION.SDK_INT>=26){
                 AudioAttributes aa=new AudioAttributes.Builder()
                     .setUsage(directUsage(sev))
                     .setContentType(
                         AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
-                v.vibrate(VibrationEffect.createWaveform(pat,-1),aa);
-            } else v.vibrate(pat,-1);
+                v.vibrate(VibrationEffect
+                    .createWaveform(pat,repeat),aa);
+            } else v.vibrate(pat,repeat);
+        }catch(Exception ignored){}
+    }
+    static void cancelVibration(Context app){
+        try{
+            if(app==null) return;
+            Vibrator v=(Vibrator)app.getSystemService(
+                Context.VIBRATOR_SERVICE);
+            if(v!=null) v.cancel();
         }catch(Exception ignored){}
     }
     static synchronized void stopLocked(){
+        // Repeating sev3 vibration ends with the sound on
+        // every path: stop, ack, completion, 60s deadline,
+        // interrupt, and play failure cleanup.
+        cancelVibration(appCtx);
         try{ if(player!=null){ player.stop(); player.release(); } }
         catch(Exception ignored){}
         player=null; playingSev=0; paused=false; generation++;

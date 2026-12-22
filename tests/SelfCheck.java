@@ -758,6 +758,8 @@ public class SelfCheck{
            "toggle OFF sev2 hold waits v3.71");
         ok((Boolean)he2.invoke(null,2,true,true,pt0,pt0+60000L,false),
            "toggle OFF sev2 screen-on instant v3.71");
+        ok(!(Boolean)he2.invoke(null,2,true,false,pt0,pt0+16*60*1000L,false),
+           "toggle OFF absolute sev2 waits past 15min v3.75");
         Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
             boolean.class,int.class);
         pi.setAccessible(true);

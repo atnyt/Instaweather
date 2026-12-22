@@ -438,6 +438,7 @@ public class PushReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context ctx, Intent intent) {
         if (intent == null) return;
         PendingAlerts.ensureRegistered(ctx);
+            try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         String action = intent.getAction();
         if ("com.google.android.c2dm.intent.REGISTRATION".equals(action)) {
             String token = intent.getStringExtra("registration_id");
@@ -596,8 +597,6 @@ public class PushReceiver extends BroadcastReceiver {
             int sev = 0;
             try { sev = Integer.parseInt(sevS == null ? "0" : sevS); }
             catch (Exception ignored) {}
-            if (sev >= 3 && !normType.equals("sim"))
-                EmergencyCoordinator.onSev3(ctx, firstOf(intent, "alertId", "alert_id", "id"), "push");
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");
@@ -647,7 +646,8 @@ public class PushReceiver extends BroadcastReceiver {
             } catch (Exception ignored) {}
             PendingAlerts.enqueueServer(ctx, alertId, serverType,
                 title, body, sev, pushCreatedAt, false);
-            int shownNow = PendingAlerts.flushLocal(ctx, now, true);
+            android.os.PowerManager pm=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
+            int shownNow = PendingAlerts.flushLocal(ctx, now, sev>=3||(pm!=null&&pm.isInteractive())||screenOffSoundPush(ctx));
             boolean delivered = shownNow > 0
                 || (alertId != null && alertId.length() > 0
                     && !PendingAlerts.queueContains(ctx, alertId)
@@ -666,6 +666,7 @@ public class PushReceiver extends BroadcastReceiver {
     // server stays silent). Stored even when the notification
     // could not be shown: the server did send it, and the local
     // path uses the same channel/permission.
+    static boolean screenOffSoundPush(Context ctx){ try{return prefs(ctx).getBoolean("sysScreenOffSound",true);}catch(Exception e){return true;} }
     static boolean recentAlertSeen(SharedPreferences pr, String alertId, long now) {
         String all = pr.getString("serverAlertIds", "");
         for (String e : all.split(";")) {
