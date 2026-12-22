@@ -44,12 +44,20 @@
  *   - Fixed templates only. No function accepts a recipient, title,
  *     body, token or URL from a caller; there is no doGet/doPost web
  *     app, so nothing external can trigger a push or an email.
- *   - Secrets live ONLY in Script Properties (Project Settings >
- *     Script properties): FCM_PROJECT_ID, FCM_CLIENT_EMAIL,
- *     FCM_PRIVATE_KEY, DEVICE_TOKEN, HEALTHCHECK_PING_URL.
- *     Never put them in this file, in chat, or in GitHub. Logs never
- *     print secret values, tokens or keys — only present/missing and
- *     error categories.
+ *   - Keyless FCM auth: no service-account JSON/private key is
+ *     downloaded or stored. ScriptApp.getOAuthToken() (the owner's
+ *     authorized Apps Script token, manifest scope auth/iam) calls
+ *     IAM Credentials generateAccessToken to impersonate the
+ *     dedicated service account for a short-lived (10-minute) FCM
+ *     token. Setup needs the Apps Script project linked to the GCP
+ *     project, the IAM Service Account Credentials API enabled, and
+ *     the owner granted Service Account Token Creator on that
+ *     service account (see README).
+ *   - Script Properties (Project Settings > Script properties):
+ *     FCM_PROJECT_ID and FCM_CLIENT_EMAIL (not secret), plus
+ *     DEVICE_TOKEN and HEALTHCHECK_PING_URL (secret — only there,
+ *     never in this file, chat, or GitHub). Logs never print secret
+ *     values or tokens — only present/missing and error categories.
  *   - Simulate functions are gated by Script Property
  *     SIMULATE_ENABLED=true and must be turned back to false after a
  *     test. They send the same fixed control template with a sim-
@@ -85,9 +93,11 @@ var TEST_OK_BODY =
   'TEST only (Apps Script watchdog simulate recovery).';
 
 var PROP_NAMES = [
-  'FCM_PROJECT_ID', 'FCM_CLIENT_EMAIL', 'FCM_PRIVATE_KEY',
+  'FCM_PROJECT_ID', 'FCM_CLIENT_EMAIL',
   'DEVICE_TOKEN', 'HEALTHCHECK_PING_URL'
 ];
+var FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
+var FCM_TOKEN_LIFETIME = '600s';  // short-lived impersonation token
 var STATE_KEY = 'WATCHDOG_STATE_JSON';
 
 // ------------------------------------------------------------------
@@ -172,8 +182,7 @@ function showStatus() {
 
 /**
  * Check property formats without sending anything and without logging
- * values. Also proves the service-account JWT exchange works when
- * called via validateFcmAuth.
+ * values. Keyless impersonation itself is proven by validateFcmAuth.
  */
 function validateConfig() {
   var props = PropertiesService.getScriptProperties();
@@ -187,14 +196,6 @@ function validateConfig() {
       clientEmail.indexOf('.iam.gserviceaccount.com') < 0) {
     problems.push('FCM_CLIENT_EMAIL missing or not a service-account ' +
       'email (...@....iam.gserviceaccount.com)');
-  }
-  var key = normalizePrivateKey_(
-    props.getProperty('FCM_PRIVATE_KEY') || '');
-  if (key.indexOf('-----BEGIN PRIVATE KEY-----') < 0 ||
-      key.indexOf('-----END PRIVATE KEY-----') < 0) {
-    problems.push('FCM_PRIVATE_KEY missing or not a PEM private key ' +
-      '(paste the private_key value from the JSON, \\n kept as-is, ' +
-      'no surrounding quotes)');
   }
   var token = props.getProperty('DEVICE_TOKEN') || '';
   if (token.length < 50) {
@@ -214,18 +215,20 @@ function validateConfig() {
 }
 
 /**
- * Prove the service account can mint an FCM access token. Sends NO
+ * Prove keyless impersonation can mint an FCM access token. Sends NO
  * push. Logs only success/failure category, never the token.
  */
 function validateFcmAuth() {
   var r = getFcmAccessToken_();
   Logger.log(r.ok
-    ? 'validateFcmAuth: OK — service account accepted by Google ' +
-      '(no push sent).'
+    ? 'validateFcmAuth: OK — keyless impersonation accepted by ' +
+      'Google (no push sent).'
     : 'validateFcmAuth: FAILED — ' + r.error +
-      '. Check FCM_CLIENT_EMAIL / FCM_PRIVATE_KEY and that the ' +
-      'service account has the Firebase Cloud Messaging API Admin ' +
-      'role in the same project as FCM_PROJECT_ID.');
+      '. Check: Apps Script linked to the GCP project, IAM Service ' +
+      'Account Credentials API enabled, owner has Service Account ' +
+      'Token Creator on FCM_CLIENT_EMAIL, and that service account ' +
+      'has the Firebase Cloud Messaging API Admin role in the same ' +
+      'project as FCM_PROJECT_ID.');
 }
 
 /**
@@ -565,7 +568,7 @@ function decideHealth_(status, body) {
 }
 
 // ------------------------------------------------------------------
-// FCM HTTP v1 (service-account JWT -> OAuth token -> messages:send)
+// FCM HTTP v1 (keyless impersonation -> short token -> messages:send)
 // ------------------------------------------------------------------
 
 /** Pure payload builder, shape-tested by selfTest(). */
@@ -623,53 +626,48 @@ function sendControlPush_(type, controlId, tsMs, title, body) {
 }
 
 function getFcmAccessToken_() {
-  var props = PropertiesService.getScriptProperties();
-  var clientEmail = props.getProperty('FCM_CLIENT_EMAIL');
-  var privateKey = normalizePrivateKey_(
-    props.getProperty('FCM_PRIVATE_KEY') || '');
-  if (!clientEmail || !privateKey) {
-    return {ok: false,
-            error: 'missing FCM_CLIENT_EMAIL or FCM_PRIVATE_KEY'};
+  var clientEmail = PropertiesService.getScriptProperties()
+    .getProperty('FCM_CLIENT_EMAIL');
+  if (!clientEmail) {
+    return {ok: false, error: 'missing FCM_CLIENT_EMAIL'};
   }
-  var nowSec = Math.floor(Date.now() / 1000);
-  var unsigned =
-    b64url_(JSON.stringify({alg: 'RS256', typ: 'JWT'})) + '.' +
-    b64url_(JSON.stringify({
-      iss: clientEmail,
-      scope: 'https://www.googleapis.com/auth/firebase.messaging',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat: nowSec,
-      exp: nowSec + 3600
-    }));
-  var jwt;
+  var userToken;
   try {
-    var signature = Utilities.computeRsaSha256Signature(
-      unsigned, privateKey);
-    jwt = unsigned + '.' +
-      Utilities.base64EncodeWebSafe(signature).replace(/=+$/, '');
+    userToken = ScriptApp.getOAuthToken();
   } catch (e) {
-    return {ok: false,
-            error: 'jwt_sign_failed (private key format?)'};
+    return {ok: false, error: 'script_oauth_' + errName_(e) +
+      ' (re-authorize: run setupWatchdog and Allow)'};
+  }
+  if (!userToken) {
+    return {ok: false, error: 'script_oauth_empty ' +
+      '(re-authorize: run setupWatchdog and Allow)'};
   }
   try {
-    var res = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
-      method: 'post',
-      payload: {
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: jwt
-      },
-      muteHttpExceptions: true
-    });
+    var res = UrlFetchApp.fetch(
+      'https://iamcredentials.googleapis.com/v1/projects/-/' +
+        'serviceAccounts/' + encodeURIComponent(clientEmail) +
+        ':generateAccessToken', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: {Authorization: 'Bearer ' + userToken},
+        payload: JSON.stringify({
+          scope: [FCM_SCOPE],
+          lifetime: FCM_TOKEN_LIFETIME
+        }),
+        muteHttpExceptions: true
+      });
     var code = res.getResponseCode();
     var data = null;
     try { data = JSON.parse(res.getContentText()); } catch (e) {}
-    if (code === 200 && data && data.access_token) {
-      return {ok: true, accessToken: data.access_token};
+    if (code === 200 && data && data.accessToken) {
+      return {ok: true, accessToken: data.accessToken};
     }
-    return {ok: false, error: 'oauth_http_' + code +
-      (data && data.error ? ' ' + String(data.error).slice(0, 60) : '')};
+    var status = data && data.error && data.error.status
+      ? String(data.error.status).slice(0, 40) : '';
+    return {ok: false, error: 'iamcredentials_http_' + code +
+      (status ? ' ' + status : '')};
   } catch (e) {
-    return {ok: false, error: 'oauth_fetch_' + errName_(e)};
+    return {ok: false, error: 'iamcredentials_fetch_' + errName_(e)};
   }
 }
 
@@ -689,21 +687,7 @@ function fcmErrorCategory_(text) {
   return 'see FCM error in Executions log category only';
 }
 
-function normalizePrivateKey_(raw) {
-  var key = String(raw || '').trim();
-  if (key.length >= 2 &&
-      ((key.charAt(0) === '"' && key.charAt(key.length - 1) === '"') ||
-       (key.charAt(0) === "'" && key.charAt(key.length - 1) === "'"))) {
-    key = key.slice(1, -1);
-  }
-  // JSON private_key values carry literal \n; the signer needs real
-  // newlines. A key pasted with real newlines passes through unchanged.
-  return key.replace(/\\n/g, '\n').trim();
-}
 
-function b64url_(text) {
-  return Utilities.base64EncodeWebSafe(text).replace(/=+$/, '');
-}
 
 // ------------------------------------------------------------------
 // Email (fixed recipient, fixed templates) + healthchecks ping
@@ -746,7 +730,7 @@ function sendWatchdogEmail_(kind, detail, pushResult, state) {
     'Health URL: ' + HEALTH_URL,
     '',
     'Fixed-template automatic email. No reply needed. ' +
-    'কোনো password/key কাউকে পাঠাবে না — এই email কখনো তা চাইবে না।'
+    'কোনো password/token কাউকে পাঠাবে না — এই email কখনো তা চাইবে না।'
   ].join('\n');
   try {
     MailApp.sendEmail({

@@ -11,11 +11,13 @@ send one fixed-template FCM `server_down` push to the phone plus one email;
 recovery sends `server_ok` plus a recovery email. Every run pings
 healthchecks.io so a dead script/account is itself detected.
 
-**সবচেয়ে জরুরি নিয়ম / Most important rule:** কোনো password, private key,
-device token বা ping URL chat-এ, GitHub-এ বা এই ফাইলে কখনো বসাবে না।
-সব secret শুধু Script Properties-এ, তুমি নিজে তোমার Google account-এ বসাবে।
-Never paste any password/key/token into chat or GitHub — secrets go only
+**সবচেয়ে জরুরি নিয়ম / Most important rule:** কোনো password, device token
+বা ping URL chat-এ, GitHub-এ বা এই ফাইলে কখনো বসাবে না। Secret শুধু
+Script Properties-এ, তুমি নিজে তোমার Google account-এ বসাবে।
+**Keyless:** কোনো service-account JSON/private key download-ই হবে না।
+Never paste any password/token into chat or GitHub — secrets go only
 into Script Properties, entered by you in your own Google account.
+No service-account key is downloaded or stored anywhere.
 
 ---
 
@@ -98,29 +100,53 @@ project-ই authorize করবে।
    manifest file in editor** tick দাও।
 6. Editor-এ ফিরে `appsscript.json` খোলো, ভেতরের সব মুছে এই folder-এর
    `appsscript.json` paste করো। Save। এতে timezone `Asia/Dhaka` আর
-   মাত্র ৩টা permission scope আছে:
+   মাত্র ৪টা permission scope আছে:
    - `script.external_request` — health/FCM/healthchecks HTTP call
    - `script.send_mail` — alert email পাঠানো
    - `script.scriptapp` — ৫ মিনিটের trigger বানানো/মোছা
+   - `auth/iam` — keyless impersonation token চাওয়া (নিচে Step 2)
+7. একই **Project Settings** page-এ **Google Cloud Platform (GCP)
+   Project** অংশে **Change project** → project number
+   `177175403292` (project `instaweather-62a8a`) বসিয়ে **Set project**।
+   এতে Apps Script project-টা তোমার আসল GCP project-এর সঙ্গে link হবে;
+   link ছাড়া keyless token কাজ করবে না।
 
-### 2. Dedicated FCM service account বানাও (scoped)
+### 2. Dedicated FCM service account — keyless (কোনো JSON নয়)
 
 Broad Firebase Admin account reuse না করে শুধু এই watchdog-এর জন্য
-আলাদা service account, একটাই role:
+আলাদা service account, একটাই FCM role। **কোনো key download হবে না:**
+script তোমার Allow করা account token দিয়ে IAM Credentials API থেকে
+ওই service account-এর নামে ১০ মিনিটের short token বানায়
+(impersonation), সেই token দিয়ে FCM push যায়।
 
-1. `console.cloud.google.com` খোলো, উপরে app-এর Firebase project-টাই
+আগে থেকে তৈরি থাকলে এইটাই ব্যবহার করবে:
+`iw-apps-script-watchdog@instaweather-62a8a.iam.gserviceaccount.com`
+(project `instaweather-62a8a`, একটাই role Firebase Cloud Messaging
+API Admin)। না থাকলে:
+
+1. `console.cloud.google.com` খোলো, উপরে project `instaweather-62a8a`
    select আছে কিনা নিশ্চিত হও (ভুল project হলে push যাবে না)।
 2. **IAM & Admin → Service Accounts → Create service account**।
 3. Name: `instaweather-apps-script-watchdog` → **Create and continue**।
 4. Role-এ শুধু **Firebase Cloud Messaging API Admin**
    (`roles/firebasecloudmessaging.admin`) দাও। Editor/Owner বা অন্য
    কোনো role দেবে না। → **Continue → Done**।
-5. তালিকায় নতুন service account-এ click → **Keys → Add key →
-   Create new key → JSON → Create**। একটা JSON file download হবে।
-6. ওই JSON থেকে ৩টা value লাগবে: `project_id`, `client_email`,
-   `private_key`। Script Properties-এ বসানোর পর download করা JSON
-   file-টা delete করে দাও বা নিজের নিরাপদ জায়গায় রাখো — chat/GitHub-এ
-   কখনো নয়। Key ফাঁস হলে একই Keys page থেকে key delete করে নতুন বানাবে।
+5. **Keys tab-এ যাবে না, Add key চাপবে না।** আগে ভুল করে কোনো JSON
+   key download হয়ে থাকলে Keys page থেকে সেই key **delete** করে দাও
+   আর download করা file-টাও মুছে দাও — keyless পথে ওটা লাগবে না,
+   থেকে গেলে শুধু ঝুঁকি।
+
+তারপর দুটো একবারের setup:
+
+6. **IAM Service Account Credentials API** enable করো: GCP console-এ
+   project `instaweather-62a8a` select করে **APIs & Services → Library**
+   → "IAM Service Account Credentials API" খুঁজে **Enable**।
+7. তোমার account-কে ওই service account-এর token বানানোর অনুমতি দাও:
+   **IAM & Admin → Service Accounts** → service account-টায় click →
+   **Permissions → Grant access** → principal:
+   `pallobhasan62@gmail.com`, role: **Service Account Token Creator**
+   (`roles/iam.serviceAccountTokenCreator`) → **Save**।
+   এই অনুমতি শুধু ওই একটা service account-এর ওপর, পুরো project-এ নয়।
 
 ### 3. Device token নাও (phone থেকে)
 
@@ -149,9 +175,8 @@ Apps Script editor-এ: gear icon **Project Settings** → নিচে
 
 | Property | Value |
 |---|---|
-| `FCM_PROJECT_ID` | JSON-এর `project_id` |
-| `FCM_CLIENT_EMAIL` | JSON-এর `client_email` |
-| `FCM_PRIVATE_KEY` | JSON-এর `private_key` value হুবহু, `\n` গুলো যেমন আছে তেমনই, চারপাশের quote ছাড়া |
+| `FCM_PROJECT_ID` | `instaweather-62a8a` |
+| `FCM_CLIENT_EMAIL` | `iw-apps-script-watchdog@instaweather-62a8a.iam.gserviceaccount.com` |
 | `DEVICE_TOKEN` | App থেকে copy করা token |
 | `HEALTHCHECK_PING_URL` | নতুন healthchecks check-এর ping URL |
 | `SIMULATE_ENABLED` | `false` (শুধু test-এর সময় `true`) |
@@ -181,8 +206,10 @@ Function dropdown থেকে একে একে Run করে log দেখ�
 
 1. `selfTest` → `PASS` (health নিয়ম + payload shape, কিছু যায় না)।
 2. `validateConfig` → সব property ঠিক আছে কিনা (value দেখায় না)।
-3. `validateFcmAuth` → service account Google accept করেছে কিনা
-   (push যায় না)।
+3. `validateFcmAuth` → keyless impersonation token Google accept
+   করেছে কিনা (push যায় না)। Fail হলে log-এর কারণ দেখো: GCP link,
+   IAM Credentials API enable, Token Creator অনুমতি — এই তিনটার
+   একটা বাকি থাকলে fail হবে।
 4. `checkNow` → এখনই একবার health check; server healthy থাকলে কোনো
    push/email যাবে না, healthchecks ping যাবে।
 5. `showStatus` → trigger ঠিক ১টা, state, email quota।
@@ -248,10 +275,14 @@ Google-এর প্রকাশিত সীমা (বদলাতে পা�
   করে।
 - **Email:** দেরি হতে পারে, spam-এ যেতে পারে, popup নাও হতে পারে।
   Email backup signal, মূল alert push + app-এর নিজের check।
-- **Secret:** private key Script Properties-এ থাকে; project share
-  করলে বা account compromise হলে key ফাঁস হতে পারে। Dedicated
-  service account + একটাই role বলে ক্ষতি সীমিত: ওই project-এ push
-  পাঠানো পর্যন্তই। ফাঁস সন্দেহ হলে GCP-তে key delete করে নতুন বসাও।
+- **Secret:** কোনো private key নেই, তাই key ফাঁস/rotate-এর ঝামেলা
+  নেই। Script Properties-এ secret শুধু `DEVICE_TOKEN` আর
+  `HEALTHCHECK_PING_URL`; project share করলে বা account compromise
+  হলে ওগুলো ফাঁস হতে পারে — project share করবে না। Token Creator
+  অনুমতি শুধু dedicated service account-টার ওপর, যার একটাই FCM
+  role, তাই ক্ষতি সীমিত: ওই project-এ push পাঠানো পর্যন্তই।
+  সন্দেহ হলে service account-এর Permissions থেকে Token Creator
+  অনুমতি তুলে দিলেই keyless পথ বন্ধ।
 
 ## বন্ধ করা / Turning it off
 
@@ -259,14 +290,17 @@ Google-এর প্রকাশিত সীমা (বদলাতে পা�
   trigger delete করো।
 - পুরো access তুলতে: `myaccount.google.com/permissions`-এ
   "Instaweather Apps Script Watchdog"-এর access remove করো।
-- Service-account key বাতিল করতে: GCP → IAM & Admin → Service
-  Accounts → ওই account → Keys → key delete।
+- Keyless পথ বন্ধ করতে: GCP → IAM & Admin → Service Accounts →
+  ওই account → Permissions → pallobhasan62@gmail.com-এর Service
+  Account Token Creator অনুমতি remove করো। কোনো key নেই বলে
+  delete করারও কিছু নেই; আগে download হওয়া JSON key থাকলে Keys
+  page থেকে delete করে file মুছে দাও।
 
 ## Files
 
 - `Code.gs` — পুরো watchdog (fixed template, secret শুধু Script
   Properties থেকে)।
-- `appsscript.json` — manifest: timezone Asia/Dhaka, ৩টা scope মাত্র।
+- `appsscript.json` — manifest: timezone Asia/Dhaka, ৪টা scope মাত্র।
 - এই `README.md`।
 
 Deploy/commit এখান থেকে হয়নি — project তুমি নিজে বানিয়ে paste করে
