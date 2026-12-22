@@ -98,6 +98,7 @@ export default {
       // Backup ack-resender (watchdog is primary, every 10s): if a
       // control push got no ack in ~3 min, resend same controlId.
       await maybeResendControl(env).catch(() => {});
+      await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       let fast = false;
@@ -183,6 +184,7 @@ export default {
       if (url.pathname === "/ack") return ack(req, env);
       if (url.pathname === "/pending-alerts") return pendingList(req, env);
       if (url.pathname === "/pending-test") return pendingTest(req, env);
+      if (url.pathname === "/pending-test-delayed") return pendingTestDelayed(req, env);
       if (url.pathname === "/sync") {
         if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
         return sync(req, env);
@@ -481,6 +483,7 @@ async function pendingList(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env)))
     return json({ ok: false, error: "forbidden" }, 403);
+  await materializeDelayedPending().catch(() => {});
   const rows = await pendingRows();
   return json({ ok: true, pending: rows, count: rows.length });
 }
@@ -497,6 +500,32 @@ async function pendingTest(req, env) {
     body: "This alert stayed pending on the server and arrived when you opened the app. Pending + new works.",
     createdAt: now });
   return json({ ok: true, alertId, createdAt: now });
+}
+// POST /pending-test-delayed (v3.58): schedule a pending alert
+// 2 minutes later, NO push. User removes+locks first, pending
+// is created while locked (DO alarm 20s / cron 1min / next
+// pending fetch materializes it), unlock screen-on flush is
+// the proof. Not in pending_alerts before due, so an early
+// flush can never deliver it before lock.
+async function pendingTestDelayed(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const now = Date.now();
+  const dueAt = now + 120 * 1000;
+  const alertId = "pending-delayed-" + now.toString(36);
+  await cachePut("pending-delayed", { alertId, dueAt }, 3600);
+  return json({ ok: true, alertId, scheduledAt: dueAt, delaySec: 120 });
+}
+async function materializeDelayedPending() {
+  const d = await cacheGet("pending-delayed").catch(() => null);
+  if (!d || !d.alertId || !d.dueAt || d.dueAt > Date.now()) return false;
+  await pendingStore({ alertId: d.alertId, key: "pending_delayed_test", sev: 2,
+    title: "Delayed pending test",
+    body: "This pending alert was created on the server while your screen was locked. Screen on/unlock flush works.",
+    createdAt: d.dueAt });
+  await cachePut("pending-delayed", { alertId: "", dueAt: 0 }, 60);
+  return true;
 }
 
 // POST /ack: app confirms a control push. Auth x-app-secret must
@@ -1783,6 +1812,7 @@ export class HeartbeatDO {
   async alarm() {
     ENV = this.env;
     try { await cachePut("heartbeat", { at: Date.now() }, 3600); } catch {}
+    try { await materializeDelayedPending(); } catch {} // v3.58
     finally {
       try { await this.state.storage.setAlarm(Date.now() + 20000); }
       catch {} // cron (1 min) re-arms if this ever fails

@@ -451,4 +451,14 @@ for pat in 'Listener probe test' 'buildListenerPage()' 'openListenerTest()' 'ACT
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS listener probe v3.57 wiring present, privacy-safe, no WifiLock"
+# Delayed pending test v3.58 wiring.
+for pat in 'pending-test-delayed' 'materializeDelayedPending' 'pending-delayed' 'delaySec: 120'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.58 worker missing: $pat"; exit 1; }
+done
+for pat in 'PENDING_DELAYED_URL' 'createDelayedTestPendingAsync' 'pendingDelayedResult' 'Scheduled '; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.58 pending missing: $pat"; exit 1; }
+done
+grep -qF 'Create delayed pending test (2 min)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.58 button missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS delayed pending test v3.58 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

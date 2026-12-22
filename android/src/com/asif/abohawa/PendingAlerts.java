@@ -28,6 +28,8 @@ public class PendingAlerts {
         "https://instaweather-push.pallobhasan62.workers.dev/pending-alerts";
     public static final String PENDING_TEST_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/pending-test";
+    public static final String PENDING_DELAYED_URL =
+        "https://instaweather-push.pallobhasan62.workers.dev/pending-test-delayed";
     static final long STALE_MS = 2 * 60 * 1000L;
     static final long DEBOUNCE_MS = 30 * 1000L;
 
@@ -362,6 +364,43 @@ public class PendingAlerts {
         }}).start();
     }
 
+    // Delayed pending test (v3.58): server creates the pending
+    // alert 2 minutes after tap, NO push. Remove+lock first,
+    // pending is created while locked, unlock = proof.
+    public static void createDelayedTestPendingAsync(final Context ctx,
+            final Runnable onDone) {
+        final Context app = ctx.getApplicationContext();
+        prefs(app).edit()
+            .putString("pendingDelayedResult", "Scheduling... wait")
+            .apply();
+        new Thread(new Runnable() { public void run() {
+            String resp = postJson(app, PENDING_DELAYED_URL, "{}");
+            String result = "failed: server/token unreachable";
+            long at = 0;
+            if (resp != null) {
+                try {
+                    JSONObject o = new JSONObject(resp);
+                    at = o.optLong("scheduledAt", 0);
+                    String id = o.optString("alertId", "");
+                    result = "Scheduled "
+                        + new java.text.SimpleDateFormat("HH:mm:ss",
+                            java.util.Locale.US).format(new java.util.Date(at))
+                        + (id.length() > 0 ? " id " + id : "")
+                        + " - now remove + lock, unlock after that time";
+                } catch (Exception e) {
+                    result = "scheduled on server, no push sent";
+                }
+            }
+            prefs(app).edit()
+                .putLong("pendingDelayedAt", at)
+                .putString("pendingDelayedResult", result)
+                .apply();
+            if (onDone != null) {
+                try { onDone.run(); } catch (Exception ignored) {}
+            }
+        }}).start();
+    }
+
     static String statusText(Context ctx) {
         SharedPreferences pr = prefs(ctx);
         StringBuilder sb = new StringBuilder();
@@ -383,6 +422,8 @@ public class PendingAlerts {
                              : ", pending flushed, check fresh/debounced");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
+        sb.append("\nDelayed pending: ")
+          .append(pr.getString("pendingDelayedResult", "not scheduled"));
         String hist = pr.getString("pendingFlushHistory", "");
         if (hist.length() > 0)
             sb.append("\nFlush history:\n").append(hist);

@@ -817,6 +817,12 @@ public class MainActivity extends Activity{
             +"within a few seconds.\n"
             +"4. Close and open the app again. "
             +"It must NOT arrive again (no duplicate).\n\n"
+            +"Delayed test (real proof): tap Create delayed "
+            +"pending test, wait for Scheduled time, remove + "
+            +"lock. Pending is created on the server 2 minutes "
+            +"later while locked. Unlock after the scheduled "
+            +"time, do NOT open the app. Sound = screen-on "
+            +"pending works.\n\n"
             +"Real alerts: sev3 pending 6 hours, sev2 3 hours, "
             +"sev1 1 hour. Older pending is dropped, never buzzes.\n\n"
             +"Limit: screen-on flush needs the app process alive. "
@@ -845,6 +851,18 @@ public class MainActivity extends Activity{
                         }});
                     }});
                 showPopup("Creating pending test alert...");
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Create delayed pending test (2 min)",new View.OnClickListener(){
+            public void onClick(View v){
+                PendingAlerts.createDelayedTestPendingAsync(MainActivity.this,
+                    new Runnable(){public void run(){
+                        runOnUiThread(new Runnable(){public void run(){
+                            refreshPendingStatus();
+                            showPopup("Scheduled. Now remove app + lock. Unlock after the scheduled time, do not open app.");
+                        }});
+                    }});
+                showPopup("Scheduling delayed pending test...");
             }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Flush pending now",new View.OnClickListener(){
