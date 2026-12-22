@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.80: Emergency + sound details status pending page-er moto: due fired delay second wake lock listener heartbeat path, sound source volume silent/vibrate play time. Sob phone default system, app volume baray na, min volume OFF.",
- "versionCode": 100,
- "versionName": "3.80"
+ "notes": "v3.81: Emergency test delayed 2 minute theke 30 second. Label status wake lock details 30 second onujayi. Sob phone default system, app volume baray na, min volume OFF.",
+ "versionCode": 101,
+ "versionName": "3.81"
 }

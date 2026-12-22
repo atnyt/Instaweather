@@ -636,7 +636,7 @@ for pat in 'emergency-copy' 'setEmergencyUri' 'setAppVolumePct' 'appVolumePct'; 
 grep -qF 'class VolumeBarView' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.76 bar view"; exit 1; }
 echo "PASS v3.76 emergency sound + volume bar"
 # v3.77 Emergency test ON/OFF + delayed + graph emergency
-for pat in 'Emergency test: OFF - tap to turn ON' 'Emergency test delayed (2 min)' 'refreshEmergTest' 'EmergencyTest.graphEmergency' '"EMERGENCY"'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.77 ui $pat"; exit 1; }; done
+for pat in 'Emergency test: OFF - tap to turn ON' 'Emergency test delayed (30 sec)' 'refreshEmergTest' 'EmergencyTest.graphEmergency' '"EMERGENCY"'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.77 ui $pat"; exit 1; }; done
 for pat in 'ACTION_FIRE' 'setAlarmClock' 'notifyAlertSev' 'emerg-test-' 'statusLine' 'clearIfTest'; do grep -rqF "$pat" android/src/com/asif/abohawa/EmergencyTest.java android/src/com/asif/abohawa/EmergencyCoordinator.java || { echo "FAIL v3.77 test $pat"; exit 1; }; done
 grep -qF 'EmergencyTest.ACTION_FIRE' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.77 receiver"; exit 1; }
 grep -qF 'emergency ring red glow' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.77 glow"; exit 1; }
@@ -665,4 +665,11 @@ for pat in 'ringerModeName' 'detailsLine' 'directRingerMode' 'Sound last play:' 
 grep -qF 'details status background' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.80 async details"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.80 emergency sound details status"
+# v3.81 delayed emergency 30 second
+grep -qF 'static final long DELAY_MS = 30 * 1000L;' android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.81 delay 30s"; exit 1; }
+for pat in 'Emergency test delayed (30 sec)' '30 second-e asbe'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.81 label $pat"; exit 1; }; done
+if grep -qF 'Emergency test delayed (2 min)' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v3.81 old label"; exit 1; fi
+for pat in 'acquireDelayWakeLock' 'startDelayTicker' 'wake lock held' 'Listener heartbeat:' 'DirectSound.detailsLine'; do grep -qF "$pat" android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.81 status $pat"; exit 1; }; done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.81 delayed emergency 30 second"
 echo "ALL_SELFCHECKS_OK"

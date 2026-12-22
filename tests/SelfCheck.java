@@ -824,6 +824,10 @@ public class SelfCheck{
            "emergency delay on time v3.80");
         ok((Long)dsec.invoke(null,0L,pt0)==0L,
            "emergency delay no due v3.80");
+        java.lang.reflect.Field dm=et.getDeclaredField("DELAY_MS");
+        dm.setAccessible(true);
+        ok(dm.getLong(null)==30000L,
+           "emergency delayed 30 second v3.81");
         Method rmn=ds.getDeclaredMethod("ringerModeName",
             int.class);
         rmn.setAccessible(true);

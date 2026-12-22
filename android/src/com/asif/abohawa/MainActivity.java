@@ -1701,7 +1701,7 @@ public class MainActivity extends Activity{
         page.addView(actionBox);
         page.addView(sectionHeader("EMERGENCY"));
         LinearLayout emergBox=card();
-        // v3.77 Emergency test ON/OFF + delayed (2 min).
+        // v3.81 Emergency test ON/OFF + delayed (30 sec).
         emergBox.addView(menuRow("Emergency test: OFF - tap to turn ON",
             new View.OnClickListener(){public void onClick(View v){
                 if(EmergencyTest.isOn(MainActivity.this)){
@@ -1715,12 +1715,12 @@ public class MainActivity extends Activity{
             }}));
         emergTestLabel=menuRowLabel;
         emergBox.addView(menuDivider());
-        emergBox.addView(menuRow("Emergency test delayed (2 min)",
+        emergBox.addView(menuRow("Emergency test delayed (30 sec)",
             new View.OnClickListener(){public void onClick(View v){
                 long due=EmergencyTest.scheduleDelayed(
                     MainActivity.this);
                 if(due>0) showPopup("Delayed emergency test set. "
-                    +"Remove app + lock screen, 2 minute-e asbe.");
+                    +"Remove app + lock screen, 30 second-e asbe.");
                 else showPopup("Could not start delayed test.");
                 refreshEmergTest();
             }}));

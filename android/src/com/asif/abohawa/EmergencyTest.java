@@ -16,18 +16,18 @@ import java.util.Locale;
 // v3.77 Emergency test: ON hole asol sev3 poth (notification,
 // loop sound, vibration, Stop, monitoring, graph red), OFF
 // hole sound bondho, graph sabhabik, status clear. Delayed
-// test exact alarm-clock diye 2 minute pore eki poth chalay,
+// test exact alarm-clock diye 30 second pore eki poth chalay,
 // remove+lock proof. Canonical test ID: duplicate alarm
 // window renew kore na. Volume tar-i, app baray na.
 public class EmergencyTest {
     static final String ACTION_FIRE =
         "com.asif.abohawa.EMERGENCY_TEST_FIRE";
-    static final long DELAY_MS = 2 * 60 * 1000L;
+    static final long DELAY_MS = 30 * 1000L;
     static final int NOTIF_ID = 1098;
     static final int REQ = 2098;
     // v3.79 wake lock delayed: tap thekei due porjonto partial
     // wake lock, listener tick 5s, sesh tick exact due-te.
-    // Panel note na, battery khoroch shudhu 2 minute window.
+    // Panel note na, battery khoroch shudhu 30 second window.
     static final long TICK_MS = 5 * 1000L;
     private static PowerManager.WakeLock delayWakeLock;
     private static Handler delayHandler;
@@ -177,7 +177,7 @@ public class EmergencyTest {
         return fire(app, id);
     }
 
-    // Delayed: tap, remove+lock, 2 minute pore exact alarm.
+    // Delayed: tap, remove+lock, 30 second pore exact alarm.
     // Returns due time or -1.
     public static long scheduleDelayed(Context ctx) {
         Context app = ctx.getApplicationContext();
