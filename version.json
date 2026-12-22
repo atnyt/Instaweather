@@ -1,6 +1,6 @@
 {
-  "versionCode": 78,
-  "versionName": "3.58",
+  "versionCode": 79,
+  "versionName": "3.59",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.58: Delayed pending test. Pending alert test page-e Create delayed pending test (2 min): server 2 minute pore pending toiri kore, push nai. Scheduled time dekhle remove+lock, scheduled time-er pore unlock, app open na kore sound ashle screen-on pending proof."
+  "notes": "v3.59: Screen khullei instant local alert. Listener screen on/unlock-e local pending + local weather check parallel, server wait nai, target 1-2 second. Pending page-e delay ms dekhabe."
 }

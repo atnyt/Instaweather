@@ -461,4 +461,10 @@ done
 grep -qF 'Create delayed pending test (2 min)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.58 button missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS delayed pending test v3.58 wiring present, no WifiLock"
+# Local instant screen-on v3.59 wiring.
+for pat in 'screen-on instant' 'flushServer(app, "screen-on", false)' 'screenInstantDelayMs' 'STALE_MS = 60'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.59 missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS local instant screen-on v3.59 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

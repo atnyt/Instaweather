@@ -30,8 +30,8 @@ public class PendingAlerts {
         "https://instaweather-push.pallobhasan62.workers.dev/pending-test";
     public static final String PENDING_DELAYED_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/pending-test-delayed";
-    static final long STALE_MS = 2 * 60 * 1000L;
-    static final long DEBOUNCE_MS = 30 * 1000L;
+    static final long STALE_MS = 60 * 1000L;
+    static final long DEBOUNCE_MS = 20 * 1000L;
 
     // ---- Pure helpers (unit-tested in tests/SelfCheck.java) ----
     static long expiryMs(int sev) {
@@ -87,23 +87,26 @@ public class PendingAlerts {
     // keeps its stale gate (quota). Flush and check run in
     // parallel under a short wake lock so neither waits.
     static boolean shouldScreenFlush(long lastScreenFlushAt, long now) {
-        return now - lastScreenFlushAt >= 10 * 1000L;
+        return now - lastScreenFlushAt >= 3 * 1000L;
     }
     static void onScreenOn(final Context app, String action) {
+        // v3.59 local instant: screen khullei alert, server
+        // dependency chara. FIRST spawn the instant thread:
+        // local pending flush (no network) + local weather
+        // check in parallel. Server pending fetch runs after,
+        // single short attempt, never blocking the local path.
+        // No poll, no websocket: battery near zero.
+        final long t0 = System.currentTimeMillis();
         SharedPreferences pr = prefs(app);
-        long now = System.currentTimeMillis();
-        pr.edit().putLong("screenOnAt", now)
+        pr.edit().putLong("screenOnAt", t0)
             .putString("screenOnAction", action).apply();
-        try { Scheduler.schedule(app); } catch (Exception ignored) {}
-        // Revival: screen-on is a wake too. If Always-on should
-        // be running but died while locked, restart it now.
-        try {
-            if (AlwaysOnService.shouldBeOn(app)
-                    && !BgTest.survivalPhase(app))
-                AlwaysOnService.revive(app);
-        } catch (Exception ignored) {}
-        if (shouldScreenFlush(pr.getLong("screenFlushAt", 0), now)) {
-            pr.edit().putLong("screenFlushAt", now).apply();
+        final boolean doFlush =
+            shouldScreenFlush(pr.getLong("screenFlushAt", 0), t0);
+        if (doFlush) pr.edit().putLong("screenFlushAt", t0).apply();
+        final boolean doCheck = shouldCatchUp(
+            pr.getLong("lastCheck", 0), pr.getLong("catchUpAt", 0), t0);
+        if (doCheck) pr.edit().putLong("catchUpAt", t0).apply();
+        if (doFlush || doCheck) {
             new Thread(new Runnable() { public void run() {
                 android.os.PowerManager.WakeLock wl = null;
                 try {
@@ -117,22 +120,50 @@ public class PendingAlerts {
                         wl.acquire(30000);
                     }
                 } catch (Exception ignored) { wl = null; }
-                try { flush(app, "screen-on"); }
-                finally {
+                try {
+                    // Local first, instant: no network wait.
+                    if (doFlush) {
+                        int localShown = flushLocal(app,
+                            System.currentTimeMillis());
+                        long delay = System.currentTimeMillis() - t0;
+                        prefs(app).edit()
+                            .putLong("screenInstantDelayMs", delay)
+                            .putInt("screenInstantLocalShown", localShown)
+                            .apply();
+                        recordFlush(app, "screen-on instant: local "
+                            + localShown + " shown in " + delay + "ms");
+                    }
+                    // Weather check parallel with server fetch.
+                    Thread checkThread = null;
+                    if (doCheck) {
+                        checkThread = new Thread(new Runnable() {
+                            public void run() {
+                                try { WeatherEngine.check(app, true); }
+                                catch (Throwable ignored) {}
+                                prefs(app).edit().putLong("catchUpDoneAt",
+                                    System.currentTimeMillis()).apply();
+                            }});
+                        checkThread.start();
+                    }
+                    // Server pending after local, single attempt.
+                    if (doFlush) flushServer(app, "screen-on", false);
+                    if (checkThread != null) {
+                        try { checkThread.join(30000); }
+                        catch (Exception ignored) {}
+                    }
+                } finally {
                     try { if (wl != null && wl.isHeld()) wl.release(); }
                     catch (Exception ignored) {}
                 }
             }}).start();
         }
-        if (!shouldCatchUp(pr.getLong("lastCheck", 0),
-                pr.getLong("catchUpAt", 0), now)) return;
-        pr.edit().putLong("catchUpAt", now).apply();
-        new Thread(new Runnable() { public void run() {
-            try { WeatherEngine.check(app, true); }
-            catch (Throwable ignored) {}
-            prefs(app).edit().putLong("catchUpDoneAt",
-                System.currentTimeMillis()).apply();
-        }}).start();
+        // Bookkeeping after instant path is already running.
+        try { Scheduler.schedule(app); } catch (Exception ignored) {}
+        try {
+            if (AlwaysOnService.shouldBeOn(app)
+                    && !BgTest.survivalPhase(app))
+                AlwaysOnService.revive(app);
+        } catch (Exception ignored) {}
     }
 
     // ---- HTTP helpers (auth: x-app-secret = device token) ----
@@ -202,8 +233,19 @@ public class PendingAlerts {
         long now = System.currentTimeMillis();
         try {
             shown += flushLocal(app, now);
+            return shown + flushServer(app, why, true);
+        } catch (Exception e) { return shown; }
+    }
+
+    // Server pending fetch+show. retry=false on the screen-on
+    // instant path: one short attempt, local already shown.
+    static int flushServer(Context app, String why, boolean retry) {
+        int shown = 0;
+        long now = System.currentTimeMillis();
+        try {
             String resp = postJson(app, PENDING_URL, "{}");
-            if (resp == null) resp = postJson(app, PENDING_URL, "{}");
+            if (resp == null && retry)
+                resp = postJson(app, PENDING_URL, "{}");
             if (resp == null) {
                 prefs(app).edit().putLong("pendingFlushAt", now)
                     .putString("pendingFlushResult",
@@ -420,6 +462,10 @@ public class PendingAlerts {
                 java.util.Locale.US).format(new java.util.Date(so)))
             .append(cu >= so ? ", catch-up check done"
                              : ", pending flushed, check fresh/debounced");
+        long sd = pr.getLong("screenInstantDelayMs", -1);
+        if (sd >= 0) sb.append("\nScreen-on instant: local ")
+          .append(pr.getInt("screenInstantLocalShown", 0))
+          .append(" shown in ").append(sd).append("ms");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         sb.append("\nDelayed pending: ")
