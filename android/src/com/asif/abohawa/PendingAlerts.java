@@ -133,11 +133,18 @@ public class PendingAlerts {
                         recordFlush(app, "screen-on instant: local "
                             + localShown + " shown in " + delay + "ms");
                     }
-                    // Weather check parallel with server fetch.
+                    // v3.60: weather check, location refresh and
+                    // server pending fetch all parallel; none waits
+                    // for another (10-12s delay fix without
+                    // Always-on). Location refresh first inside
+                    // the check thread, then the check itself.
                     Thread checkThread = null;
                     if (doCheck) {
                         checkThread = new Thread(new Runnable() {
                             public void run() {
+                                try { WeatherEngine
+                                    .maybeAutoUpdateLocation(app); }
+                                catch (Throwable ignored) {}
                                 try { WeatherEngine.check(app, true); }
                                 catch (Throwable ignored) {}
                                 prefs(app).edit().putLong("catchUpDoneAt",
@@ -145,10 +152,20 @@ public class PendingAlerts {
                             }});
                         checkThread.start();
                     }
-                    // Server pending after local, single attempt.
-                    if (doFlush) flushServer(app, "screen-on", false);
+                    Thread serverThread = null;
+                    if (doFlush) {
+                        serverThread = new Thread(new Runnable() {
+                            public void run() {
+                                flushServer(app, "screen-on", true);
+                            }});
+                        serverThread.start();
+                    }
                     if (checkThread != null) {
                         try { checkThread.join(30000); }
+                        catch (Exception ignored) {}
+                    }
+                    if (serverThread != null) {
+                        try { serverThread.join(15000); }
                         catch (Exception ignored) {}
                     }
                 } finally {
@@ -174,8 +191,8 @@ public class PendingAlerts {
         try {
             con = (HttpURLConnection) new URL(url).openConnection();
             con.setRequestMethod("POST");
-            con.setConnectTimeout(3000);
-            con.setReadTimeout(5000);
+            con.setConnectTimeout(2000);
+            con.setReadTimeout(3500);
             con.setDoOutput(true);
             con.setRequestProperty("Content-Type", "application/json");
             con.setRequestProperty("x-app-secret", token);
@@ -278,7 +295,7 @@ public class PendingAlerts {
                 }
                 int nid = 5000 + Math.abs(alertId.hashCode() % 4000);
                 boolean delivered =
-                    WeatherEngine.notifyAlert(app, title, body, nid);
+                    WeatherEngine.notifyAlertSev(app, title, body, nid, sev);
                 PushReceiver.recordServerAlert(app, alertId,
                     key.length() > 0 ? key : "alert", now, delivered);
                 if (delivered) { shown++; ackAlertAsync(app, alertId); }
@@ -340,9 +357,9 @@ public class PendingAlerts {
                 int sev = a.optInt("sev", 1);
                 long createdAt = a.optLong("createdAt", 0);
                 if (pendingExpired(createdAt, sev, now)) continue;
-                boolean delivered = WeatherEngine.notifyAlert(app,
+                boolean delivered = WeatherEngine.notifyAlertSev(app,
                     a.optString("title", "Instaweather"),
-                    a.optString("body", ""), a.optInt("nid", 1098));
+                    a.optString("body", ""), a.optInt("nid", 1098), sev);
                 if (delivered) shown++; else keep.put(a);
             }
             pr.edit().putString("localPending", keep.toString()).apply();

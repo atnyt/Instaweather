@@ -462,9 +462,23 @@ grep -qF 'Create delayed pending test (2 min)' android/src/com/asif/abohawa/Main
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS delayed pending test v3.58 wiring present, no WifiLock"
 # Local instant screen-on v3.59 wiring.
-for pat in 'screen-on instant' 'flushServer(app, "screen-on", false)' 'screenInstantDelayMs' 'STALE_MS = 60'; do
+for pat in 'screen-on instant' 'flushServer(app, "screen-on", true)' 'screenInstantDelayMs' 'STALE_MS = 60'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.59 missing: $pat"; exit 1; }
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS local instant screen-on v3.59 wiring present, no WifiLock"
+# Smooth v3.60 wiring: listener off-screen check, emergency
+# channel DND bypass, central duplicate gate, parallel screen-on.
+for pat in 'shouldOffscreenCheck' 'OFFSCREEN_CHECK_MS = 5' 'listenerCheckAt' 'abohawa:listenercheck' 'flushLocal(app' 'listener off-screen'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.60 listener missing: $pat"; exit 1; }
+done
+for pat in 'EMERGENCY_CHANNEL="emergency_alerts"' 'setBypassDnd(true)' 'USAGE_ALARM' 'duplicateSuppressed' 'DUPLICATE_WINDOW_MS=30' 'notifyAlertSev' 'lastNotifyHash'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.60 engine missing: $pat"; exit 1; }
+done
+for pat in 'serverThread.start()' 'maybeAutoUpdateLocation(app)' 'flushServer(app, "screen-on", true)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.60 pending missing: $pat"; exit 1; }
+done
+grep -qF 'notifyAlertSev(ctx, title, body, nid, sev)' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.60 push sev missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS smooth v3.60 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

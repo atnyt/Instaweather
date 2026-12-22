@@ -1,6 +1,6 @@
 {
-  "versionCode": 79,
-  "versionName": "3.59",
+  "versionCode": 80,
+  "versionName": "3.60",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.59: Screen khullei instant local alert. Listener screen on/unlock-e local pending + local weather check parallel, server wait nai, target 1-2 second. Pending page-e delay ms dekhabe."
+  "notes": "v3.60: Sob smooth. Listener diye screen off-e 5 minute por por weather check + alert, Always-on chara. Screen khulle instant, duplicate prai sunno, emergency alarm sound + DND bypass."
 }

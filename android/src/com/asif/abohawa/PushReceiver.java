@@ -631,7 +631,7 @@ public class PushReceiver extends BroadcastReceiver {
             int nid = 5000 + (alertId != null && alertId.length() > 0
                 ? Math.abs(alertId.hashCode() % 4000)
                 : (int) (now % 4000));
-            boolean delivered = WeatherEngine.notifyAlert(ctx, title, body, nid);
+            boolean delivered = WeatherEngine.notifyAlertSev(ctx, title, body, nid, sev);
             recordServerAlert(ctx, alertId, serverType, now, delivered);
             // Shown on phone: ack so the server pending store
             // drops it. Undelivered stays pending for app open.

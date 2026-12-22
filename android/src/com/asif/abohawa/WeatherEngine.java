@@ -16,6 +16,7 @@ import java.util.*;
 public class WeatherEngine {
     public static final String PREFS="abohawa";
     public static final String CHANNEL="weather_alerts_sound";
+    public static final String EMERGENCY_CHANNEL="emergency_alerts";
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
     public static String conditionBn(int code){
@@ -714,31 +715,81 @@ public class WeatherEngine {
             }
         }
     }
+    // Emergency channel (v3.60): alarm-stream sound + DND bypass
+    // request. Bypass only takes effect if Asif grants DND policy
+    // access; without the grant the system ignores it safely.
+    public static void ensureEmergencyChannel(Context ctx){
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if(nm!=null&&nm.getNotificationChannel(EMERGENCY_CHANNEL)==null){
+                NotificationChannel ch=new NotificationChannel(EMERGENCY_CHANNEL,"Instaweather Emergency",NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("Emergency weather alerts, alarm sound");
+                Uri sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if(sound==null) sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                AudioAttributes aa=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+                ch.setSound(sound,aa);
+                ch.enableVibration(true);
+                ch.setVibrationPattern(new long[]{0,400,150,400});
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                try{ ch.setBypassDnd(true); }catch(Exception ignored){}
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
+    // Central duplicate gate (v3.60, duplicate prai sunno): every
+    // path (local check, push, pending flush, listener) funnels
+    // through notifyAlertSev. Identical title+body delivered
+    // within 30 min never buzzes twice. Test alerts exempt so
+    // repeated phone tests still sound.
+    static final long DUPLICATE_WINDOW_MS=30*60*1000L;
+    static String alertHash(String title,String body){
+        String s=(title==null?"":title)+"\n"+(body==null?"":body);
+        return s.length()+":"+s.hashCode();
+    }
+    static boolean duplicateSuppressed(String lastHash,long lastAt,
+            String hash,long now){
+        return hash!=null&&hash.equals(lastHash)&&lastAt>0
+            &&now-lastAt>=0&&now-lastAt<DUPLICATE_WINDOW_MS;
+    }
+    static boolean isTestAlert(String title,String body){
+        String s=((title==null?"":title)+" "+(body==null?"":body))
+            .toLowerCase(java.util.Locale.US);
+        return s.contains("test");
+    }
     public static boolean notifyAlert(Context ctx,String title,String body,int id){
+        return notifyAlertSev(ctx,title,body,id,1);
+    }
+    public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev){
         try{
         if(Build.VERSION.SDK_INT>=33
            && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             return false;
-        ensureChannel(ctx);
+        boolean emerg=sev>=3;
+        String channelId=emerg?EMERGENCY_CHANNEL:CHANNEL;
+        if(emerg) ensureEmergencyChannel(ctx); else ensureChannel(ctx);
         NotificationManager nm0=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm0==null||!nm0.areNotificationsEnabled()) return false;
         if(Build.VERSION.SDK_INT>=26){
-            NotificationChannel ch0=nm0.getNotificationChannel(CHANNEL);
-            // Not delivered (dedupe must not burn) when the channel
-            // cannot make sound at all: importance below DEFAULT, or
-            // sound switched off for the channel. DEFAULT importance
-            // still sounds, so that counts as delivered; Self-test
-            // warns that the popup may not show then.
+            NotificationChannel ch0=nm0.getNotificationChannel(channelId);
             if(ch0!=null&&(ch0.getImportance()<NotificationManager.IMPORTANCE_DEFAULT
                 ||ch0.getSound()==null)) return false;
         }
+        long nowMs=System.currentTimeMillis();
+        String hash=alertHash(title,body);
+        SharedPreferences pr=p(ctx);
+        if(!isTestAlert(title,body)&&duplicateSuppressed(
+                pr.getString("lastNotifyHash",""),
+                pr.getLong("lastNotifyAt",0),hash,nowMs))
+            return true; // already buzzed once, duplicate sunno
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b;
-        if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,CHANNEL);
+        if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
         else b=new Notification.Builder(ctx);
-        Uri sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        Uri sound=RingtoneManager.getDefaultUri(emerg
+            ?RingtoneManager.TYPE_ALARM:RingtoneManager.TYPE_NOTIFICATION);
+        if(sound==null) sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         b.setSmallIcon(R.drawable.ic_launcher)
          .setContentTitle(title)
          .setContentText(body)
@@ -746,16 +797,18 @@ public class WeatherEngine {
          .setContentIntent(pi)
          .setAutoCancel(true)
          .setSound(sound)
-         .setVibrate(new long[]{0,250,120,250})
+         .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
          .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE)
          .setPriority(Notification.PRIORITY_HIGH)
          .setCategory(Notification.CATEGORY_ALARM)
          .setVisibility(Notification.VISIBILITY_PUBLIC)
-         .setWhen(System.currentTimeMillis())
+         .setWhen(nowMs)
          .setShowWhen(true);
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm==null) return false;
         nm.notify(id,b.build());
+        pr.edit().putString("lastNotifyHash",hash)
+            .putLong("lastNotifyAt",nowMs).apply();
         return true;
         }catch(Exception e){ return false; }
     }
@@ -1728,7 +1781,7 @@ public class WeatherEngine {
                 }
             }
             if(body!=null&&body.length()>10){
-                if(notifyAlert(ctx,"Emergency",body,1099))
+                if(notifyAlertSev(ctx,"Emergency",body,1099,3))
                     pr.edit().putLong("lastOfflineAlert",now)
                         .putLong("lastAlertAt",now).putString("lastAlertText",body).apply();
             }
@@ -2231,7 +2284,8 @@ public class WeatherEngine {
                 int nid=1001+Math.abs(fresh.get(0).key.hashCode()%100);
                 boolean anyEmerg=false;
                 for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
-                delivered=notifyAlert(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid);
+                int maxSev0=1; for(Alert a:fresh) if(a.sev>maxSev0) maxSev0=a.sev;
+                delivered=notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0);
                 if(!delivered){
                     int maxSev=1; for(Alert a:fresh) if(a.sev>maxSev) maxSev=a.sev;
                     PendingAlerts.storeLocal(ctx,

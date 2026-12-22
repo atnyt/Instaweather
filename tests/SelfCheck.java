@@ -632,6 +632,36 @@ public class SelfCheck{
         ok(!(Boolean)ssf.invoke(null,pt0,pt0+2000L),"screen flush pair debounce 3s");
         ok((Boolean)ssf.invoke(null,pt0,pt0+4000L),"screen flush after 3s fires, no stale gate");
 
+
+        // Smooth v3.60 pure helpers: duplicate gate + listener
+        // off-screen check due logic.
+        Class<?> we360=Class.forName("com.asif.abohawa.WeatherEngine");
+        Method dup=we360.getDeclaredMethod("duplicateSuppressed",
+            String.class,long.class,String.class,long.class);
+        dup.setAccessible(true);
+        ok((Boolean)dup.invoke(null,"9:123",pt0,"9:123",pt0+60000L),
+           "duplicate same hash 1min suppressed");
+        ok(!(Boolean)dup.invoke(null,"9:123",pt0,"9:123",pt0+31*60*1000L),
+           "duplicate after 30min allowed");
+        ok(!(Boolean)dup.invoke(null,"9:123",pt0,"9:999",pt0+60000L),
+           "duplicate different hash allowed");
+        Method ah=we360.getDeclaredMethod("alertHash",String.class,String.class);
+        ah.setAccessible(true);
+        ok(ah.invoke(null,"A","B").equals(ah.invoke(null,"A","B")),
+           "alert hash stable");
+        Class<?> lp=Class.forName("com.asif.abohawa.ListenerProbeService");
+        Method soc=lp.getDeclaredMethod("shouldOffscreenCheck",
+            long.class,long.class,long.class,boolean.class);
+        soc.setAccessible(true);
+        ok((Boolean)soc.invoke(null,pt0,pt0,pt0+6*60*1000L,false),
+           "offscreen check due at 6min screen off");
+        ok(!(Boolean)soc.invoke(null,pt0,pt0,pt0+6*60*1000L,true),
+           "offscreen check skipped screen on");
+        ok(!(Boolean)soc.invoke(null,pt0,pt0,pt0+2*60*1000L,false),
+           "offscreen check not due at 2min");
+        ok((Boolean)soc.invoke(null,0L,0L,pt0,false),
+           "offscreen check first time due");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
