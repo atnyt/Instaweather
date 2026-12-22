@@ -1541,6 +1541,41 @@ public class MainActivity extends Activity{
     // Test page: separate page like Safe. Self-test option sits
     // here with Background test and phone-setting routes; future
     // tests also go here, never outside (Asif, 22 Dec 2026).
+    // v3.69 screen test systems toggle ON/OFF: click option
+    // rakha, OFF thakle system hudai run kore waste hobe na.
+    // Default ON (ager behaviour). Label live update hoy.
+    LinearLayout toggleRow(final String label,final String prefKey){
+        SharedPreferences pr=getSharedPreferences(
+            WeatherEngine.PREFS,MODE_PRIVATE);
+        boolean on=pr.getBoolean(prefKey,true);
+        final LinearLayout r=new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(dp(4),0,dp(4),0);
+        r.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));
+        final TextView t=tv(label+": "+(on?"ON":"OFF"),15,
+            Color.WHITE,2);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        r.addView(t);
+        final TextView sw=tv(on?"\u25CF ON":"\u25CB OFF",14,
+            on?Color.WHITE:SUB,2);
+        r.addView(sw);
+        r.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                SharedPreferences pr2=getSharedPreferences(
+                    WeatherEngine.PREFS,MODE_PRIVATE);
+                boolean now=!pr2.getBoolean(prefKey,true);
+                pr2.edit().putBoolean(prefKey,now).apply();
+                t.setText(label+": "+(now?"ON":"OFF"));
+                sw.setText(now?"\u25CF ON":"\u25CB OFF");
+                sw.setTextColor(now?Color.WHITE:SUB);
+                showPopup(label+" "+(now?"ON":"OFF")
+                    +(now?"":" - hudai run hobe na"));
+            }});
+        return r;
+    }
     void buildTestPage(){
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1557,6 +1592,12 @@ public class MainActivity extends Activity{
         head.addView(tv("Test",22,Color.WHITE,3));
         page.addView(head);
         LinearLayout actionBox=card();
+        actionBox.addView(toggleRow("Screen-on system","sysScreenOn"));
+        actionBox.addView(menuDivider());
+        actionBox.addView(toggleRow("Screen-off check","sysScreenOff"));
+        actionBox.addView(menuDivider());
+        actionBox.addView(toggleRow("Prefetch system","sysPrefetch"));
+        actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){ openSelfTest(); }}));
         actionBox.addView(menuDivider());

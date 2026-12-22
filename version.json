@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.68: honest Drip exposure status, Sound test page real Play/Pause/Stop buttons, choose system sound/file picker stored for alerts.",
- "versionCode": 88,
- "versionName": "3.68"
+ "notes": "v3.69: prefetch/screen-on unreachable fix, chosen/Drip/default sound chain (bundled only on total failure), volume follows system notification/alarm volume, diagnostics proof.",
+ "versionCode": 89,
+ "versionName": "3.69"
 }

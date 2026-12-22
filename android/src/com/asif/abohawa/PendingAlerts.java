@@ -103,6 +103,8 @@ public class PendingAlerts {
         return now - lastScreenFlushAt >= 3 * 1000L;
     }
     static void onScreenOn(final Context app, String action) {
+        // v3.69 toggle OFF: hudai run waste na.
+        if (!prefs(app).getBoolean("sysScreenOn", true)) return;
         // v3.59 local instant: screen khullei alert, server
         // dependency chara. FIRST spawn the instant thread:
         // local pending flush (no network) + local weather
@@ -201,7 +203,7 @@ public class PendingAlerts {
 
     // ---- HTTP helpers (auth: x-app-secret = device token) ----
     static String postJson(Context ctx, String url, String body) {
-        return postJson(ctx, url, body, 2000, 3500);
+        return postJson(ctx, url, body, 5000, 8000); // v3.69 container cold DNS/TLS: short timeouts caused recurring unreachable
     }
     static String postJson(Context ctx, String url, String body,
             int connectMs, int readMs) {
@@ -216,6 +218,8 @@ public class PendingAlerts {
             con.setDoOutput(true);
             con.setRequestProperty("Content-Type", "application/json");
             con.setRequestProperty("x-app-secret", token);
+            con.setRequestProperty("User-Agent", "Instaweather/3.69");
+            con.setRequestProperty("Accept", "application/json");
             byte[] bytes = body.getBytes("UTF-8");
             con.setFixedLengthStreamingMode(bytes.length);
             OutputStream out = con.getOutputStream();
@@ -231,8 +235,14 @@ public class PendingAlerts {
             while ((line = br.readLine()) != null) sb.append(line);
             br.close();
             return rc >= 200 && rc < 300 ? sb.toString() : null;
-        } catch (Exception e) { return null; }
-        finally { if (con != null) con.disconnect(); }
+        } catch (Exception e) {
+            try { prefs(ctx).edit().putString("lastFetchError",
+                e.getClass().getSimpleName() + ": " +
+                String.valueOf(e.getMessage())).apply(); }
+            catch (Exception ignored) {}
+            if (con != null) con.disconnect();
+            return null;
+        }
     }
 
     // Ack one alert shown on this phone (push path + flush path).
@@ -286,8 +296,8 @@ public class PendingAlerts {
     static boolean lastFetchOk = false;
     // v3.64 staggered screen-on fetch: prothom fetch-er 500ms
     // pore dwitiyo fetch parallel, jeta age jobab debe setai.
-    // Timeout connect 1s / read 2s, unreachable holeo mot
-    // opekkha 2-3 second, ager 5-6 second na. Pure helper:
+    // v3.69 timeout connect 3s / read 5s (container cold
+    // network), deadline 9s. Pure helper:
     // dwitiyo fetch tokhoni dorkar jokhon prothomta 500ms-e
     // sesh hoyni.
     static boolean shouldStagger(long fetchStart, long now,
@@ -299,25 +309,25 @@ public class PendingAlerts {
         final boolean[] done = new boolean[1];
         final Object lock = new Object();
         Thread a = new Thread(new Runnable() { public void run() {
-            String r = postJson(app, PENDING_URL, "{}", 1000, 2000);
+            String r = postJson(app, PENDING_URL, "{}", 3000, 5000);
             synchronized (lock) {
-                if (result[0] == null) result[0] = r;
-                done[0] = true; lock.notifyAll();
+                if (r != null && result[0] == null) result[0] = r;
+                if (r != null) { done[0] = true; lock.notifyAll(); }
             }
         }});
         a.start();
         Thread b = new Thread(new Runnable() { public void run() {
             try { Thread.sleep(500); } catch (Exception ignored) {}
             synchronized (lock) { if (done[0]) return; }
-            String r = postJson(app, PENDING_URL, "{}", 1000, 2000);
+            String r = postJson(app, PENDING_URL, "{}", 3000, 5000);
             synchronized (lock) {
-                if (result[0] == null) result[0] = r;
-                done[0] = true; lock.notifyAll();
+                if (r != null && result[0] == null) result[0] = r;
+                if (r != null) { done[0] = true; lock.notifyAll(); }
             }
         }});
         b.start();
         synchronized (lock) {
-            long deadline = System.currentTimeMillis() + 3000L;
+            long deadline = System.currentTimeMillis() + 9000L; // v3.69 >= attempt finish 8.5s
             while (!done[0]
                     && System.currentTimeMillis() < deadline) {
                 try { lock.wait(250); } catch (Exception ignored) {}
@@ -325,7 +335,24 @@ public class PendingAlerts {
             return result[0];
         }
     }
+    static final Object FETCH_LOCK = new Object();
     static int flushServerHold(Context app, String why,
+            boolean retry, boolean hold) {
+        return flushServerHoldOk(app, why, retry, hold, null);
+    }
+    // v3.69 single-flight: concurrent prefetch/screen-on/
+    // app-open fetches serialise, no lastFetchOk race, no
+    // duplicate requests or diagnostics overwrite.
+    static int flushServerHoldOk(Context app, String why,
+            boolean retry, boolean hold, boolean[] okOut) {
+        synchronized (FETCH_LOCK) {
+            int shown = flushServerHoldLocked(app, why, retry, hold);
+            if (okOut != null && okOut.length > 0)
+                okOut[0] = lastFetchOk;
+            return shown;
+        }
+    }
+    static int flushServerHoldLocked(Context app, String why,
             boolean retry, boolean hold) {
         int shown = 0;
         long now = System.currentTimeMillis();
@@ -337,10 +364,11 @@ public class PendingAlerts {
             if ("screen-on".equals(why)) {
                 resp = fetchPendingStaggered(app);
             } else {
-                resp = postJson(app, PENDING_URL, "{}",
-                    hold ? 1500 : 2000, hold ? 2500 : 3500);
-                if (resp == null && retry)
-                    resp = postJson(app, PENDING_URL, "{}");
+                resp = postJson(app, PENDING_URL, "{}", 5000, 8000);
+                if (resp == null && retry) {
+                    try { Thread.sleep(1000); } catch (Exception ignored) {}
+                    resp = postJson(app, PENDING_URL, "{}", 5000, 8000);
+                }
             }
             prefs(app).edit().putLong("diagFetchEndAt",
                 System.currentTimeMillis()).apply();
@@ -404,8 +432,9 @@ public class PendingAlerts {
     // queue while screen off, hold sev1/2 for screen-on.
     // Returns true when the server answered (backoff reset).
     static boolean prefetch(Context app) {
-        flushServerHold(app, "prefetch", false, true);
-        return lastFetchOk;
+        boolean[] ok = new boolean[1];
+        flushServerHoldOk(app, "prefetch", true, true, ok);
+        return ok[0];
     }
     // v3.64 delayed silent wake: server data-only push diye
     // jagay, pending hold kore queue-te ane (sev3 songe songe,
@@ -746,6 +775,7 @@ public class PendingAlerts {
           .append(", listenerOwn ")
           .append(own > 0 ? tf.format(new java.util.Date(own)) : "-");
         sb.append("\n").append(DirectSound.statusLine(ctx));
+        sb.append("\nLast fetch error: ").append(pr.getString("lastFetchError","none"));
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         sb.append("\nDelayed pending: ")

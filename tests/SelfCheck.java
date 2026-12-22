@@ -748,8 +748,8 @@ public class SelfCheck{
            "prefetch interval 5min low battery");
         ok((Long)pi.invoke(null,false,1)==2*60*1000L,
            "prefetch backoff doubles from 60s v3.64");
-        ok((Long)pi.invoke(null,false,9)==10*60*1000L,
-           "prefetch backoff cap 10min");
+        ok((Long)pi.invoke(null,false,9)==4*60*1000L,
+           "prefetch backoff cap 4min v3.69");
         Method sp=lp.getDeclaredMethod("shouldPrefetch",
             long.class,long.class,long.class,boolean.class);
         sp.setAccessible(true);
@@ -785,6 +785,11 @@ public class SelfCheck{
         ok((Boolean)si.invoke(null,0,2),"direct idle plays");
         ok((Boolean)si.invoke(null,2,3),"direct sev3 interrupts sev2");
         ok(!(Boolean)si.invoke(null,3,2),"direct sev2 never interrupts sev3");
+        Method vf=ds.getDeclaredMethod("volumeFraction",int.class,int.class);
+        vf.setAccessible(true);
+        ok((Float)vf.invoke(null,0,7)==0.0f,"volume zero follows system v3.69");
+        ok((Float)vf.invoke(null,7,7)==1.0f,"volume max follows system v3.69");
+        ok(Math.abs((Float)vf.invoke(null,1,7)-1.0f/7)<0.001f,"volume low is quiet not max v3.69");
 
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);

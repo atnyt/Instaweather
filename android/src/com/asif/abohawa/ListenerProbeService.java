@@ -57,16 +57,16 @@ public class ListenerProbeService extends NotificationListenerService {
     // screen off-e 60 second porpor pending local queue-te
     // ene rakha, screen khullei tatkhonik (2 min-e prefetch
     // timing miss-e 6 second delay hoisilo). Low battery-te
-    // 5 minute, server unreachable hole backoff (1->2->4->8,
-    // cap 10 minute), success-e reset. Din-e sorbochcho 1440
+    // 5 minute, server unreachable hole backoff (1->2->4,
+    // cap 4 minute v3.69), success-e reset. Din-e sorbochcho 1440
     // request, Workers quota-r 1.44%, battery estimate 2-3%.
     static long prefetchIntervalMs(boolean lowBattery,
             int failStreak) {
         long base = lowBattery ? 5 * 60 * 1000L : 60 * 1000L;
         long iv = base;
-        for (int i = 0; i < failStreak && iv < 10 * 60 * 1000L; i++)
-            iv *= 2;
-        return Math.min(iv, 10 * 60 * 1000L);
+        long cap = Math.max(base, 4 * 60 * 1000L); // v3.69 faster recovery
+        for (int i = 0; i < failStreak && iv < cap; i++) iv *= 2;
+        return Math.min(iv, cap);
     }
     static boolean shouldPrefetch(long lastPrefetch, long now,
             long intervalMs, boolean interactive) {
@@ -192,6 +192,7 @@ public class ListenerProbeService extends NotificationListenerService {
 
     private void maybeOffscreenCheck(final Context app) {
         try {
+            if (!prefs(app).getBoolean("sysScreenOff", true)) return;
             if (offscreenChecking) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -225,8 +226,33 @@ public class ListenerProbeService extends NotificationListenerService {
                     PendingAlerts.flushLocal(app,
                         System.currentTimeMillis(), false);
                     String r = WeatherEngine.check(app, true);
-                    if (!ServerWatch.isServerDown(app))
-                        PendingAlerts.prefetch(app);
+                    // v3.69 respect prefetch timing/backoff:
+                    // offscreen path must not bypass the cap.
+                    if (!ServerWatch.isServerDown(app)) {
+                        SharedPreferences pr3 = prefs(app);
+                        long iv = prefetchIntervalMs(
+                            lowBattery(app),
+                            pr3.getInt("prefetchFailStreak", 0));
+                        if (shouldPrefetch(
+                                pr3.getLong("prefetchAt", 0),
+                                System.currentTimeMillis(), iv,
+                                false)) {
+                            pr3.edit().putLong("prefetchAt",
+                                System.currentTimeMillis()).apply();
+                            boolean ok = PendingAlerts.prefetch(app);
+                            SharedPreferences pr4 = prefs(app);
+                            pr4.edit()
+                                .putInt("prefetchFailStreak", ok ? 0
+                                    : pr4.getInt(
+                                        "prefetchFailStreak", 0) + 1)
+                                .putString("prefetchResult", ok
+                                    ? "ok, queue ready"
+                                    : "unreachable, backoff")
+                                .putLong("prefetchCount",
+                                    pr4.getLong("prefetchCount", 0) + 1)
+                                .apply();
+                        }
+                    }
                     long doneAt = System.currentTimeMillis();
                     prefs(app).edit()
                         .putLong("listenerCheckDoneAt", doneAt)
@@ -251,6 +277,7 @@ public class ListenerProbeService extends NotificationListenerService {
     private boolean prefetching = false;
     private void maybePrefetch(final Context app) {
         try {
+            if (!prefs(app).getBoolean("sysPrefetch", true)) return;
             if (prefetching) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -268,6 +295,19 @@ public class ListenerProbeService extends NotificationListenerService {
             prefetching = true;
             pr.edit().putLong("prefetchAt", now).apply();
             new Thread(new Runnable() { public void run() {
+                android.os.PowerManager.WakeLock wl = null;
+                try {
+                    android.os.PowerManager pm2 =
+                        (android.os.PowerManager) app.getSystemService(
+                            Context.POWER_SERVICE);
+                    if (pm2 != null) {
+                        wl = pm2.newWakeLock(
+                            android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                            "abohawa:prefetch");
+                        wl.setReferenceCounted(false);
+                        wl.acquire(60000);
+                    }
+                } catch (Exception ignored) { wl = null; }
                 try {
                     boolean ok = PendingAlerts.prefetch(app);
                     SharedPreferences pr2 = prefs(app);
@@ -280,7 +320,11 @@ public class ListenerProbeService extends NotificationListenerService {
                             pr2.getLong("prefetchCount", 0) + 1)
                         .apply();
                 } catch (Throwable ignored) {
-                } finally { prefetching = false; }
+                } finally {
+                    prefetching = false;
+                    try { if (wl != null && wl.isHeld()) wl.release(); }
+                    catch (Exception ignored) {}
+                }
             }}).start();
         } catch (Exception ignored) { prefetching = false; }
     }

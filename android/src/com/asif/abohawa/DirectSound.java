@@ -16,6 +16,7 @@ public class DirectSound {
     private static MediaPlayer player;
     private static int playingSev;
     private static boolean paused;
+    private static int generation;
     private static AudioManager audioMgr;
     private static AudioFocusRequest focusReq;
 
@@ -36,6 +37,17 @@ public class DirectSound {
     }
     static String usageName(int sev){
         return sev>=3?"alarm":"notification";
+    }
+    // v3.69 volume niyom: player volume follows the system
+    // notification (sev1/2) / alarm (sev3) stream volume.
+    // Container mapped usage to a fixed loud path ignoring
+    // the stream level (eto sound, kome bare na). Scale
+    // explicitly: fraction = streamVol / streamMax.
+    static float volumeFraction(int vol,int max){
+        if(max<=0) return 1.0f;
+        if(vol<=0) return 0.0f;
+        if(vol>=max) return 1.0f;
+        return vol/(float)max;
     }
 
     public static synchronized boolean play(Context ctx,int sev){
@@ -68,32 +80,85 @@ public class DirectSound {
                     .setAudioAttributes(aa).build();
                 audioMgr.requestAudioFocus(focusReq);
             }
-            MediaPlayer mp=new MediaPlayer();
-            mp.setAudioAttributes(aa);
+            // v3.69 candidate chain: chosen -> exact Drip ->
+            // system default -> bundled ONLY if every system
+            // candidate fails prepare. Each candidate is fully
+            // prepared before accepting, so a URI that sets but
+            // cannot play no longer silently becomes bundled,
+            // and diagnostics record why candidates failed.
             Uri chosen=chosenUri(app);
             Uri drip=dripUri(app);
-            Uri sysUri=chosen!=null?chosen:(drip!=null?drip:defaultToneUri(app));
-            String sysSource=chosen!=null?"chosen":(drip!=null?"system-drip":"system-default");
-            if(sysUri!=null){
-                try{ mp.setDataSource(app,sysUri); source=sysSource; }
-                catch(Exception e2){ mp.reset(); mp.setAudioAttributes(aa);
-                    mp.setDataSource(toneFile(app).getAbsolutePath()); source="bundled"; }
-            } else mp.setDataSource(toneFile(app).getAbsolutePath());
+            Uri def=defaultToneUri(app);
+            Uri[] candUris={chosen,drip,def};
+            String[] candNames={"chosen","system-drip","system-default"};
+            MediaPlayer mp=null; String candErr="";
+            for(int ci=0;ci<candUris.length&&mp==null;ci++){
+                if(candUris[ci]==null) continue;
+                if(ci>0&&candUris[ci].equals(candUris[0])) continue;
+                MediaPlayer trial=new MediaPlayer();
+                try{
+                    trial.setAudioAttributes(aa);
+                    try{ trial.setDataSource(app,candUris[ci]); }
+                    catch(Exception e1){
+                        // Container content URIs sometimes need
+                        // an open file descriptor instead.
+                        android.os.ParcelFileDescriptor pfd=app
+                            .getContentResolver()
+                            .openFileDescriptor(candUris[ci],"r");
+                        if(pfd==null) throw e1;
+                        trial.reset(); trial.setAudioAttributes(aa);
+                        trial.setDataSource(pfd.getFileDescriptor());
+                    }
+                    trial.prepare();
+                    mp=trial; source=candNames[ci];
+                }catch(Exception e2){
+                    candErr+=candNames[ci]+":"+
+                        e2.getClass().getSimpleName()+" ";
+                    try{ trial.release(); }catch(Exception ignored){}
+                }
+            }
+            try{ app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+                .putString("directCandidateError",candErr.trim())
+                .putString("directChosenTitle",app
+                    .getSharedPreferences(WeatherEngine.PREFS,
+                    Context.MODE_PRIVATE)
+                    .getString("chosenSoundTitle",""))
+                .apply(); }catch(Exception ignored){}
+            if(mp==null){
+                mp=new MediaPlayer(); mp.setAudioAttributes(aa);
+                mp.setDataSource(toneFile(app).getAbsolutePath());
+                mp.prepare(); source="bundled";
+            }
             mp.setLooping(sev>=3);
+            int maxVol=audioMgr!=null?audioMgr
+                .getStreamMaxVolume(directStream(sev)):-1;
+            float vfrac=volumeFraction(vol,maxVol);
+            mp.setVolume(vfrac,vfrac);
+            try{ app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+                .putInt("directVolumePct",Math.round(vfrac*100))
+                .putInt("directVolumeMax",maxVol).apply(); }
+            catch(Exception ignored){}
             mp.setOnCompletionListener(new MediaPlayer
                 .OnCompletionListener(){
                 public void onCompletion(MediaPlayer m){
                     synchronized(DirectSound.class){ stopLocked(); }
                 }});
-            mp.prepare();
             mp.start();
             player=mp; playingSev=sev; paused=false;
+            final int gen=++generation;
+            final MediaPlayer mine=mp;
             if(sev>=3){
                 // Sev3 loop capped at 60s, then release.
+                // Generation+identity guard: an old timer can
+                // never kill a later/paused player (review).
                 new Handler(Looper.getMainLooper()).postDelayed(
                     new Runnable(){ public void run(){
                         synchronized(DirectSound.class){
-                            if(playingSev>=3) stopLocked();
+                            if(gen==generation&&player==mine
+                                    &&playingSev>=3&&!paused)
+                                stopLocked();
                         }}},60000);
             }
             vibrate(app,sev);
@@ -274,7 +339,7 @@ public class DirectSound {
     static synchronized void stopLocked(){
         try{ if(player!=null){ player.stop(); player.release(); } }
         catch(Exception ignored){}
-        player=null; playingSev=0; paused=false;
+        player=null; playingSev=0; paused=false; generation++;
         try{
             if(audioMgr!=null&&focusReq!=null
                &&Build.VERSION.SDK_INT>=26)
@@ -313,8 +378,12 @@ public class DirectSound {
                 +" "+pr.getString("directSource","bundled")
                 +" "+pr.getString("directUsage","?")
                 +" vol "+pr.getInt("directVolume",-1)
+                +"/"+pr.getInt("directVolumeMax",-1)
+                +" ("+pr.getInt("directVolumePct",-1)+"%)"
                 +" in "+pr.getLong("directMs",0)+"ms at "
-                +f.format(new java.util.Date(at));
+                +f.format(new java.util.Date(at))
+                +" chosen="+pr.getString("directChosenTitle","")
+                +" candErr="+pr.getString("directCandidateError","");
         }catch(Exception e){ return "Direct sound: unknown"; }
     }
 }

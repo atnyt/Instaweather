@@ -579,4 +579,22 @@ for pat in 'buildSoundPage' 'Choose system sound' 'Choose sound file' 'ACTION_RI
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS honest Drip + Play/Pause/Stop + picker v3.68 wiring present, no WifiLock"
+# v3.69 unreachable + sound candidate chain.
+for pat in '5000, 8000' '9000L' 'Last fetch error' 'flushServerHoldOk'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.69 pending missing: $pat"; exit 1; }
+done
+for pat in 'candidate chain' 'directCandidateError' 'openFileDescriptor' 'candNames'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.69 sound missing: $pat"; exit 1; }
+done
+grep -qF '4 * 60 * 1000L' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.69 backoff cap missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.69 unreachable + sound chain wiring present, no WifiLock"
+for pat in 'volumeFraction' 'mp.setVolume(vfrac,vfrac)' 'getStreamMaxVolume' 'directVolumePct'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.69 volume missing: $pat"; exit 1; }
+done
+echo "PASS v3.69 volume follows system stream"
+for pat in 'toggleRow' 'sysScreenOn' 'sysScreenOff' 'sysPrefetch'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.69 toggle missing: $pat"; exit 1; }
+done
+echo "PASS v3.69 screen system toggles"
 echo "ALL_SELFCHECKS_OK"
