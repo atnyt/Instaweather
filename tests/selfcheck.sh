@@ -597,4 +597,8 @@ for pat in 'toggleRow' 'sysScreenOn' 'sysScreenOff' 'sysPrefetch'; do
   grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.69 toggle missing: $pat"; exit 1; }
 done
 echo "PASS v3.69 screen system toggles"
+for pat in 'playingSource' 'openPfd' 'Re-read system volume' 'Prepared but start failed'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.70 missing: $pat"; exit 1; }
+done
+echo "PASS v3.70 sound review fixes"
 echo "ALL_SELFCHECKS_OK"

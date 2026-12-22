@@ -19,6 +19,9 @@ public class DirectSound {
     private static int generation;
     private static AudioManager audioMgr;
     private static AudioFocusRequest focusReq;
+    private static android.os.ParcelFileDescriptor openPfd;
+    private static Context appCtx;
+    private static String playingSource="";
 
     // Pure: sev3 alarm usage, sev1/2 notification usage.
     static int directUsage(int sev){
@@ -61,11 +64,16 @@ public class DirectSound {
                 Context.AUDIO_SERVICE);
             if(audioMgr!=null)
                 vol=audioMgr.getStreamVolume(directStream(sev));
-            if(player!=null&&player.isPlaying()){
+            appCtx=app;
+            if(player!=null&&(player.isPlaying()||paused)){
+                // Paused sev3 also protected from sev2 (review).
                 if(!shouldInterrupt(playingSev,sev)){
                     result="already-playing-sev"+playingSev;
-                    record(app,sev,result,vol,t0,source);
-                    return true; // sound already sounding
+                    record(app,playingSev,result,
+                        audioMgr!=null?audioMgr.getStreamVolume(
+                            directStream(playingSev)):-1,t0,
+                        playingSource);
+                    return true;
                 }
                 stopLocked();
             } else if(player!=null) stopLocked();
@@ -94,7 +102,10 @@ public class DirectSound {
             MediaPlayer mp=null; String candErr="";
             for(int ci=0;ci<candUris.length&&mp==null;ci++){
                 if(candUris[ci]==null) continue;
-                if(ci>0&&candUris[ci].equals(candUris[0])) continue;
+                boolean dup=false;
+                for(int cj=0;cj<ci;cj++)
+                    if(candUris[ci].equals(candUris[cj])) dup=true;
+                if(dup) continue;
                 MediaPlayer trial=new MediaPlayer();
                 try{
                     trial.setAudioAttributes(aa);
@@ -106,6 +117,7 @@ public class DirectSound {
                             .getContentResolver()
                             .openFileDescriptor(candUris[ci],"r");
                         if(pfd==null) throw e1;
+                        openPfd=pfd; // closed in stopLocked
                         trial.reset(); trial.setAudioAttributes(aa);
                         trial.setDataSource(pfd.getFileDescriptor());
                     }
@@ -115,6 +127,8 @@ public class DirectSound {
                     candErr+=candNames[ci]+":"+
                         e2.getClass().getSimpleName()+" ";
                     try{ trial.release(); }catch(Exception ignored){}
+                    if(openPfd!=null){ try{ openPfd.close(); }
+                        catch(Exception ignored){} openPfd=null; }
                 }
             }
             try{ app.getSharedPreferences(WeatherEngine.PREFS,
@@ -140,13 +154,26 @@ public class DirectSound {
                 .putInt("directVolumePct",Math.round(vfrac*100))
                 .putInt("directVolumeMax",maxVol).apply(); }
             catch(Exception ignored){}
+            final MediaPlayer mpRef=mp;
             mp.setOnCompletionListener(new MediaPlayer
                 .OnCompletionListener(){
                 public void onCompletion(MediaPlayer m){
-                    synchronized(DirectSound.class){ stopLocked(); }
+                    synchronized(DirectSound.class){
+                        if(player==mpRef) stopLocked();
+                    }
                 }});
-            mp.start();
+            try{ mp.start(); }
+            catch(Exception startErr){
+                // Prepared but start failed: try bundled once.
+                try{ mp.release(); }catch(Exception ignored){}
+                if("bundled".equals(source)) throw startErr;
+                mp=new MediaPlayer(); mp.setAudioAttributes(aa);
+                mp.setDataSource(toneFile(app).getAbsolutePath());
+                mp.setLooping(sev>=3); mp.setVolume(vfrac,vfrac);
+                mp.prepare(); mp.start(); source="bundled";
+            }
             player=mp; playingSev=sev; paused=false;
+            playingSource=source;
             final int gen=++generation;
             final MediaPlayer mine=mp;
             if(sev>=3){
@@ -280,6 +307,19 @@ public class DirectSound {
     public static synchronized boolean resume(){
         try{
             if(player!=null&&paused){
+                // Re-read system volume: follows current level.
+                if(appCtx!=null){
+                    AudioManager am=(AudioManager)appCtx
+                        .getSystemService(Context.AUDIO_SERVICE);
+                    if(am!=null){
+                        int v=am.getStreamVolume(
+                            directStream(playingSev));
+                        int mx=am.getStreamMaxVolume(
+                            directStream(playingSev));
+                        float f=volumeFraction(v,mx);
+                        player.setVolume(f,f);
+                    }
+                }
                 player.start(); paused=false; return true;
             }
         }catch(Exception ignored){}
@@ -297,7 +337,10 @@ public class DirectSound {
                 Context.MODE_PRIVATE).edit()
                 .remove("directPlayAt").remove("directResult")
                 .remove("directUsage").remove("directSource")
-                .remove("directVolume").remove("directMs").apply();
+                .remove("directVolume").remove("directMs")
+                .remove("directVolumePct").remove("directVolumeMax")
+                .remove("directCandidateError")
+                .remove("directChosenTitle").apply();
         }catch(Exception ignored){}
     }
     // Bundled tone ships as base64 text resource (repo push is
@@ -340,6 +383,9 @@ public class DirectSound {
         try{ if(player!=null){ player.stop(); player.release(); } }
         catch(Exception ignored){}
         player=null; playingSev=0; paused=false; generation++;
+        playingSource="";
+        if(openPfd!=null){ try{ openPfd.close(); }
+            catch(Exception ignored){} openPfd=null; }
         try{
             if(audioMgr!=null&&focusReq!=null
                &&Build.VERSION.SDK_INT>=26)
