@@ -75,7 +75,7 @@ echo "PASS xweather Safe wiring present"
 
 
 # Lightning v3.30 wiring: risk-gated poll, cap, 15 km alert, dedupe.
-for pat in 'lightningRiskLevel' 'lightningPollDue' 'LIGHTNING_MONTH_CAP=1300' \
+for pat in 'lightningRiskLevel' 'lightningPollDue' 'LIGHTNING_MONTH_CAP=450' \
            'parseLightningClosest' 'lightningAlertText' 'radius=15km' \
            'new Alert("lightning",3' 'lightningLastPollAt' \
            '20\*60\*1000L'; do
@@ -206,7 +206,7 @@ for pat in 'instaweather-push.pallobhasan62.workers.dev/sync' \
     || { echo "FAIL sync wiring missing in PushReceiver: $pat"; exit 1; }
 done
 for pat in 'PushReceiver.syncAsync(ctx,true,false)' \
-           'serverAlert_' 'LIGHTNING_POLLING=false' \
+           'serverAlert_' 'LIGHTNING_POLLING=true' \
            'if(!LIGHTNING_POLLING) return null' 'GOOGLE_DAY_CAP=45'; do
   grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
     || { echo "FAIL sync wiring missing in WeatherEngine: $pat"; exit 1; }
@@ -684,4 +684,14 @@ if grep -qF 'pendingCount: (await pendingRows()' server-push/worker/src/index.js
 grep -qF '.test-secret' .gitignore || { echo "FAIL v3.82 gitignore secret"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.82 audit bug fix"
+# v3.83 sorboccho develop
+for pat in 'dualPlaceAlert' 'dhanmondiScheduleHint' 'staleWeight' 'apiLedgerAllow' 'LIGHTNING_POLLING=true' 'LIGHTNING_MONTH_CAP=450' 'LIGHTNING_DAY_CAP=48'; do grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.83 engine $pat"; exit 1; }; done
+for pat in 'class Reconcile' 'shouldRun' 'reconcileWhy'; do grep -qF "$pat" android/src/com/asif/abohawa/Reconcile.java || { echo "FAIL v3.83 reconcile $pat"; exit 1; }; done
+grep -qF 'offscreenIntervalMs(lowBattery, risk)' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.83 adaptive"; exit 1; }
+grep -qF 'ackStageAsync' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.83 ack stage"; exit 1; }
+for pat in 'dual-track sev3' 'ackledger/' 'simidem/' 'cap: 900' 'stale guard'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.83 worker $pat"; exit 1; }; done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+grep -qF 'pressureDropHint' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 motion hint"; exit 1; }
+grep -qF 'TYPE_SIGNIFICANT_MOTION' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 significant motion"; exit 1; }
+echo "PASS v3.83 sorboccho develop"
 echo "ALL_SELFCHECKS_OK"

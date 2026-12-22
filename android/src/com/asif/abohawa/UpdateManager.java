@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=102;
-    static final String SELF_NAME="3.82";
+    static final int SELF_CODE=103;
+    static final String SELF_NAME="3.83";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -89,7 +89,7 @@ public class UpdateManager {
             long deadline=System.currentTimeMillis()+45000;
             while((n=in.read(buf))>0){
                 out.write(buf,0,n);
-                if(out.size()>20*1024*1024) throw new Exception("file too large");
+                if(out.size()>20*1034*1034) throw new Exception("file too large");
                 if(System.currentTimeMillis()>deadline) throw new Exception("download timed out");
             }
             return out.toByteArray();

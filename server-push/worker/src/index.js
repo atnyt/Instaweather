@@ -84,7 +84,7 @@ const QUOTA = {
   rainbow:     { cap: 5000,  period: "month", essential: true },
   weatherapi:  { cap: 45000, period: "month", essential: false },
   openweather: { cap: 45000, period: "month", essential: false },
-  xweather:    { cap: 1350,  period: "month", essential: true },
+  xweather:    { cap: 900,  period: "month", essential: true }, // v3.83 partition: server 900 + app local reserve 450 + safety 150 = 1500 polls
   google:      { cap: 45,    period: "day",   essential: false },
   // openmeteo free 10,000/day: COUNTED only (ledgerCount), never
   // ledgerAllow-gated, so the main call can never be stopped by
@@ -176,15 +176,19 @@ export default {
           { key: "thunder", sev: 3, text: "Thunderstorm happening now. If you are outside, go to a safe place." },
           { key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." },
         ];
+        const idem = req.headers.get("idempotency-key") || "";
+        if (idem) { const prev = await cacheGet("simidem/"+idem).catch(()=>null);
+          if (prev) return json({ ok:true, duplicate:true, alertId: prev.alertId }); }
         const title = "Emergency";
         const body = fresh.map(a => a.text).join("\n") +
           `\n${place} - now ${temp}°C, ${condition(code)} (Test)`;
         const r = await sendPush(env, token, {
           title, body,
-          data: { type: "sim", alertId: "sim-" + now.toString(36),
+          data: { type: "sim", alertId: idem ? "sim-"+idem.slice(0,64) : "sim-" + now.toString(36),
             key: "sim", keys: "sim", sev: "3", title, body, ts: String(now) },
           tag: "sim",
         });
+        if (idem && r.ok) await cachePut("simidem/"+idem, { alertId: "sim-"+idem.slice(0,64), at: now }, 3600).catch(()=>{});
         return json({ ...r, simulated: fresh.map(a => a.key) }, r.ok ? 200 : 502);
       }
       if (url.pathname === "/test" || url.pathname === "/wake-test") {
@@ -578,11 +582,11 @@ async function maybeRepushPending(env) {
     // Stage reached by age; a late first check sends once and
     // jumps straight to that stage (no back-to-back duplicates).
     const stage = row.sev >= 3
-      ? (age >= 30 * 60 * 1000 ? 2 : age >= 10 * 60 * 1000 ? 1 : 0)
+      ? (age >= 30*60*1000 ? 3 : age >= 10*60*1000 ? 2 : age >= 2*60*1000 ? 1 : 0)
       : (age >= 30 * 60 * 1000 ? 1 : 0);
     const done = row.repushCount || 0;
     if (!stage || done >= stage) continue;
-    if (row.lastPushAt && now - row.lastPushAt < 5 * 60 * 1000) continue;
+    if (row.lastPushAt && now - row.lastPushAt < (row.sev>=3?90*1000:5*60*1000)) continue;
     if (!(await pendingClaimRepush(row.alertId, done, stage, now)
         .catch(() => false))) continue;
     const r = await sendPush(env, token, {
@@ -689,8 +693,10 @@ async function ack(req, env) {
   // from the pending store. Same auth as control ack.
   if (body.type === "alert" && typeof body.alertId === "string"
       && body.alertId.length > 0 && body.alertId.length <= 200) {
-    const removed = await pendingAck(body.alertId).catch(() => false);
-    return json({ ok: true, acked: removed, alertId: body.alertId });
+    const stage = ["received","sound","stopped","shown"].includes(body.stage) ? body.stage : "shown";
+    await cachePut("ackledger/" + body.alertId, { stage, at: Date.now() }, 7*24*3600).catch(()=>{});
+    const removed = stage === "received" ? false : await pendingAck(body.alertId).catch(() => false);
+    return json({ ok: true, acked: removed, alertId: body.alertId, stage });
   }
   const controlId = typeof body.controlId === "string" ? body.controlId : "";
   const type = body.type;
@@ -1628,7 +1634,7 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
   const key = "src/" + name + "/" + locKey;
   const hit = await cacheGet(key);
   if (hit && Date.now() - hit.at < ttlSec * 1000) return hit.data;
-  if (quotaName && !(await ledgerAllow(quotaName))) return hit ? hit.data : null;
+  if (quotaName && !(await ledgerAllow(quotaName))) return (hit && Date.now()-hit.at < ttlSec*2000) ? hit.data : null; // v3.83 stale guard
   try {
     const data = await fetcher();
     await cachePut(key, { at: Date.now(), data }, ttlSec + 3600);
@@ -1641,7 +1647,7 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
                               : 5 * 60 * 1000;
     await cachePut(key, { at: Date.now() - ttlSec * 1000 + retryMs,
       data: hit ? hit.data : null }, ttlSec + 3600);
-    return hit ? hit.data : null;
+    return (hit && Date.now()-hit.at < ttlSec*2000) ? hit.data : null; // stale guard: >2x ttl never served as current
   }
 }
 
@@ -1836,15 +1842,29 @@ async function sendPush(env, token, msg) {
     message.android.notification = { channel_id: "alerts", sound: "default",
       tag: msg.tag || "instaweather" };
   }
-  const res = await fetch(
-    `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
-    { method: "POST",
-      headers: { Authorization: `Bearer ${access}`, "content-type": "application/json" },
-      body: JSON.stringify({ message }), signal: AbortSignal.timeout(10000) });
-  const text = await res.text();
-  if (!res.ok && (text.includes("UNREGISTERED") || text.includes("registration-token-not-registered")))
-    await cachePut("token-dead", { at: Date.now() }, 30 * 24 * 3600).catch(() => {});
-  return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+  const sendOne = async (m) => {
+    const res = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
+      { method: "POST",
+        headers: { Authorization: `Bearer ${access}`, "content-type": "application/json" },
+        body: JSON.stringify({ message: m }), signal: AbortSignal.timeout(10000) });
+    const text = await res.text();
+    if (!res.ok && (text.includes("UNREGISTERED") || text.includes("registration-token-not-registered")))
+      await cachePut("token-dead", { at: Date.now() }, 30 * 24 * 3600).catch(() => {});
+    return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+  };
+  // v3.83 dual-track sev3: notification track (system tray even if
+  // guest frozen) + data track (app wakes, sound loop). Same
+  // alertId/tag, app dedupe by alertId prevents double buzz.
+  if (sev >= 3 && msg.title && data.alertId) {
+    const dataMsg = { token, data: { ...data, track: "data" },
+      android: { priority: "HIGH", ttl: message.android.ttl } };
+    const notifMsg = { ...message, data: { ...data, track: "notif" } };
+    const [a, b] = await Promise.all([sendOne(notifMsg), sendOne(dataMsg)]);
+    return { ok: a.ok || b.ok, status: a.status, dual: true,
+      notifOk: a.ok, dataOk: b.ok, body: (a.body||"").slice(0,150) };
+  }
+  return sendOne(message);
 }
 
 let cachedToken = null, cachedExp = 0;

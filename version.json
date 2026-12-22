@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.82 audit bug fix: main-thread sound off, tap stop, owner stop, toggle absolute, dedupe commit, emergency test auto-off, push validation, listener heartbeat, server lock health. Sob phone default, app volume baray na.",
- "versionCode": 102,
- "versionName": "3.82"
+ "notes": "v3.83 sorboccho develop: dual FCM ack ledger, all-wake reconcile, adaptive cadence, local lightning quota partition, location OFF dual place schedule hint, API ledger stale guard. Sob phone default, app volume baray na.",
+ "versionCode": 103,
+ "versionName": "3.83"
 }

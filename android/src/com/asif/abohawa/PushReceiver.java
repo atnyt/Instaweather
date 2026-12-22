@@ -645,6 +645,7 @@ public class PushReceiver extends BroadcastReceiver {
                 long ts = Long.parseLong(firstOf(intent, "ts", "sentAt"));
                 pushCreatedAt = normalizeTsMs(ts,now);
             } catch (Exception ignored) {}
+            try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServer(ctx, alertId, serverType,
                 title, body, sev, pushCreatedAt, false);
             android.os.PowerManager pm=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);

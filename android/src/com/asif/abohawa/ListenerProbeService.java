@@ -41,7 +41,21 @@ public class ListenerProbeService extends NotificationListenerService {
     // skip (screen-on path instant check kore).
     static final long OFFSCREEN_CHECK_MS = 3 * 60 * 1000L;
     static long offscreenIntervalMs(boolean lowBattery) {
-        return lowBattery ? 5 * 60 * 1000L : OFFSCREEN_CHECK_MS;
+        return offscreenIntervalMs(lowBattery, 0);
+    }
+    // v3.83 adaptive: risk2 90s, risk1 3min, calm 5min, low 5min.
+    static long offscreenIntervalMs(boolean lowBattery, int risk) {
+        if (lowBattery) return 5 * 60 * 1000L;
+        if (risk >= 2) return 90 * 1000L;
+        if (risk == 1) return OFFSCREEN_CHECK_MS;
+        return 5 * 60 * 1000L;
+    }
+    static int currentRisk(android.content.SharedPreferences pr) {
+        try {
+            if (System.currentTimeMillis() > pr.getLong("riskUntil", 0))
+                return 0;
+            return pr.getInt("riskLevel", 0);
+        } catch (Exception e) { return 0; }
     }
     static boolean shouldOffscreenCheck(long lastCheck,
             long lastListenerCheck, long now, boolean interactive) {
@@ -51,10 +65,15 @@ public class ListenerProbeService extends NotificationListenerService {
     static boolean shouldOffscreenCheck(long lastCheck,
             long lastListenerCheck, long now, boolean interactive,
             boolean lowBattery) {
+        return shouldOffscreenCheck(lastCheck,lastListenerCheck,now,interactive,lowBattery,1);
+    }
+    static boolean shouldOffscreenCheck(long lastCheck,
+            long lastListenerCheck, long now, boolean interactive,
+            boolean lowBattery, int risk) {
         if (interactive) return false;
         long last = Math.max(lastCheck, lastListenerCheck);
         return last <= 0
-            || now - last >= offscreenIntervalMs(lowBattery);
+            || now - last >= offscreenIntervalMs(lowBattery, risk);
     }
     // v3.63 listener prefetch, v3.64 interval 60 second:
     // screen off-e 60 second porpor pending local queue-te
@@ -65,7 +84,7 @@ public class ListenerProbeService extends NotificationListenerService {
     // request, Workers quota-r 1.44%, battery estimate 2-3%.
     static long prefetchIntervalMs(boolean lowBattery,
             int failStreak) {
-        long base = lowBattery ? 5 * 60 * 1000L : 60 * 1000L;
+        long base = lowBattery ? 5 * 60 * 1000L : 60 * 1000L; // risk handled by caller interval cap
         long iv = base;
         long cap = Math.max(base, 4 * 60 * 1000L); // v3.69 faster recovery
         for (int i = 0; i < failStreak && iv < cap; i++) iv *= 2;
@@ -130,6 +149,7 @@ public class ListenerProbeService extends NotificationListenerService {
         try { PendingAlerts.ensureRegistered(app); }
         catch (Exception ignored) {}
         try { EmergencyTest.ensureDelayWindow(app); } catch (Exception ignored) {}
+        try { MotionHint.arm(app); } catch (Exception ignored) {}
         startHeartbeat(app);
     }
 
@@ -283,7 +303,7 @@ public class ListenerProbeService extends NotificationListenerService {
             long now = System.currentTimeMillis();
             if (!shouldOffscreenCheck(pr.getLong("lastCheck", 0),
                     pr.getLong("listenerCheckAt", 0), now,
-                    interactive, lowBattery(app))) return;
+                    interactive, lowBattery(app), currentRisk(pr))) return;
             offscreenChecking = true;
             pr.edit().putLong("listenerCheckAt", now)
                 .putLong("listenerCheckStartAt", now).apply();

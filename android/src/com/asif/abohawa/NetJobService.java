@@ -107,6 +107,7 @@ public class NetJobService extends JobService{
                     if(ui.length()>0) fetchedAt=new JSONObject(ui).optLong("fetchedAt",0);
                 }catch(Exception e){}
                 // v3.56 net-return wake: pending first, then check.
+                try{ Reconcile.wake(app,"net-return"); }catch(Exception e){}
                 try{ PendingAlerts.flush(app,"net wake"); }
                 catch(Exception e){}
                 if(System.currentTimeMillis()-fetchedAt>2*60*1000L){

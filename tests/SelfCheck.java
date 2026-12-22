@@ -300,9 +300,9 @@ public class SelfCheck{
            "lightning poll due rain-only after 11 min");
         ok(!(Boolean)lDue.invoke(null,t0,0L,0,0,"ok"),
            "lightning never polls without risk");
-        ok(!(Boolean)lDue.invoke(null,t0,0L,2,1300,"ok"),
+        ok(!(Boolean)lDue.invoke(null,t0,0L,2,450,"ok"),
            "lightning monthly cap blocks poll");
-        ok((Boolean)lDue.invoke(null,t0,0L,2,1299,"ok"),
+        ok((Boolean)lDue.invoke(null,t0,0L,2,449,"ok"),
            "lightning poll allowed under cap");
         ok(!(Boolean)lDue.invoke(null,t0,0L,2,0,"401"),
            "lightning bad keys stop polling");
@@ -662,8 +662,8 @@ public class SelfCheck{
         Method oi=lp.getDeclaredMethod("offscreenIntervalMs",
             boolean.class);
         oi.setAccessible(true);
-        ok((Long)oi.invoke(null,false)==3*60*1000L,
-           "offscreen interval 3min normal v3.64");
+        ok((Long)oi.invoke(null,false)==5*60*1000L,
+           "offscreen interval 5min calm adaptive v3.83");
         ok((Long)oi.invoke(null,true)==5*60*1000L,
            "offscreen interval 5min low battery v3.64");
         ok((Boolean)soc.invoke(null,0L,0L,pt0,false),

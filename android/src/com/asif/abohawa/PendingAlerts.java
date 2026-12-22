@@ -142,6 +142,7 @@ public class PendingAlerts {
         try { EmergencyTest.ensureDelayWindow(app); } catch (Exception ignored) {}
         try { EmergencyCoordinator.maybeRebind(app); } catch (Exception ignored) {}
         try { prefs(app).edit().putLong("listenerScreenOnAt", System.currentTimeMillis()).apply(); } catch (Exception ignored) {}
+        try { Reconcile.wake(app, "screen-on"); } catch (Exception ignored) {}
         // v3.69 toggle OFF: hudai run waste na.
         if (!prefs(app).getBoolean("sysScreenOn", true)) return;
         // v3.59 local instant: screen khullei alert, server
@@ -292,11 +293,23 @@ public class PendingAlerts {
         new Thread(new Runnable() { public void run() {
             String body = "{\"alertId\":\""
                 + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
-                + "\",\"type\":\"alert\"}";
+                + "\",\"type\":\"alert\",\"stage\":\"shown\"}";
             postJson(app, PushReceiver.ACK_URL, body);
         }}).start();
     }
 
+    // v3.83 ack ledger stage (received/sound/stopped), no pending drop.
+    public static void ackStageAsync(final Context ctx,
+            final String alertId, final String stage) {
+        if (alertId == null || alertId.length() == 0) return;
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { public void run() {
+            String body = "{\"alertId\":\""
+                + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
+                + "\",\"type\":\"alert\",\"stage\":\"" + stage + "\"}";
+            postJson(app, PushReceiver.ACK_URL, body);
+        }}).start();
+    }
     // ---- Flush: pending (server + local) -> show -> ack ----
     private static boolean flushing = false;
     public static void flushAsync(final Context ctx, final String why) {

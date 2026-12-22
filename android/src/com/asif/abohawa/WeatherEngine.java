@@ -495,12 +495,13 @@ public class WeatherEngine {
     // for Safe status checks). No retry: a retried poll would cost
     // another 10 accesses. Alert: a real strike within 15 km, deduped
     // 20 minutes by the normal alert path (popup + sound, Emergency).
-    static final int LIGHTNING_MONTH_CAP=1300;
+    static final int LIGHTNING_MONTH_CAP=450; // v3.83 partition: app reserve 450, server 900, safety 150
+    static final int LIGHTNING_DAY_CAP=48;
     // v3.36: lightning polling OFF in the app; the server polls
     // Xweather and pushes. The code below stays as a dormant
     // fallback (flip this one flag to re-enable), but no poll
     // runs and no Xweather quota is spent from the phone.
-    static final boolean LIGHTNING_POLLING=false;
+    static final boolean LIGHTNING_POLLING=true; // v3.83 local reserve, risk-gated + caps
     // 2 = thunderstorm now or within 2 hours, 1 = rain risk only.
     static int lightningRiskLevel(int code,boolean thunderNext,
             boolean nowRaining,int rainProbNext,int minutelyProb,double gustNext){
@@ -622,13 +623,18 @@ public class WeatherEngine {
             int monthKey=lightningMonthKey(now);
             int monthCount=pr.getInt("lightningPollMonth",0)==monthKey
                 ?pr.getInt("lightningPollCount",0):0;
+            int dayKey=lightningMonthKey(now)*100+Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+            int dayCount=pr.getInt("lightningPollDay",0)==dayKey?pr.getInt("lightningPollDayCount",0):0;
+            if(dayCount>=LIGHTNING_DAY_CAP) return null;
             if(!lightningPollDue(now,pr.getLong("lightningLastPollAt",0),risk,
                     monthCount,pr.getString("xweatherStatus",""))) return null;
             // Record the poll BEFORE fetching: a failed poll still costs
             // accesses and must still throttle the next attempt.
             pr.edit().putLong("lightningLastPollAt",now)
                 .putInt("lightningPollMonth",monthKey)
-                .putInt("lightningPollCount",monthCount+1).apply();
+                .putInt("lightningPollCount",monthCount+1)
+                .putInt("lightningPollDay",dayKey)
+                .putInt("lightningPollDayCount",dayCount+1).apply();
             String url="https://data.api.xweather.com/lightning/closest?p="
                 +lat+","+lon+"&radius=15km&limit=10&format=json"
                 +"&client_id="+URLEncoder.encode(id,"UTF-8")
@@ -657,6 +663,91 @@ public class WeatherEngine {
         }
     }
 
+    // v3.83 pure: API ledger guard + stale weight + schedule hint.
+    static boolean apiLedgerAllow(int used,int cap){ return cap<=0||used<cap; }
+    static double staleWeight(long ageMs,long ttlMs){
+        if(ageMs<0||ttlMs<=0) return 0;
+        if(ageMs<=ttlMs) return 1.0;
+        if(ageMs>=2*ttlMs) return 0;
+        return 1.0-(ageMs-ttlMs)/(double)ttlMs;
+    }
+    // Fri/Sat class evening (16:00-23:00) Dhanmondi likely. Pure.
+    static boolean dhanmondiScheduleHint(int dayOfWeek,int hour){
+        return (dayOfWeek==Calendar.FRIDAY||dayOfWeek==Calendar.SATURDAY)
+            &&hour>=16&&hour<23;
+    }
+    static boolean locationOff(Context ctx){
+        try{
+            android.location.LocationManager lm=(android.location.LocationManager)
+                ctx.getSystemService(Context.LOCATION_SERVICE);
+            if(lm==null) return true;
+            return !lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
+                &&!lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER);
+        }catch(Exception e){ return true; }
+    }
+    // v3.83 dual place: location OFF + saved place is Munshiganj or
+    // Dhanmondi -> also check the other, alert with place name so a
+    // trip never misses. Lightweight current+2h only, deduped by
+    // caller alert keys. Schedule hint only labels likelihood.
+    static Alert dualPlaceAlert(Context ctx,double lat,double lon){
+        try{
+            if(!locationOff(ctx)) return null;
+            double mLa=23.5596,mLo=90.5268,dLa=23.7461,dLo=90.3742;
+            double dM=distKm(lat,lon,mLa,mLo), dD=distKm(lat,lon,dLa,dLo);
+            double oLa,oLo; String oName;
+            if(dM<15){ oLa=dLa;oLo=dLo;oName="Dhanmondi"; }
+            else if(dD<15){ oLa=mLa;oLo=mLo;oName="Munshiganj"; }
+            else return null;
+            Calendar c=Calendar.getInstance();
+            boolean hint=dhanmondiScheduleHint(c.get(Calendar.DAY_OF_WEEK),
+                c.get(Calendar.HOUR_OF_DAY));
+            p(ctx).edit().putBoolean("dualHintDhanmondi",hint)
+                .putString("dualPlace",oName).apply();
+            String url="https://api.open-meteo.com/v1/forecast?latitude="+oLa
+                +"&longitude="+oLo+"&current=weather_code,precipitation"
+                +"&hourly=precipitation_probability,weather_code"
+                +"&timezone=Asia%2FDhaka&forecast_days=1";
+            JSONObject root=new JSONObject(httpGet(url));
+            JSONObject cur=root.optJSONObject("current");
+            if(cur==null) return null;
+            int code=cur.optInt("weather_code",3);
+            double precip=cur.optDouble("precipitation",0);
+            int prob=0; boolean thunderNext=false;
+            JSONObject h=root.optJSONObject("hourly");
+            if(h!=null){
+                JSONArray hp=h.optJSONArray("precipitation_probability");
+                JSONArray hc=h.optJSONArray("weather_code");
+                String ct=cur.optString("time","");
+                JSONArray ht=h.optJSONArray("time");
+                int idx=0;
+                if(ht!=null&&ct.length()>=13)
+                    for(int i=0;i<ht.length();i++)
+                        if(ht.optString(i,"").startsWith(ct.substring(0,13))){idx=i;break;}
+                for(int i=idx;i<Math.min(idx+2,Math.max(hp==null?0:hp.length(),hc==null?0:hc.length()));i++){
+                    if(hp!=null&&i<hp.length()&&!hp.isNull(i)) prob=Math.max(prob,hp.optInt(i,0));
+                    if(hc!=null&&i<hc.length()&&isThunder(hc.optInt(i,-1))) thunderNext=true;
+                }
+            }
+            if(isThunder(code)||thunderNext)
+                return new Alert("dual_thunder",isThunder(code)?3:2,
+                    oName+": thunderstorm "+(isThunder(code)?"happening now":"may arrive within 2 hours")+".");
+            if(code==65||code==82)
+                return new Alert("dual_heavy_rain",3,oName+": heavy rain falling.");
+            if(prob>=80&&precip<0.1)
+                return new Alert("dual_rain_start",2,
+                    oName+": rain is coming suddenly. Chance "+prob+"%.");
+            return null;
+        }catch(Exception e){ return null; }
+    }
+    // API ledger: count app-side calls per provider per day/month.
+    static void ledgerCount(Context ctx,String name){
+        try{
+            SharedPreferences pr=p(ctx);
+            int mk=lightningMonthKey(System.currentTimeMillis());
+            String k="ledger_"+name+"_"+mk;
+            pr.edit().putInt(k,pr.getInt(k,0)+1).apply();
+        }catch(Exception e){}
+    }
     // Pure channel-health decision for Self-test / notifyAlert.
     // importance: NotificationManager importance (-1 = no channel /
     // pre-Oreo). Returns "" when sound+popup should really happen,
@@ -2229,7 +2320,19 @@ public class WeatherEngine {
             boolean wasRaining=isRainCode(lastCode)||lastPrecip>=0.1;
             boolean nowRaining=isRainCode(code)||precip>=0.1;
 
+            int riskLvl=lightningRiskLevel(code,thunderNext,nowRaining,
+                rainProbNext,minutelyProbNext,gustNext);
+            // Barometer weak hint: cadence risk only, never an alert.
+            if(riskLvl<1&&pr.getBoolean("pressureDropHint",false)) riskLvl=1;
+            pr.edit().putInt("riskLevel",riskLvl)
+                .putLong("riskUntil",riskLvl>0?System.currentTimeMillis()+60*60*1000L:0)
+                .apply();
+            ledgerCount(ctx,"openmeteo");
             List<Alert> alerts=new ArrayList<>();
+            if(background){
+                Alert dual=dualPlaceAlert(ctx,lat,lon);
+                if(dual!=null) alerts.add(dual);
+            }
             // Lightning: server-only since v3.36 (no phone polling;
             // the server push carries the strike alert, and the
             // dedupe below suppresses a same-type local duplicate).

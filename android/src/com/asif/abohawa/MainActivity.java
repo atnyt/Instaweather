@@ -2330,8 +2330,8 @@ public class MainActivity extends Activity{
         if(pr.getInt("lightningPollMonth",0)
                 ==WeatherEngine.lightningMonthKey(System.currentTimeMillis())
                 &&pr.getInt("lightningPollCount",0)>=WeatherEngine.LIGHTNING_MONTH_CAP)
-            return "Xweather: saved (lightning by server, app does not poll)";
-        if("ok".equals(st)) return "Xweather: working (lightning by server)";
+            return "Xweather: saved (local lightning reserve cap reached)";
+        if("ok".equals(st)) return "Xweather: working (local lightning reserve)";
         if("401".equals(st)) return "Xweather: ID/secret not accepted";
         if("429".equals(st)) return "Xweather: limit used";
         if(st!=null&&st.length()>0) return "Xweather: not answering";
