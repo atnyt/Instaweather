@@ -774,8 +774,8 @@ public class MainActivity extends Activity{
         int[] al=WeatherEngine.channelStateFor(this,WeatherEngine.CHANNEL);
         StringBuilder sb=new StringBuilder();
         if(ao[0]<0) sb.append("Always-on channel: missing");
-        else if(ao[0]==0) sb.append("Always-on channel: OFF (panel note hidden)");
-        else sb.append("Always-on channel: ON (panel note may show)");
+        else if(ao[0]==0) sb.append("Always-on channel: OFF - turn notifications ON");
+        else sb.append("Always-on channel: ON (panel note visible)");
         if(al[0]<0) sb.append("\nAlerts channel: missing");
         else if(al[0]==0) sb.append("\nAlerts channel: OFF - real alerts will NOT show");
         else sb.append("\nAlerts channel: ON");
@@ -820,26 +820,26 @@ public class MainActivity extends Activity{
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ openTest(); }});
         head.addView(back);
-        head.addView(tv("Channel hide test",20,Color.WHITE,3));
+        head.addView(tv("Panel Always-on test",20,Color.WHITE,3));
         page.addView(head);
         LinearLayout box=card();
-        TextView body=tv("Goal: hide the Always-on panel note, "
-            +"keep the service and real alerts alive.\n\n"
+        TextView body=tv("Goal: keep the Always-on panel note ON, "
+            +"like Telegram, and prove the service survives.\n\n"
             +"1. Tap Start Always-on below.\n"
-            +"2. Pull down the panel. Long-press the Instaweather "
-            +"Always-on note, or tap Open channel settings below.\n"
-            +"3. Turn OFF only the Always-on channel. "
-            +"Do NOT turn off Instaweather Alerts.\n"
+            +"2. Pull down the panel. The Instaweather "
+            +"Always-on note must stay visible. Do not hide it.\n"
+            +"3. Keep notifications ON. "
+            +"Do NOT turn off Service notifications or Alerts.\n"
             +"4. Come back here. Status must read: Always-on "
-            +"channel OFF, Alerts channel ON.\n"
+            +"channel ON, Alerts channel ON, heartbeat fresh.\n"
             +"5. Tap Send test alert. It must arrive with sound.\n"
             +"6. Remove the app, lock the screen, wait 5 minutes. "
             +"Open the app and check this page: heartbeat must "
             +"still be fresh.\n\n"
-            +"Pass only if all three are true: panel note gone, "
+            +"Pass only if all three are true: panel note visible, "
             +"heartbeat fresh, test alert arrived.\n\n"
-            +"Limit: the app cannot turn the channel off itself, "
-            +"and this phone may block the channel page or freeze "
+            +"Limit: panel note uses a little battery/screen space, "
+            +"and this phone may still freeze "
             +"the service. This test is the proof.",13,SUB,1);
         body.setPadding(dp(4),dp(6),dp(4),dp(6));
         body.setLineSpacing(dp(4),1f);
@@ -856,7 +856,7 @@ public class MainActivity extends Activity{
             public void onClick(View v){
                 AlwaysOnService.startTest(MainActivity.this,
                     System.currentTimeMillis()+10*60*1000L);
-                showPopup("Always-on started for 10 minutes. Now hide its channel.");
+                showPopup("Always-on started for 10 minutes. Check the panel note, then remove and lock.");
                 refreshChannelStatus();
             }}));
         actionBox.addView(menuDivider());
@@ -866,7 +866,7 @@ public class MainActivity extends Activity{
         actionBox.addView(menuRow("Send test alert",new View.OnClickListener(){
             public void onClick(View v){
                 boolean sent=WeatherEngine.notifyAlert(MainActivity.this,
-                    "Channel hide test",
+                    "Panel Always-on test",
                     "Test alert arrived. Real alerts still work.",778);
                 showPopup(sent?"Test alert sent":"Test alert could not be sent. Check Alerts channel and Do Not Disturb.");
                 refreshChannelStatus();
@@ -1000,13 +1000,13 @@ public class MainActivity extends Activity{
             try{ AlwaysOnService.ensureChannel(MainActivity.this); }catch(Exception e){}
             int[] aoSt=WeatherEngine.channelStateFor(MainActivity.this,AlwaysOnService.CHANNEL);
             if(aoSt[0]<0)
-                sb.append("\n! Always-on hidden channel missing");
+                sb.append("\n! Always-on panel channel missing");
             else if(aoSt[0]==0)
-                sb.append("\n\u00B7 Always-on channel OFF (panel note hidden) - heartbeat decides if it stays alive");
+                sb.append("\n! Always-on channel OFF - panel note cannot protect it; turn notifications ON");
             else if(aoSt[0]>android.app.NotificationManager.IMPORTANCE_MIN)
-                sb.append("\n! Always-on channel importance is above minimum - it may show in the panel");
+                sb.append("\n\u2713 Always-on panel channel: visible in panel");
             else
-                sb.append("\n\u2713 Always-on hidden channel: silent minimum, no panel alert");
+                sb.append("\n! Always-on channel is minimum - panel note may be hidden");
             if(chSt[2]==1)
                 sb.append("\n! Do Not Disturb is on - alerts may stay silent");
             boolean exact=false;
@@ -1251,7 +1251,7 @@ public class MainActivity extends Activity{
                 refreshBgInfo();
             }}));
         actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Channel hide test",new View.OnClickListener(){
+        actionBox.addView(menuRow("Panel Always-on test",new View.OnClickListener(){
             public void onClick(View v){ openChannelTest(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){

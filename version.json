@@ -1,6 +1,6 @@
 {
-  "versionCode": 70,
-  "versionName": "3.50",
+  "versionCode": 71,
+  "versionName": "3.51",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.50: Channel hide test page inside Test. Start Always-on for 10 minutes, open the exact Always-on channel settings in one tap, turn off only that channel, live status reads real channel state and heartbeat, send test alert proves real alerts still arrive. App cannot switch the channel itself; phone test is the proof."
+  "notes": "v3.51: Panel Always-on. Always-on now keeps a visible silent panel notification like Telegram (new IMPORTANCE_LOW channel, ongoing, public) instead of the hidden minimum channel. Panel Always-on test inside Test: start 10 minutes, check panel note, send test alert, remove app, lock screen 5 minutes, heartbeat must stay fresh. Limit: phone test is the proof; no all-night guarantee."
 }

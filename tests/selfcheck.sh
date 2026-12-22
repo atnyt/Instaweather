@@ -249,9 +249,9 @@ for pat in 'heartbeat' 'alert-ok' 'healthcheckConfigured'; do
 done
 grep -q 'HB_STALE_MS = 90' server-push/watchdog/src/index.js \
   || { echo "FAIL watchdog 90s heartbeat missing"; exit 1; }
-for pat in 'alwayson_hidden' 'IMPORTANCE_MIN' 'VISIBILITY_SECRET' 'setOngoing(false)' 'FOREGROUND_SERVICE_DEFERRED' 'deleteNotificationChannel("alwayson")'; do
+for pat in 'alwayson_panel' 'IMPORTANCE_LOW' 'VISIBILITY_PUBLIC' 'setOngoing(true)' 'FOREGROUND_SERVICE_IMMEDIATE' 'deleteNotificationChannel("alwayson")'; do
   grep -q "$pat" android/src/com/asif/abohawa/AlwaysOnService.java \
-    || { echo "FAIL always-on hidden wiring missing: $pat"; exit 1; }
+    || { echo "FAIL always-on panel wiring missing: $pat"; exit 1; }
 done
 grep -q 'Always-on: ON' android/src/com/asif/abohawa/MainActivity.java \
   || { echo "FAIL always-on in-app status missing"; exit 1; }
@@ -379,7 +379,7 @@ for pat in 'MODE_REMOVE' 'MODE_SCREEN' 'Screen off test' 'Another test is runnin
   grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.49 wiring missing: $pat"; exit 1; }
 done
 echo "PASS separate remove/screen tests v3.49 wiring present"
-for pat in 'Channel hide test' 'buildChannelPage()' 'openChannelTest()' \
+for pat in 'Panel Always-on test' 'buildChannelPage()' 'openChannelTest()' \
            'ACTION_CHANNEL_NOTIFICATION_SETTINGS' 'EXTRA_CHANNEL_ID' \
            'refreshChannelStatus()' 'Send test alert' \
            'Start Always-on (10 min test)'; do
@@ -387,4 +387,9 @@ for pat in 'Channel hide test' 'buildChannelPage()' 'openChannelTest()' \
     || { echo "FAIL v3.50 channel wiring missing: $pat"; exit 1; }
 done
 echo "PASS channel hide test v3.50 wiring present"
+
+for pat in 'alwayson_panel' 'IMPORTANCE_LOW' 'setOngoing(true)' 'VISIBILITY_PUBLIC' 'FOREGROUND_SERVICE_IMMEDIATE'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL panel always-on wiring missing: $pat"; exit 1; }
+done
+echo "PASS panel always-on v3.51 wiring present"
 echo "ALL_SELFCHECKS_OK"

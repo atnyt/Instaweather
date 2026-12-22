@@ -46,7 +46,7 @@ import android.content.IntentFilter;
 // on Asif's phone. Battery rises while on; force-stopped app
 // cannot be started by push.
 public class AlwaysOnService extends Service {
-    static final String CHANNEL = "alwayson_hidden";
+    static final String CHANNEL = "alwayson_panel";
     static final int NOTIF_ID = 777;
     static final long LOOP_MS = 3 * 60 * 1000L;
     static final long MAX_MS = 48 * 3600 * 1000L;
@@ -171,17 +171,17 @@ public class AlwaysOnService extends Service {
             : new Notification.Builder(this);
         if (Build.VERSION.SDK_INT >= 31)
             b.setForegroundServiceBehavior(
-                Notification.FOREGROUND_SERVICE_DEFERRED);
+                Notification.FOREGROUND_SERVICE_IMMEDIATE);
         Notification n = b
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("Instaweather Always-on")
             .setContentText("Local alerts are on")
             .setContentIntent(open)
-            .setOngoing(false)
+            .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setPriority(Notification.PRIORITY_MIN)
-            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setPriority(Notification.PRIORITY_LOW)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_SERVICE)
 .build();
         try {
@@ -378,18 +378,18 @@ public class AlwaysOnService extends Service {
                 // channel id is required because Android will not
                 // let an app lower an existing channel's importance
                 // after the user/system has seen it.
-                try { nm.deleteNotificationChannel("alwayson"); }
+                try { nm.deleteNotificationChannel("alwayson"); nm.deleteNotificationChannel("alwayson_hidden"); }
                 catch (Exception ignored) {}
                 if (nm.getNotificationChannel(CHANNEL) == null) {
                     NotificationChannel ch = new NotificationChannel(CHANNEL,
-                        "Always-on", NotificationManager.IMPORTANCE_MIN);
-                    ch.setDescription("Silent, inside the app only");
+                        "Always-on", NotificationManager.IMPORTANCE_LOW);
+                    ch.setDescription("Visible panel note while local alerts run");
                     ch.setShowBadge(false);
                     ch.setSound(null, null);
                     ch.enableVibration(false);
                     ch.enableLights(false);
                     ch.setLockscreenVisibility(
-                        Notification.VISIBILITY_SECRET);
+                        Notification.VISIBILITY_PUBLIC);
                     nm.createNotificationChannel(ch);
                 }
             }
