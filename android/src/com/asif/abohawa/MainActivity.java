@@ -39,8 +39,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll;
-    TextView channelStatusTv, pendingStatusTv;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll;
+    TextView channelStatusTv, pendingStatusTv, listenerStatusTv;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -453,6 +453,7 @@ public class MainActivity extends Activity{
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
            ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
            ||(pendingScroll!=null&&pendingScroll.getVisibility()==View.VISIBLE)
+           ||(listenerScroll!=null&&listenerScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
@@ -506,6 +507,7 @@ public class MainActivity extends Activity{
             ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
            ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
+           ||(listenerScroll!=null&&listenerScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
@@ -690,6 +692,7 @@ public class MainActivity extends Activity{
         if(hostScroll!=null) hostScroll.setVisibility(View.GONE);
         if(channelScroll!=null) channelScroll.setVisibility(View.GONE);
         if(pendingScroll!=null) pendingScroll.setVisibility(View.GONE);
+        if(listenerScroll!=null) listenerScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
@@ -770,6 +773,15 @@ public class MainActivity extends Activity{
     void openPendingTest(){
         showPanel(pendingScroll);
         refreshPendingStatus();
+    }
+    void openListenerTest(){
+        showPanel(listenerScroll);
+        refreshListenerStatus();
+    }
+    void refreshListenerStatus(){
+        if(listenerStatusTv!=null)
+            listenerStatusTv.setText(
+                ListenerProbeService.statusText(this));
     }
     void refreshPendingStatus(){
         if(pendingStatusTv!=null)
@@ -945,6 +957,87 @@ public class MainActivity extends Activity{
     // Channel hide test page (v3.50): prove on this phone
     // whether turning ONLY the Always-on channel off hides
     // the panel note while the service and real alerts live.
+
+    // Listener probe test page (v3.57): does a notification
+    // listener keep the process alive through remove + lock
+    // so screen-on pending flush fires at unlock?
+    // Privacy-safe: other apps' notifications never read.
+    void buildListenerPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openTest(); }});
+        head.addView(back);
+        head.addView(tv("Listener probe test",20,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout box=card();
+        TextView body=tv("Goal: screen on korlei pending "
+            +"notification asbe, app open lagbe na. Always-on "
+            +"freeze hoy, tai listener process bachay kina "
+            +"ei probe.\n\n"
+            +"1. Tap Grant listener access below, turn ON "
+            +"Instaweather in the system list.\n"
+            +"2. Come back, check status says GRANTED and "
+            +"heartbeat fresh.\n"
+            +"3. Pending alert test page-e Create pending "
+            +"test alert, Created dekhle app remove + lock "
+            +"30 seconds.\n"
+            +"4. Unlock. Do NOT open Instaweather. Sound "
+            +"asle probe PASS.\n"
+            +"5. App open kore ei page-e heartbeat gap ar "
+            +"last screen-on dekho.\n\n"
+            +"Privacy: onno app-er notification pora ba "
+            +"rakha hoy na. Shudhu Instaweather-er nijer "
+            +"notification-er time rakha hoy.\n\n"
+            +"Limit: grant na dile probe cholbe na. Host "
+            +"listener-keo freeze korle screen-on-e asbe na, "
+            +"app open-e pending asbei.",
+            13,SUB,1);
+        body.setPadding(dp(4),dp(6),dp(4),dp(6));
+        body.setLineSpacing(dp(4),1f);
+        box.addView(body);
+        page.addView(box);
+        LinearLayout statusBox=card();
+        listenerStatusTv=tv("Checking...",13,Color.WHITE,1);
+        listenerStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        listenerStatusTv.setLineSpacing(dp(4),1f);
+        statusBox.addView(listenerStatusTv);
+        page.addView(statusBox);
+        LinearLayout actionBox=card();
+        actionBox.addView(menuRow("Grant listener access",
+            new View.OnClickListener(){
+            public void onClick(View v){
+                try{
+                    startActivity(new Intent(
+                        "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                }catch(Exception e){
+                    showPopup("Could not open listener settings on this phone.");
+                }
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Refresh status",
+            new View.OnClickListener(){
+            public void onClick(View v){
+                refreshListenerStatus(); }}));
+        page.addView(actionBox);
+        listenerScroll=new ScrollView(this);
+        listenerScroll.setBackgroundColor(BLACK);
+        listenerScroll.setVerticalScrollBarEnabled(false);
+        listenerScroll.setVisibility(View.GONE);
+        listenerScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(listenerScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+    }
     void buildChannelPage(){
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1341,6 +1434,7 @@ public class MainActivity extends Activity{
         buildHostPage();
         buildChannelPage();
         buildPendingPage();
+        buildListenerPage();
         buildSafePage();
         refreshBgInfo();
     }
@@ -1406,6 +1500,9 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Pending alert test",new View.OnClickListener(){
             public void onClick(View v){ openPendingTest(); }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
+            public void onClick(View v){ openListenerTest(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));

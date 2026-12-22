@@ -433,4 +433,22 @@ grep -qF 'v3.56 flag fix' android/src/com/asif/abohawa/ServerWatch.java || { ech
 grep -qF 'Notifications during sleep ON' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.56 host guidance missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS screen-on pending + every-wake flush + revival v3.56 wiring present, no WifiLock"
+
+# Listener probe v3.57 wiring: privacy-safe listener, grant
+# settings, heartbeat, screen-on pending flush.
+for pat in 'ListenerProbeService' 'BIND_NOTIFICATION_LISTENER_SERVICE' 'android.service.notification.NotificationListenerService'; do
+  grep -qF "$pat" android/AndroidManifest.xml || { echo "FAIL v3.57 manifest missing: $pat"; exit 1; }
+done
+for pat in 'extends NotificationListenerService' 'listenerHeartbeatAt' 'listenerScreenOnAt' 'PendingAlerts.onScreenOn(app, a)' 'enabled_notification_listeners' 'getPackageName().equals(sbn.getPackageName())'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.57 listener missing: $pat"; exit 1; }
+done
+# Privacy: listener must never read notification content.
+if grep -q 'getNotification()\|\.extras\|EXTRA_TITLE\|EXTRA_TEXT' android/src/com/asif/abohawa/ListenerProbeService.java; then
+  echo "FAIL listener reads notification content"; exit 1
+fi
+for pat in 'Listener probe test' 'buildListenerPage()' 'openListenerTest()' 'ACTION_NOTIFICATION_LISTENER_SETTINGS' 'Grant listener access'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.57 page missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS listener probe v3.57 wiring present, privacy-safe, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

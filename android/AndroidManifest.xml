@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="76" android:versionName="3.56">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="77" android:versionName="3.57">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -34,6 +34,11 @@
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="alerts"/>
         <service android:name=".AlwaysOnService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local severe-weather alert checks while the alert server is down or during a bounded emergency window; silent hidden notification, status inside the app"/>
+        </service>
+        <service android:name=".ListenerProbeService" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
         </service>
         <service android:name=".NetJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name=".ApiJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>

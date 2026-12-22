@@ -1,6 +1,6 @@
 {
-  "versionCode": 76,
-  "versionName": "3.56",
+  "versionCode": 77,
+  "versionName": "3.57",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.56: Screen-on pending fix. Screen on/unlock hole pending flush ekhon stale gate chara (data fresh thakleo), wake lock + parallel check. Pending flush ekhon prottek wake-e: alarm, net job, boot, push, Always-on loop. Server-down flag bug fix: server unreachable holeo flag set hoy, tai remove-kill revival kaj kore. Screen-on-e Always-on revival. Host settings guidance proven settings diye update. Test: Pending Create, Created dekhle remove+lock 30s, unlock, app open na kore notification ashe kina."
+  "notes": "v3.57: Listener probe test. Test page-e Listener probe test: notification listener process bachay kina probe, screen-on-e pending flush. Privacy-safe: onno app-er notification pora/rakha hoy na, shudhu nijer notification time. Grant: Test > Listener probe test > Grant listener access > Instaweather ON. Test: Pending Create, Created dekhle remove+lock 30s, unlock, app open na kore sound ashe kina."
 }
