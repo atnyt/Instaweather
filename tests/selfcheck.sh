@@ -556,4 +556,11 @@ grep -qF 'DirectSound.statusLine' android/src/com/asif/abohawa/PendingAlerts.jav
 test -f android/res/raw/alert_tone.b64 || { echo "FAIL v3.65 tone missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS direct sound v3.65 wiring present, no WifiLock"
+# v3.66 natural Drip tone: new cache name so old abnormal
+# cached tone cannot survive update, tone resource present.
+grep -qF 'alert_tone_drip_v366.wav' android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.66 drip cache name missing"; exit 1; }
+grep -qF 'natural Drip-like tone' android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.66 drip comment missing"; exit 1; }
+test -s android/res/raw/alert_tone.b64 || { echo "FAIL v3.66 drip tone missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS natural Drip tone v3.66 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

@@ -4,7 +4,8 @@ import android.media.*;
 import android.net.Uri;
 import android.os.*;
 
-// v3.65 direct sound: host (DroiTong/EasyAbroad) banner/sound
+// v3.66 natural Drip-like tone (two soft water drops,
+// decaying, not a constant beep). v3.65 direct sound: host (DroiTong/EasyAbroad) banner/sound
 // queue delayed notification sound 6-12s even though the guest
 // posted in 37ms. The app now plays sound+vibration itself at
 // post time on a silent HIGH channel, bypassing host queue.
@@ -99,7 +100,7 @@ public class DirectSound {
     // UTF-8 only); decode once to cache, MediaPlayer plays it.
     static java.io.File toneFile(Context app) throws Exception{
         java.io.File f=new java.io.File(app.getCacheDir(),
-            "alert_tone.wav");
+            "alert_tone_drip_v366.wav");
         if(f.exists()&&f.length()>10000) return f;
         java.io.InputStream in=app.getResources()
             .openRawResource(R.raw.alert_tone);
