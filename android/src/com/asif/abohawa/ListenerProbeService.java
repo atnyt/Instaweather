@@ -27,27 +27,42 @@ public class ListenerProbeService extends NotificationListenerService {
     private BroadcastReceiver screenReceiver;
     private boolean beating = false;
     private boolean offscreenChecking = false;
-    // v3.60 listener off-screen check: listener beche thake
-    // remove+lock-e, tai Always-on chara screen off-e weather
-    // check + alert. Interval 5 min = server normal interval,
-    // same rules inside WeatherEngine.check, cache/quota guard
-    // already in the engine. Screen on thakle skip (screen-on
-    // path instant check kore), battery balanced.
-    static final long OFFSCREEN_CHECK_MS = 5 * 60 * 1000L;
+    // v3.60 listener off-screen check, v3.64 interval 3 min:
+    // listener beche thake remove+lock-e, tai Always-on chara
+    // screen off-e weather check + alert. 3 min = app alarm
+    // chain + Always-on loop interval, server normal 5 min /
+    // risk 1 min-er majhe balanced. lastCheck gate thakay
+    // alarm chain-er sathe duplicate fetch hoy na; engine
+    // cache/quota guard (Rainbow 10 min, Google 30 min/cap)
+    // quota bachay. Low battery-te 5 min. Screen on thakle
+    // skip (screen-on path instant check kore).
+    static final long OFFSCREEN_CHECK_MS = 3 * 60 * 1000L;
+    static long offscreenIntervalMs(boolean lowBattery) {
+        return lowBattery ? 5 * 60 * 1000L : OFFSCREEN_CHECK_MS;
+    }
     static boolean shouldOffscreenCheck(long lastCheck,
             long lastListenerCheck, long now, boolean interactive) {
+        return shouldOffscreenCheck(lastCheck, lastListenerCheck,
+            now, interactive, false);
+    }
+    static boolean shouldOffscreenCheck(long lastCheck,
+            long lastListenerCheck, long now, boolean interactive,
+            boolean lowBattery) {
         if (interactive) return false;
         long last = Math.max(lastCheck, lastListenerCheck);
-        return last <= 0 || now - last >= OFFSCREEN_CHECK_MS;
+        return last <= 0
+            || now - last >= offscreenIntervalMs(lowBattery);
     }
-    // v3.63 listener prefetch: screen off-e 2 minute porpor
-    // pending local queue-te ene rakha, screen khullei
-    // tatkhonik. Low battery-te 5 minute, server unreachable
-    // hole backoff (2->4->8, cap 10 minute), success-e reset.
-    // Din-e sorbochcho 720 request, quota-r 0.72%.
+    // v3.63 listener prefetch, v3.64 interval 60 second:
+    // screen off-e 60 second porpor pending local queue-te
+    // ene rakha, screen khullei tatkhonik (2 min-e prefetch
+    // timing miss-e 6 second delay hoisilo). Low battery-te
+    // 5 minute, server unreachable hole backoff (1->2->4->8,
+    // cap 10 minute), success-e reset. Din-e sorbochcho 1440
+    // request, Workers quota-r 1.44%, battery estimate 2-3%.
     static long prefetchIntervalMs(boolean lowBattery,
             int failStreak) {
-        long base = lowBattery ? 5 * 60 * 1000L : 2 * 60 * 1000L;
+        long base = lowBattery ? 5 * 60 * 1000L : 60 * 1000L;
         long iv = base;
         for (int i = 0; i < failStreak && iv < 10 * 60 * 1000L; i++)
             iv *= 2;
@@ -185,9 +200,10 @@ public class ListenerProbeService extends NotificationListenerService {
             long now = System.currentTimeMillis();
             if (!shouldOffscreenCheck(pr.getLong("lastCheck", 0),
                     pr.getLong("listenerCheckAt", 0), now,
-                    interactive)) return;
+                    interactive, lowBattery(app))) return;
             offscreenChecking = true;
-            pr.edit().putLong("listenerCheckAt", now).apply();
+            pr.edit().putLong("listenerCheckAt", now)
+                .putLong("listenerCheckStartAt", now).apply();
             new Thread(new Runnable() { public void run() {
                 android.os.PowerManager.WakeLock wl = null;
                 try {
@@ -211,9 +227,12 @@ public class ListenerProbeService extends NotificationListenerService {
                     String r = WeatherEngine.check(app, true);
                     if (!ServerWatch.isServerDown(app))
                         PendingAlerts.prefetch(app);
+                    long doneAt = System.currentTimeMillis();
                     prefs(app).edit()
-                        .putLong("listenerCheckDoneAt",
-                            System.currentTimeMillis())
+                        .putLong("listenerCheckDoneAt", doneAt)
+                        .putLong("listenerCheckDurationMs",
+                            doneAt - prefs(app).getLong(
+                                "listenerCheckStartAt", doneAt))
                         .putString("listenerCheckResult", r)
                         .putLong("listenerCheckCount",
                             prefs(app).getLong(
@@ -320,14 +339,27 @@ public class ListenerProbeService extends NotificationListenerService {
             .append(tf.format(new java.util.Date(own)))
             .append(")");
         long lc = pr.getLong("listenerCheckDoneAt", 0);
-        sb.append("\nOff-screen listener checks: ")
+        sb.append("\nOff-screen listener checks (3 min, "
+            + "low-battery 5 min): ")
           .append(pr.getLong("listenerCheckCount", 0));
-        if (lc > 0) sb.append(" (last ")
-            .append(tf.format(new java.util.Date(lc)))
-            .append(", ").append(pr.getString(
-                "listenerCheckResult", "")).append(")");
+        if (lc > 0) {
+            sb.append(" (last ")
+              .append(tf.format(new java.util.Date(lc)))
+              .append(", took ")
+              .append(pr.getLong("listenerCheckDurationMs", 0)
+                  / 1000).append("s, ")
+              .append(pr.getString("listenerCheckResult", ""))
+              .append(")");
+            long lastAny = Math.max(pr.getLong("lastCheck", 0),
+                pr.getLong("listenerCheckAt", 0));
+            if (lastAny > 0) sb.append("\nNext off-screen "
+                + "check due: ").append(tf.format(
+                    new java.util.Date(lastAny
+                        + offscreenIntervalMs(false))))
+              .append(" (screen off thakle)");
+        }
         long pf = pr.getLong("prefetchAt", 0);
-        sb.append("\nPrefetch (2 min, low-battery 5 min): ")
+        sb.append("\nPrefetch (60s, low-battery 5 min): ")
           .append(pr.getLong("prefetchCount", 0)).append(" runs");
         if (pf > 0) sb.append(", last ")
             .append(tf.format(new java.util.Date(pf)))

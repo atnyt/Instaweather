@@ -525,6 +525,17 @@ async function materializeDelayedPending() {
     body: "This pending alert was created on the server while your screen was locked. Screen on/unlock flush works.",
     createdAt: d.dueAt });
   await cachePut("pending-delayed", { alertId: "", dueAt: 0 }, 60);
+  // v3.64 delayed silent wake: data-only push (no notification
+  // payload, no sound) so the app prefetches the pending alert
+  // into its local queue while locked, sev1/2 held for the
+  // screen-on instant. Same as real-alert FCM pre-delivery.
+  try {
+    const sync = await cacheGet("sync");
+    const token = (sync && sync.token) || (ENV && ENV.DEVICE_TOKEN);
+    if (ENV && token) await sendPush(ENV, token, {
+      data: { type: "pending_wake", alertId: d.alertId,
+        ts: String(Date.now()) }, ttlSec: 3600 });
+  } catch {}
   return true;
 }
 

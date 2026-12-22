@@ -201,14 +201,18 @@ public class PendingAlerts {
 
     // ---- HTTP helpers (auth: x-app-secret = device token) ----
     static String postJson(Context ctx, String url, String body) {
+        return postJson(ctx, url, body, 2000, 3500);
+    }
+    static String postJson(Context ctx, String url, String body,
+            int connectMs, int readMs) {
         String token = prefs(ctx).getString("fcmToken", "");
         if (token == null || token.length() == 0) return null;
         HttpURLConnection con = null;
         try {
             con = (HttpURLConnection) new URL(url).openConnection();
             con.setRequestMethod("POST");
-            con.setConnectTimeout(2000);
-            con.setReadTimeout(3500);
+            con.setConnectTimeout(connectMs);
+            con.setReadTimeout(readMs);
             con.setDoOutput(true);
             con.setRequestProperty("Content-Type", "application/json");
             con.setRequestProperty("x-app-secret", token);
@@ -280,15 +284,66 @@ public class PendingAlerts {
             why != null && why.startsWith("prefetch"));
     }
     static boolean lastFetchOk = false;
+    // v3.64 staggered screen-on fetch: prothom fetch-er 500ms
+    // pore dwitiyo fetch parallel, jeta age jobab debe setai.
+    // Timeout connect 1s / read 2s, unreachable holeo mot
+    // opekkha 2-3 second, ager 5-6 second na. Pure helper:
+    // dwitiyo fetch tokhoni dorkar jokhon prothomta 500ms-e
+    // sesh hoyni.
+    static boolean shouldStagger(long fetchStart, long now,
+            boolean firstDone) {
+        return !firstDone && now - fetchStart >= 500L;
+    }
+    static String fetchPendingStaggered(final Context app) {
+        final String[] result = new String[1];
+        final boolean[] done = new boolean[1];
+        final Object lock = new Object();
+        Thread a = new Thread(new Runnable() { public void run() {
+            String r = postJson(app, PENDING_URL, "{}", 1000, 2000);
+            synchronized (lock) {
+                if (result[0] == null) result[0] = r;
+                done[0] = true; lock.notifyAll();
+            }
+        }});
+        a.start();
+        Thread b = new Thread(new Runnable() { public void run() {
+            try { Thread.sleep(500); } catch (Exception ignored) {}
+            synchronized (lock) { if (done[0]) return; }
+            String r = postJson(app, PENDING_URL, "{}", 1000, 2000);
+            synchronized (lock) {
+                if (result[0] == null) result[0] = r;
+                done[0] = true; lock.notifyAll();
+            }
+        }});
+        b.start();
+        synchronized (lock) {
+            long deadline = System.currentTimeMillis() + 3000L;
+            while (!done[0]
+                    && System.currentTimeMillis() < deadline) {
+                try { lock.wait(250); } catch (Exception ignored) {}
+            }
+            return result[0];
+        }
+    }
     static int flushServerHold(Context app, String why,
             boolean retry, boolean hold) {
         int shown = 0;
         long now = System.currentTimeMillis();
         lastFetchOk = false;
         try {
-            String resp = postJson(app, PENDING_URL, "{}");
-            if (resp == null && retry)
-                resp = postJson(app, PENDING_URL, "{}");
+            prefs(app).edit().putLong("diagFetchStartAt", now)
+                .putString("diagFetchWhy", why).apply();
+            String resp;
+            if ("screen-on".equals(why)) {
+                resp = fetchPendingStaggered(app);
+            } else {
+                resp = postJson(app, PENDING_URL, "{}",
+                    hold ? 1500 : 2000, hold ? 2500 : 3500);
+                if (resp == null && retry)
+                    resp = postJson(app, PENDING_URL, "{}");
+            }
+            prefs(app).edit().putLong("diagFetchEndAt",
+                System.currentTimeMillis()).apply();
             if (resp == null) {
                 prefs(app).edit().putLong("pendingFlushAt", now)
                     .putString("pendingFlushResult",
@@ -351,6 +406,16 @@ public class PendingAlerts {
     static boolean prefetch(Context app) {
         flushServerHold(app, "prefetch", false, true);
         return lastFetchOk;
+    }
+    // v3.64 delayed silent wake: server data-only push diye
+    // jagay, pending hold kore queue-te ane (sev3 songe songe,
+    // sev1/2 screen khullei tatkhonik). Asol alert-er FCM
+    // pre-delivery-r motoi, test ekhon asol obosthar soman.
+    public static void prefetchAsync(final Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { public void run() {
+            try { prefetch(app); } catch (Throwable ignored) {}
+        }}).start();
     }
 
     // FCM pre-delivery + prefetch enqueue. Dedupe by alertId
@@ -500,6 +565,8 @@ public class PendingAlerts {
                         a.optInt("nid", 1098), sev);
                     if (delivered) {
                         shown++;
+                        prefs(app).edit().putLong("diagNotifyAt",
+                            System.currentTimeMillis()).apply();
                         if (alertId.length() > 0) {
                             PushReceiver.recordServerAlert(app,
                                 alertId, a.optString("key", "alert"),
@@ -661,6 +728,23 @@ public class PendingAlerts {
             .append(" (").append(new java.text.SimpleDateFormat(
                 "HH:mm:ss", java.util.Locale.US)
                 .format(new java.util.Date(pf))).append(")");
+        long dfs = pr.getLong("diagFetchStartAt", 0);
+        long dfe = pr.getLong("diagFetchEndAt", 0);
+        long dn = pr.getLong("diagNotifyAt", 0);
+        long own = pr.getLong("listenerOwnNotifAt", 0);
+        java.text.SimpleDateFormat tf =
+            new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.US);
+        sb.append("\nDiagnostics: screenOn ")
+          .append(so > 0 ? tf.format(new java.util.Date(so)) : "-")
+          .append(", fetch ")
+          .append(dfs > 0 ? tf.format(new java.util.Date(dfs)) : "-")
+          .append("->")
+          .append(dfe > 0 ? tf.format(new java.util.Date(dfe)) : "-")
+          .append(", notify ")
+          .append(dn > 0 ? tf.format(new java.util.Date(dn)) : "-")
+          .append(", listenerOwn ")
+          .append(own > 0 ? tf.format(new java.util.Date(own)) : "-");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         sb.append("\nDelayed pending: ")

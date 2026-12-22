@@ -492,6 +492,14 @@ public class PushReceiver extends BroadcastReceiver {
                 }}).start();
                 return;
             }
+            // v3.64 delayed silent wake: data-only push, pending
+            // hold kore queue-te ane, screen khullei tatkhonik.
+            if (normType.equals("pending_wake")) {
+                prefs(ctx).edit().putLong("fcmLastPushAt", now)
+                    .apply();
+                PendingAlerts.prefetchAsync(ctx);
+                return;
+            }
             // v3.56 push wake: any push jagale pending flush too
             // (dedupe by alertId, shown alert never repeats).
             PendingAlerts.flushAsync(ctx, "push wake");

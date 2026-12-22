@@ -53,6 +53,14 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // dead app and mask the result).
                     BgTest.finish(app,bgSession);
                 }else{
+                    // v3.64 alarm flush sobar age, alada thread-e:
+                    // pending kokhono weather/health check-er
+                    // pechone atkabe na.
+                    final Context fapp=app;
+                    new Thread(new Runnable(){public void run(){
+                        try{ PendingAlerts.flush(fapp,"alarm wake"); }
+                        catch(Exception e){}
+                    }}).start();
                     // Revival: if Always-on should be running (server
                     // down / emergency window) but the service was
                     // killed, this alarm chain restarts it. revive()
@@ -77,10 +85,6 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // above, and Always-on dedupes its first check
                     // against lastCheck: no duplicate fetch.
                     try{ ServerWatch.backgroundHealthCheck(app); }
-                    catch(Exception e){}
-                    // v3.56 every-wake pending flush: process
-                    // jaglei pending asbe, screen/app-open lagbe na.
-                    try{ PendingAlerts.flush(app,"alarm wake"); }
                     catch(Exception e){}
                     // Update check last: weather + health first.
                     try{ UpdateManager.check(app,false); }catch(Exception e){}

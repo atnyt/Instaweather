@@ -424,7 +424,7 @@ echo "PASS super-fast risk mode + pending confirmation v3.55 wiring present"
 for pat in 'shouldScreenFlush' 'abohawa:screenon' 'pending flushed'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.56 screen-on wiring missing: $pat"; exit 1; }
 done
-grep -qF 'PendingAlerts.flush(app,"alarm wake")' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.56 alarm wake flush missing"; exit 1; }
+grep -qF 'PendingAlerts.flush(fapp,"alarm wake")' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.56 alarm wake flush missing"; exit 1; }
 grep -qF 'PendingAlerts.flush(app,"boot wake")' android/src/com/asif/abohawa/BootReceiver.java || { echo "FAIL v3.56 boot wake flush missing"; exit 1; }
 grep -qF 'PendingAlerts.flush(app,"net wake")' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v3.56 net wake flush missing"; exit 1; }
 grep -qF 'PendingAlerts.flushAsync(ctx, "push wake")' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.56 push wake flush missing"; exit 1; }
@@ -469,7 +469,7 @@ if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock p
 echo "PASS local instant screen-on v3.59 wiring present, no WifiLock"
 # Smooth v3.60 wiring: listener off-screen check, emergency
 # channel DND bypass, central duplicate gate, parallel screen-on.
-for pat in 'shouldOffscreenCheck' 'OFFSCREEN_CHECK_MS = 5' 'listenerCheckAt' 'abohawa:listenercheck' 'flushLocal(app' 'PendingAlerts.prefetch(app)'; do
+for pat in 'shouldOffscreenCheck' 'OFFSCREEN_CHECK_MS = 3' 'listenerCheckAt' 'abohawa:listenercheck' 'flushLocal(app' 'PendingAlerts.prefetch(app)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.60 listener missing: $pat"; exit 1; }
 done
 for pat in 'EMERGENCY_CHANNEL="emergency_alerts"' 'setBypassDnd(true)' 'USAGE_ALARM' 'duplicateSuppressed' 'DUPLICATE_WINDOW_MS=30' 'notifyAlertSev' 'lastNotifyHash'; do
@@ -527,4 +527,18 @@ for pat in 'panelStack' 'backOneStep' 'visiblePanel' 'One step back'; do
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS tatkhonik instant + back one step v3.63 wiring present, no WifiLock"
+# 6s delay fix v3.64 wiring: prefetch 60s, staggered screen-on
+# fetch, alarm flush first, diagnostics, delayed silent wake,
+# off-screen check 3min proof status.
+for pat in 'fetchPendingStaggered' 'shouldStagger' 'diagFetchStartAt' 'diagNotifyAt' 'Diagnostics: screenOn' 'prefetchAsync'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.64 pending missing: $pat"; exit 1; }
+done
+for pat in 'offscreenIntervalMs' 'listenerCheckDurationMs' 'Next off-screen' 'Prefetch (60s'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.64 listener missing: $pat"; exit 1; }
+done
+grep -qF 'alarm flush sobar age' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.64 alarm flush first missing"; exit 1; }
+grep -qF 'pending_wake' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.64 silent wake app missing"; exit 1; }
+grep -qF 'pending_wake' server-push/worker/src/index.js || { echo "FAIL v3.64 silent wake worker missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS 6s delay fix + screen-off proof v3.64 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

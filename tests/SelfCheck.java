@@ -653,12 +653,19 @@ public class SelfCheck{
         Method soc=lp.getDeclaredMethod("shouldOffscreenCheck",
             long.class,long.class,long.class,boolean.class);
         soc.setAccessible(true);
-        ok((Boolean)soc.invoke(null,pt0,pt0,pt0+6*60*1000L,false),
-           "offscreen check due at 6min screen off");
-        ok(!(Boolean)soc.invoke(null,pt0,pt0,pt0+6*60*1000L,true),
+        ok((Boolean)soc.invoke(null,pt0,pt0,pt0+3*60*1000L,false),
+           "offscreen check due at 3min screen off v3.64");
+        ok(!(Boolean)soc.invoke(null,pt0,pt0,pt0+3*60*1000L,true),
            "offscreen check skipped screen on");
         ok(!(Boolean)soc.invoke(null,pt0,pt0,pt0+2*60*1000L,false),
            "offscreen check not due at 2min");
+        Method oi=lp.getDeclaredMethod("offscreenIntervalMs",
+            boolean.class);
+        oi.setAccessible(true);
+        ok((Long)oi.invoke(null,false)==3*60*1000L,
+           "offscreen interval 3min normal v3.64");
+        ok((Long)oi.invoke(null,true)==5*60*1000L,
+           "offscreen interval 5min low battery v3.64");
         ok((Boolean)soc.invoke(null,0L,0L,pt0,false),
            "offscreen check first time due");
 
@@ -735,23 +742,32 @@ public class SelfCheck{
         Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
             boolean.class,int.class);
         pi.setAccessible(true);
-        ok((Long)pi.invoke(null,false,0)==2*60*1000L,
-           "prefetch interval 2min normal");
+        ok((Long)pi.invoke(null,false,0)==60*1000L,
+           "prefetch interval 60s normal v3.64");
         ok((Long)pi.invoke(null,true,0)==5*60*1000L,
            "prefetch interval 5min low battery");
-        ok((Long)pi.invoke(null,false,1)==4*60*1000L,
-           "prefetch backoff doubles");
+        ok((Long)pi.invoke(null,false,1)==2*60*1000L,
+           "prefetch backoff doubles from 60s v3.64");
         ok((Long)pi.invoke(null,false,9)==10*60*1000L,
            "prefetch backoff cap 10min");
         Method sp=lp.getDeclaredMethod("shouldPrefetch",
             long.class,long.class,long.class,boolean.class);
         sp.setAccessible(true);
-        ok((Boolean)sp.invoke(null,pt0,pt0+2*60*1000L,2*60*1000L,false),
-           "prefetch due screen off");
-        ok(!(Boolean)sp.invoke(null,pt0,pt0+2*60*1000L,2*60*1000L,true),
+        ok((Boolean)sp.invoke(null,pt0,pt0+60000L,60000L,false),
+           "prefetch due at 60s screen off v3.64");
+        ok(!(Boolean)sp.invoke(null,pt0,pt0+60000L,60000L,true),
            "prefetch skipped screen on");
-        ok(!(Boolean)sp.invoke(null,pt0,pt0+60000L,2*60*1000L,false),
-           "prefetch not due at 1min");
+        ok(!(Boolean)sp.invoke(null,pt0,pt0+30000L,60000L,false),
+           "prefetch not due at 30s");
+        Method stg=pa.getDeclaredMethod("shouldStagger",
+            long.class,long.class,boolean.class);
+        stg.setAccessible(true);
+        ok((Boolean)stg.invoke(null,pt0,pt0+500L,false),
+           "stagger second fetch at 500ms v3.64");
+        ok(!(Boolean)stg.invoke(null,pt0,pt0+500L,true),
+           "stagger skipped first done v3.64");
+        ok(!(Boolean)stg.invoke(null,pt0,pt0+100L,false),
+           "stagger not yet at 100ms v3.64");
 
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
