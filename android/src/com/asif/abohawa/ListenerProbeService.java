@@ -186,6 +186,7 @@ public class ListenerProbeService extends NotificationListenerService {
                         Math.max(maxGap, gap)).apply();
             } catch (Exception ignored) {}
             EmergencyCoordinator.checkSoundDeadline(app);
+            try { EmergencyTest.listenerTick(app); } catch (Exception ignored) {}
             maybeEmergencyHealth(app);
             maybeOffscreenCheck(app);
             maybePrefetch(app);

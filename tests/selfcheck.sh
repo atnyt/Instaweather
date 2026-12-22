@@ -642,4 +642,14 @@ grep -qF 'EmergencyTest.ACTION_FIRE' android/src/com/asif/abohawa/AlarmReceiver.
 grep -qF 'emergency ring red glow' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.77 glow"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.77 emergency test on-off delayed graph"
+# v3.78 listener delayed + label instant
+for pat in 'listenerTick' 'fireDue' 'emergTestFiredSource' 'due + 15000L' 'due + 45000L'; do grep -qF "$pat" android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.78 delayed $pat"; exit 1; }; done
+grep -qF 'EmergencyTest.listenerTick' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.78 listener tick wiring"; exit 1; }
+grep -qF 'abohawa:emergtest' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.78 receiver wake lock"; exit 1; }
+for pat in 'emergPillTv' 'EMERGENCY pill instant update'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.78 label $pat"; exit 1; }; done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.78 listener delayed staggered label instant"
+grep -qF 'pendingBusy' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.78 pending busy guard"; exit 1; }
+grep -qF 'freeze fix: status compute background' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.78 pending async status"; exit 1; }
+echo "PASS v3.78 pending page freeze guard"
 echo "ALL_SELFCHECKS_OK"

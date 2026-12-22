@@ -14,8 +14,23 @@ public class AlarmReceiver extends BroadcastReceiver{
         // v3.77 delayed Emergency test exact alarm.
         if(intent!=null&&EmergencyTest.ACTION_FIRE
                 .equals(intent.getAction())){
-            EmergencyTest.onAlarm(ctx,
-                intent.getStringExtra("emerg_test_id"));
+            // v3.78 wake lock + goAsync: fire record + loop
+            // process morle majhpothe thambe na.
+            final PendingResult epr=goAsync();
+            final Context eapp=ctx.getApplicationContext();
+            final String eid=intent.getStringExtra("emerg_test_id");
+            PowerManager epm=(PowerManager)eapp.getSystemService(Context.POWER_SERVICE);
+            final PowerManager.WakeLock ewl=epm!=null
+                ?epm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:emergtest"):null;
+            if(ewl!=null) try{ ewl.setReferenceCounted(false); ewl.acquire(90000); }catch(Exception e){}
+            new Thread(new Runnable(){public void run(){
+                try{ EmergencyTest.onAlarm(eapp,eid); }
+                catch(Exception e){}
+                finally{
+                    try{if(ewl!=null&&ewl.isHeld())ewl.release();}catch(Exception e){}
+                    try{epr.finish();}catch(Exception e){}
+                }
+            }}).start();
             return;
         }
         PendingAlerts.ensureRegistered(ctx);

@@ -175,6 +175,8 @@ public class MainActivity extends Activity{
     TextView menuRowLabel;
     TextView alwaysOnLabel;
     TextView emergTestLabel, emergTestStatusTv;
+    boolean pendingBusy=false;
+    TextView emergPillTv; String emergPillNormal=""; boolean emergBase=false;
     LinearLayout menuRow(String text,View.OnClickListener click){
         LinearLayout r=new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
@@ -800,8 +802,17 @@ public class MainActivity extends Activity{
         if(emergTestStatusTv!=null)
             emergTestStatusTv.setText(
                 EmergencyTest.statusLine(this));
-        if(ringView!=null) ringView.setEmergency(
-            EmergencyTest.graphEmergency(this));
+        boolean ge=emergBase||EmergencyTest.graphEmergency(this);
+        if(ringView!=null) ringView.setEmergency(ge);
+        // v3.78 EMERGENCY pill instant update, refresh chara.
+        if(emergPillTv!=null){
+            emergPillTv.setText(ge?"EMERGENCY":emergPillNormal);
+            emergPillTv.setTextColor(ge?0xFFFF453A:Color.WHITE);
+            GradientDrawable pg=new GradientDrawable();
+            pg.setColor(BLACK); pg.setCornerRadius(dp(999));
+            pg.setStroke(hairline(),ge?0xFFFF453A:Color.argb(200,255,255,255));
+            emergPillTv.setBackground(pg);
+        }
     }
     void openSettings(){
         showPanel(settingsScroll);
@@ -880,8 +891,15 @@ public class MainActivity extends Activity{
                 ListenerProbeService.statusText(this));
     }
     void refreshPendingStatus(){
-        if(pendingStatusTv!=null)
-            pendingStatusTv.setText(PendingAlerts.statusText(this));
+        // v3.78 freeze fix: status compute background-e,
+        // main thread kokhono atke na.
+        if(pendingStatusTv==null) return;
+        new Thread(new Runnable(){public void run(){
+            final String txt=PendingAlerts.statusText(MainActivity.this);
+            runOnUiThread(new Runnable(){public void run(){
+                if(pendingStatusTv!=null) pendingStatusTv.setText(txt);
+            }});
+        }}).start();
     }
     // Pending alert test page (v3.54): server creates a pending
     // alert with NO push. Only app-open flush can deliver it.
@@ -938,10 +956,12 @@ public class MainActivity extends Activity{
         LinearLayout actionBox=card();
         actionBox.addView(menuRow("Create pending test alert",new View.OnClickListener(){
             public void onClick(View v){
+                if(pendingBusy){ showPopup("Wait, kaj cholse..."); return; }
+                pendingBusy=true;
                 PendingAlerts.createTestPendingAsync(MainActivity.this,
                     new Runnable(){public void run(){
                         runOnUiThread(new Runnable(){public void run(){
-                            refreshPendingStatus();
+                            pendingBusy=false;
                             refreshPendingStatus();
                             showPopup("Created. Now remove app, lock 30 seconds, then unlock. Do not open app.");
                         }});
@@ -951,9 +971,12 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Create delayed pending test (2 min)",new View.OnClickListener(){
             public void onClick(View v){
+                if(pendingBusy){ showPopup("Wait, kaj cholse..."); return; }
+                pendingBusy=true;
                 PendingAlerts.createDelayedTestPendingAsync(MainActivity.this,
                     new Runnable(){public void run(){
                         runOnUiThread(new Runnable(){public void run(){
+                            pendingBusy=false;
                             refreshPendingStatus();
                             showPopup("Scheduled. Now remove app + lock. Unlock after the scheduled time, do not open app.");
                         }});
@@ -1689,8 +1712,7 @@ public class MainActivity extends Activity{
                     MainActivity.this);
                 if(due>0) showPopup("Delayed emergency test set. "
                     +"Remove app + lock screen, 2 minute-e asbe.");
-                else showPopup("Could not start. Allow exact "
-                    +"alarms below.");
+                else showPopup("Could not start delayed test.");
                 refreshEmergTest();
             }}));
         emergBox.addView(menuDivider());
@@ -4162,6 +4184,7 @@ public class MainActivity extends Activity{
                 if(Math.abs(h1.optDouble("temp",temp)-h0.optDouble("temp",temp))>=3) emerg=true;
             }
         }
+        emergBase=emerg;
         emerg=emerg||EmergencyTest.graphEmergency(this);
         ringView.setEmergency(emerg);
         FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(dp(ringDp),dp(ringDp));
@@ -4203,8 +4226,10 @@ public class MainActivity extends Activity{
         double maxBucket=0; for(double v:vals) maxBucket=Math.max(maxBucket,v);
         // Live status pill: real current condition (Cloudy stays Cloudy
         // even when no rain is coming).
-        String situation=emerg?"EMERGENCY":code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
+        emergPillNormal=code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
+        String situation=emerg?"EMERGENCY":emergPillNormal;
         TextView pill=tv(situation,12,emerg?0xFFFF453A:Color.WHITE,3);
+        emergPillTv=pill;
         pill.setLetterSpacing(0.08f);
         GradientDrawable pg=new GradientDrawable();
         pg.setColor(BLACK); pg.setCornerRadius(dp(999));

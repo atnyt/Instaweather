@@ -46,6 +46,7 @@ public class EmergencyTest {
     public static boolean startNow(Context ctx) {
         Context app = ctx.getApplicationContext();
         long now = System.currentTimeMillis();
+        cancelAlarm(app);
         String id = newId(now);
         prefs(app).edit()
             .putBoolean("emergTestOn", true)
@@ -53,6 +54,8 @@ public class EmergencyTest {
             .putString("emergTestStatus", "running")
             .putLong("emergTestStartedAt", now)
             .putLong("emergTestDueAt", 0)
+            .putLong("emergTestFiredAt", now)
+            .putString("emergTestFiredSource", "manual")
             .commit();
         return fire(app, id);
     }
@@ -61,6 +64,7 @@ public class EmergencyTest {
     // Returns due time or -1.
     public static long scheduleDelayed(Context ctx) {
         Context app = ctx.getApplicationContext();
+        if (isOn(app)) stop(app); // running test age bondho, overlap na
         long now = System.currentTimeMillis();
         long due = now + DELAY_MS;
         String id = newId(now);
@@ -70,16 +74,15 @@ public class EmergencyTest {
             .putString("emergTestStatus", "scheduled")
             .putLong("emergTestDueAt", due)
             .commit();
-        if (!armAlarm(app, id, due)) {
-            prefs(app).edit()
-                .putString("emergTestStatus", "failed")
-                .putLong("emergTestDueAt", 0).commit();
-            return -1;
-        }
+        // v3.78 listener tick primary, staggered exact alarm
+        // backup due/+15s/+45s same canonical ID.
+        armAlarm(app, id, due, REQ);
+        armAlarm(app, id, due + 15000L, REQ + 2);
+        armAlarm(app, id, due + 45000L, REQ + 3);
         return due;
     }
 
-    static boolean armAlarm(Context app, String id, long due) {
+    static boolean armAlarm(Context app, String id, long due, int req) {
         try {
             AlarmManager am = (AlarmManager) app.getSystemService(
                 Context.ALARM_SERVICE);
@@ -87,13 +90,13 @@ public class EmergencyTest {
             Intent i = new Intent(app, AlarmReceiver.class);
             i.setAction(ACTION_FIRE);
             i.putExtra("emerg_test_id", id);
-            PendingIntent pi = PendingIntent.getBroadcast(app, REQ, i,
+            PendingIntent pi = PendingIntent.getBroadcast(app, req, i,
                 PendingIntent.FLAG_UPDATE_CURRENT
                 | PendingIntent.FLAG_IMMUTABLE);
             try {
                 Intent show = new Intent(app, MainActivity.class);
                 PendingIntent showPi = PendingIntent.getActivity(
-                    app, REQ + 1, show,
+                    app, req + 10, show,
                     PendingIntent.FLAG_UPDATE_CURRENT
                     | PendingIntent.FLAG_IMMUTABLE);
                 am.setAlarmClock(
@@ -117,12 +120,14 @@ public class EmergencyTest {
         try {
             AlarmManager am = (AlarmManager) app.getSystemService(
                 Context.ALARM_SERVICE);
-            Intent i = new Intent(app, AlarmReceiver.class);
-            i.setAction(ACTION_FIRE);
-            PendingIntent pi = PendingIntent.getBroadcast(app, REQ, i,
-                PendingIntent.FLAG_UPDATE_CURRENT
-                | PendingIntent.FLAG_IMMUTABLE);
-            if (am != null) am.cancel(pi);
+            for (int req : new int[]{REQ, REQ + 2, REQ + 3}) {
+                Intent i = new Intent(app, AlarmReceiver.class);
+                i.setAction(ACTION_FIRE);
+                PendingIntent pi = PendingIntent.getBroadcast(app, req, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                    | PendingIntent.FLAG_IMMUTABLE);
+                if (am != null) am.cancel(pi);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -130,17 +135,34 @@ public class EmergencyTest {
     // scheduled alarm batil). Same ID duplicate hole coordinator
     // renew kore na.
     public static void onAlarm(Context ctx, String id) {
+        fireDue(ctx, id, "alarm");
+    }
+    // v3.78 listener heartbeat tick due fire: host alarm
+    // registry nirbhor na, listener beche thaklei fire.
+    public static void listenerTick(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        if (!"scheduled".equals(pr.getString("emergTestStatus","")))
+            return;
+        long due = pr.getLong("emergTestDueAt", 0);
+        if (due > 0 && System.currentTimeMillis() >= due)
+            fireDue(ctx, pr.getString("emergTestId",""), "listener");
+    }
+    static synchronized void fireDue(Context ctx, String id,
+            String source) {
         Context app = ctx.getApplicationContext();
         SharedPreferences pr = prefs(app);
         if (id == null || !id.equals(pr.getString("emergTestId","")))
             return;
-        if (!"scheduled".equals(pr.getString("emergTestStatus",""))
-                && !pr.getBoolean("emergTestOn", false)) return;
+        if (!"scheduled".equals(pr.getString("emergTestStatus","")))
+            return;
         long now = System.currentTimeMillis();
         pr.edit().putBoolean("emergTestOn", true)
             .putString("emergTestStatus", "running")
             .putLong("emergTestStartedAt", now)
+            .putLong("emergTestFiredAt", now)
+            .putString("emergTestFiredSource", source)
             .putLong("emergTestDueAt", 0).commit();
+        cancelAlarm(app);
         fire(app, id);
     }
 
@@ -183,6 +205,8 @@ public class EmergencyTest {
         if (isOn(ctx) && "running".equals(st))
             return "Emergency test: RUNNING since " + tf.format(
                 new Date(pr.getLong("emergTestStartedAt", 0)))
+                + " fired via " + pr.getString(
+                    "emergTestFiredSource", "manual")
                 + " - OFF korlei sabhabik";
         if (isScheduled(ctx))
             return "Emergency test: scheduled " + tf.format(
