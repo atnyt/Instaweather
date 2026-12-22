@@ -549,7 +549,7 @@ done
 for pat in 'USAGE_ALARM' 'USAGE_NOTIFICATION' 'alert_tone' 'shouldInterrupt' 'directPlayAt'; do
   grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.65 direct missing: $pat"; exit 1; }
 done
-for pat in 'Direct sound test (notification)' 'Direct sound test (alarm)'; do
+for pat in 'Sound test' 'btn("Play")' 'btn("Pause")' 'btn("Stop")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.65 test button missing: $pat"; exit 1; }
 done
 grep -qF 'DirectSound.statusLine' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.65 diagnostics missing"; exit 1; }
@@ -567,7 +567,16 @@ echo "PASS natural Drip tone v3.66 wiring present, no WifiLock"
 for pat in 'systemToneUri' 'RingtoneManager.TYPE_NOTIFICATION' 'getActualDefaultRingtoneUri' 'stopAndReset' 'directSource'; do
   grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.67 missing: $pat"; exit 1; }
 done
-grep -qF 'Stop / reset sound' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.67 stop button missing"; exit 1; }
+grep -qF 'btn("Stop")' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.67 stop button missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS exact system Drip + stop/reset v3.67 wiring present, no WifiLock"
+# v3.68 honest Drip exposure + Sound page buttons + picker.
+for pat in 'exposureLine' 'NOT exposed' 'chosenSoundUri' 'setChosenUri' 'playerState' 'public static synchronized boolean pause' 'public static synchronized boolean resume' 'system-default'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.68 missing: $pat"; exit 1; }
+done
+for pat in 'buildSoundPage' 'Choose system sound' 'Choose sound file' 'ACTION_RINGTONE_PICKER' 'ACTION_OPEN_DOCUMENT' 'takePersistableUriPermission' 'onActivityResult'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.68 page missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS honest Drip + Play/Pause/Stop + picker v3.68 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

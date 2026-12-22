@@ -15,6 +15,7 @@ import android.os.*;
 public class DirectSound {
     private static MediaPlayer player;
     private static int playingSev;
+    private static boolean paused;
     private static AudioManager audioMgr;
     private static AudioFocusRequest focusReq;
 
@@ -69,11 +70,14 @@ public class DirectSound {
             }
             MediaPlayer mp=new MediaPlayer();
             mp.setAudioAttributes(aa);
-            Uri sysUri=systemToneUri(app);
+            Uri chosen=chosenUri(app);
+            Uri drip=dripUri(app);
+            Uri sysUri=chosen!=null?chosen:(drip!=null?drip:defaultToneUri(app));
+            String sysSource=chosen!=null?"chosen":(drip!=null?"system-drip":"system-default");
             if(sysUri!=null){
-                try{ mp.setDataSource(app,sysUri); source="system-drip"; }
+                try{ mp.setDataSource(app,sysUri); source=sysSource; }
                 catch(Exception e2){ mp.reset(); mp.setAudioAttributes(aa);
-                    mp.setDataSource(toneFile(app).getAbsolutePath()); }
+                    mp.setDataSource(toneFile(app).getAbsolutePath()); source="bundled"; }
             } else mp.setDataSource(toneFile(app).getAbsolutePath());
             mp.setLooping(sev>=3);
             mp.setOnCompletionListener(new MediaPlayer
@@ -83,7 +87,7 @@ public class DirectSound {
                 }});
             mp.prepare();
             mp.start();
-            player=mp; playingSev=sev;
+            player=mp; playingSev=sev; paused=false;
             if(sev>=3){
                 // Sev3 loop capped at 60s, then release.
                 new Handler(Looper.getMainLooper()).postDelayed(
@@ -104,10 +108,24 @@ public class DirectSound {
             return false;
         }
     }
-    // Exact system sound: prefer a notification ringtone titled
-    // Drip (user's selected sound in video), else the actual
-    // default notification URI. Null -> bundled fallback.
-    static Uri systemToneUri(Context app){
+    // v3.68 honest exposure check: Drip is claimed ONLY when
+    // a notification ringtone titled Drip is actually visible
+    // to this app inside the container. Default is labelled
+    // system-default, never Drip. User-chosen URI wins.
+    static Uri chosenUri(Context app){
+        try{
+            String u=app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).getString("chosenSoundUri","");
+            return u!=null&&u.length()>0?Uri.parse(u):null;
+        }catch(Exception e){ return null; }
+    }
+    public static void setChosenUri(Context app,Uri u,String title){
+        app.getSharedPreferences(WeatherEngine.PREFS,
+            Context.MODE_PRIVATE).edit()
+            .putString("chosenSoundUri",u==null?"":u.toString())
+            .putString("chosenSoundTitle",title==null?"":title).apply();
+    }
+    static Uri dripUri(Context app){
         try{
             RingtoneManager rm=new RingtoneManager(app);
             rm.setType(RingtoneManager.TYPE_NOTIFICATION);
@@ -125,6 +143,9 @@ public class DirectSound {
                 c.close();
             }
         }catch(Exception ignored){}
+        return null;
+    }
+    static Uri defaultToneUri(Context app){
         try{
             Uri u=RingtoneManager.getActualDefaultRingtoneUri(app,
                 RingtoneManager.TYPE_NOTIFICATION);
@@ -133,6 +154,71 @@ public class DirectSound {
         try{ return RingtoneManager.getDefaultUri(
             RingtoneManager.TYPE_NOTIFICATION); }
         catch(Exception ignored){ return null; }
+    }
+    static Uri systemToneUri(Context app){
+        Uri d=dripUri(app);
+        return d!=null?d:defaultToneUri(app);
+    }
+    // What the container actually exposes, for the Sound page.
+    public static String exposureLine(Context ctx){
+        try{
+            Context app=ctx.getApplicationContext();
+            int count=0; String titles="";
+            try{
+                RingtoneManager rm=new RingtoneManager(app);
+                rm.setType(RingtoneManager.TYPE_NOTIFICATION);
+                android.database.Cursor c=rm.getCursor();
+                if(c!=null){
+                    while(c.moveToNext()&&count<40){
+                        String t=c.getString(
+                            RingtoneManager.TITLE_COLUMN_INDEX);
+                        if(t!=null){ count++;
+                            if(titles.length()<220)
+                                titles+=(titles.length()>0?", ":"")+t; }
+                    }
+                    c.close();
+                }
+            }catch(Exception ignored){}
+            Uri drip=dripUri(app);
+            SharedPreferences pr=app.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            String chosen=pr.getString("chosenSoundTitle","");
+            StringBuilder sb=new StringBuilder();
+            sb.append(drip!=null
+                ?"Drip: FOUND in container (exact system Drip will play)"
+                :"Drip: NOT exposed to this app in the container");
+            sb.append("\nNotification sounds visible: ").append(count);
+            if(titles.length()>0) sb.append("\n").append(titles);
+            if(chosen!=null&&chosen.length()>0)
+                sb.append("\nChosen sound: ").append(chosen);
+            else if(drip==null)
+                sb.append("\nNo chosen sound. Use Choose sound below and pick your Drip file/system sound; it will be stored and used for alerts.");
+            sb.append("\n").append(statusLine(app));
+            sb.append("\nPlayer: ").append(playerState());
+            return sb.toString();
+        }catch(Exception e){ return "Sound check failed"; }
+    }
+    public static synchronized String playerState(){
+        if(player==null) return "stopped";
+        try{ if(player.isPlaying()) return "playing sev"+playingSev; }
+        catch(Exception ignored){}
+        return paused?"paused sev"+playingSev:"stopped";
+    }
+    public static synchronized boolean pause(){
+        try{
+            if(player!=null&&player.isPlaying()){
+                player.pause(); paused=true; return true;
+            }
+        }catch(Exception ignored){}
+        return false;
+    }
+    public static synchronized boolean resume(){
+        try{
+            if(player!=null&&paused){
+                player.start(); paused=false; return true;
+            }
+        }catch(Exception ignored){}
+        return false;
     }
     // Stop button / reset: stop player + vibration, clear status.
     public static synchronized void stopAndReset(Context ctx){
@@ -188,7 +274,7 @@ public class DirectSound {
     static synchronized void stopLocked(){
         try{ if(player!=null){ player.stop(); player.release(); } }
         catch(Exception ignored){}
-        player=null; playingSev=0;
+        player=null; playingSev=0; paused=false;
         try{
             if(audioMgr!=null&&focusReq!=null
                &&Build.VERSION.SDK_INT>=26)

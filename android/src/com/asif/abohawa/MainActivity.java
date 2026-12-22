@@ -39,12 +39,12 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll, soundScroll;
     // Back navigation stack: one step at a time to homepage
     // (subpage -> Test -> Settings -> menu -> home), never
     // one click straight home from a deep page.
     final java.util.ArrayDeque<ScrollView> panelStack=new java.util.ArrayDeque<>();
-    TextView channelStatusTv, pendingStatusTv, listenerStatusTv;
+    TextView channelStatusTv, pendingStatusTv, listenerStatusTv, soundStatusTv;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -500,6 +500,7 @@ public class MainActivity extends Activity{
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
            ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
            ||(listenerScroll!=null&&listenerScroll.getVisibility()==View.VISIBLE)
+           ||(soundScroll!=null&&soundScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
@@ -676,7 +677,7 @@ public class MainActivity extends Activity{
     ScrollView visiblePanel(){
         ScrollView[] all={menuScroll,settingsScroll,testScroll,
             selfTestScroll,safeScroll,hostScroll,channelScroll,
-            pendingScroll,listenerScroll,salatScroll,radarScroll,
+            pendingScroll,listenerScroll,soundScroll,salatScroll,radarScroll,
             searchScroll};
         for(ScrollView p:all)
             if(p!=null&&p.getVisibility()==View.VISIBLE) return p;
@@ -687,7 +688,7 @@ public class MainActivity extends Activity{
         if(moonView!=null) moonView.stopBreathing();
         ScrollView[] all={menuScroll,settingsScroll,testScroll,
             selfTestScroll,safeScroll,hostScroll,channelScroll,
-            pendingScroll,listenerScroll,salatScroll,radarScroll,
+            pendingScroll,listenerScroll,soundScroll,salatScroll,radarScroll,
             searchScroll};
         for(ScrollView p:all) if(p!=null) p.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
@@ -716,6 +717,7 @@ public class MainActivity extends Activity{
         else if(prev==channelScroll) refreshChannelStatus();
         else if(prev==pendingScroll) refreshPendingStatus();
         else if(prev==listenerScroll) refreshListenerStatus();
+        else if(prev==soundScroll) refreshSoundStatus();
         else if(prev==radarScroll) startRadarAnim();
         else if(prev==salatScroll&&moonView!=null) moonView.startBreathing();
     }
@@ -783,6 +785,14 @@ public class MainActivity extends Activity{
     void openTest(){
         showPanel(testScroll);
         refreshBgInfo();
+    }
+    void openSound(){
+        showPanel(soundScroll);
+        refreshSoundStatus();
+    }
+    void refreshSoundStatus(){
+        if(soundStatusTv!=null)
+            soundStatusTv.setText(DirectSound.exposureLine(this));
     }
     void openSelfTest(){
         showPanel(selfTestScroll);
@@ -1524,6 +1534,7 @@ public class MainActivity extends Activity{
         buildChannelPage();
         buildPendingPage();
         buildListenerPage();
+        buildSoundPage();
         buildSafePage();
         refreshBgInfo();
     }
@@ -1593,28 +1604,8 @@ public class MainActivity extends Activity{
         actionBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
         actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Direct sound test (notification)",new View.OnClickListener(){
-            public void onClick(View v){
-                boolean ok=DirectSound.play(MainActivity.this,2);
-                showPopup(ok?"Direct notification sound playing"
-                    :"Direct sound failed, fallback will sound");
-                refreshBgInfo();
-            }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Direct sound test (alarm)",new View.OnClickListener(){
-            public void onClick(View v){
-                boolean ok=DirectSound.play(MainActivity.this,3);
-                showPopup(ok?"Direct alarm sound playing"
-                    :"Direct sound failed, fallback will sound");
-                refreshBgInfo();
-            }}));
-        actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Stop / reset sound",new View.OnClickListener(){
-            public void onClick(View v){
-                DirectSound.stopAndReset(MainActivity.this);
-                showPopup("Sound stopped");
-                refreshBgInfo();
-            }}));
+        actionBox.addView(menuRow("Sound test",new View.OnClickListener(){
+            public void onClick(View v){ openSound(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));
@@ -1636,6 +1627,138 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(testScroll,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // Sound test page: real Play/Pause/Stop buttons, honest
+    // Drip exposure status, picker to choose/store sound.
+    void buildSoundPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){backOneStep(); }});
+        head.addView(back);
+        head.addView(tv("Sound test",22,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout box=card();
+        soundStatusTv=tv("Checking...",12,SUB,1);
+        soundStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        soundStatusTv.setLineSpacing(dp(3),1f);
+        box.addView(soundStatusTv);
+        page.addView(box);
+        Button play=btn("Play");
+        play.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                if(!DirectSound.resume()){
+                    boolean ok=DirectSound.play(MainActivity.this,2);
+                    showPopup(ok?"Playing":"Sound failed");
+                } else showPopup("Playing");
+                refreshSoundStatus();
+            }});
+        page.addView(play);
+        Button playAlarm=btn("Play (alarm)");
+        playAlarm.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                boolean ok=DirectSound.play(MainActivity.this,3);
+                showPopup(ok?"Playing (alarm)":"Sound failed");
+                refreshSoundStatus();
+            }});
+        page.addView(playAlarm);
+        Button pause=btn("Pause");
+        pause.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                showPopup(DirectSound.pause()?"Paused":"Nothing playing");
+                refreshSoundStatus();
+            }});
+        page.addView(pause);
+        Button stop=btn("Stop");
+        stop.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                DirectSound.stopAndReset(MainActivity.this);
+                showPopup("Stopped");
+                refreshSoundStatus();
+            }});
+        page.addView(stop);
+        Button chooseSystem=btn("Choose system sound");
+        chooseSystem.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                try{
+                    Intent i=new Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+                        android.media.RingtoneManager.TYPE_NOTIFICATION);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE,
+                        "Choose alert sound");
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT,true);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT,false);
+                    startActivityForResult(i,7101);
+                }catch(Exception e){ showPopup("System picker not available"); }
+            }});
+        page.addView(chooseSystem);
+        Button chooseFile=btn("Choose sound file");
+        chooseFile.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                try{
+                    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("audio/*");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(i,7102);
+                }catch(Exception e){ showPopup("File picker not available"); }
+            }});
+        page.addView(chooseFile);
+        Button clear=btn("Clear chosen sound");
+        clear.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                DirectSound.setChosenUri(MainActivity.this,null,"");
+                showPopup("Chosen sound cleared");
+                refreshSoundStatus();
+            }});
+        page.addView(clear);
+        soundScroll=new ScrollView(this);
+        soundScroll.setBackgroundColor(BLACK);
+        soundScroll.setVerticalScrollBarEnabled(false);
+        soundScroll.setVisibility(View.GONE);
+        soundScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(soundScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+    protected void onActivityResult(int req,int res,Intent data){
+        super.onActivityResult(req,res,data);
+        if(res!=RESULT_OK||data==null) return;
+        try{
+            if(req==7101){
+                android.net.Uri u=data.getParcelableExtra(
+                    android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                if(u!=null){
+                    String title=u.toString();
+                    try{
+                        android.media.Ringtone r=android.media.RingtoneManager.getRingtone(this,u);
+                        if(r!=null) title=r.getTitle(this);
+                    }catch(Exception ignored){}
+                    DirectSound.setChosenUri(this,u,title);
+                    showPopup("Sound saved: "+title);
+                }
+            }else if(req==7102){
+                android.net.Uri u=data.getData();
+                if(u!=null){
+                    try{ getContentResolver().takePersistableUriPermission(u,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+                    catch(Exception ignored){}
+                    String title=u.getLastPathSegment();
+                    DirectSound.setChosenUri(this,u,title==null?"chosen file":title);
+                    showPopup("Sound file saved");
+                }
+            }
+        }catch(Exception e){ showPopup("Could not save sound"); }
+        refreshSoundStatus();
     }
     // Self-test result page, opened from inside Test.
     void buildSelfTestPage(){

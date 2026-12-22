@@ -1,1 +1,6 @@
-{"apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64", "notes": "v3.67: exact system Drip/default notification sound direct play, Stop / reset sound button test page e.", "versionCode": 87, "versionName": "3.67"}
+{
+ "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
+ "notes": "v3.68: honest Drip exposure status, Sound test page real Play/Pause/Stop buttons, choose system sound/file picker stored for alerts.",
+ "versionCode": 88,
+ "versionName": "3.68"
+}
