@@ -23,6 +23,18 @@
 //   GET  /health     public status JSON (no secrets, no coordinates)
 //   POST /test       header x-test-secret == TEST_SECRET -> test push
 //   POST /wake-test  same auth -> silent data push {type:"loc"}
+//   POST /alert-down watchdog (x-test-secret) -> DATA-ONLY control
+//   POST /alert-ok   push {type:server_down|server_ok, controlId, ts,
+//                    title, body} in data, NO notification payload
+//                    (app renders it; emergency weather alerts keep
+//                    their notification payload). Optional body
+//                    {controlId, ts, title, body} reuses that exact
+//                    control (watchdog fallback/resend); simulate:true
+//                    sends without writing any control state.
+//   POST /ack        header x-app-secret == device token (env
+//                    DEVICE_TOKEN or stored sync token), JSON
+//                    {controlId, type, ts} -> marks control acked.
+//                    Unknown/simulated controlId: 200 ignored.
 //   POST /sync       header x-app-secret must equal the current device
 //                    token (env DEVICE_TOKEN or the stored token).
 //                    Body JSON: {lat, lon, name, token,
@@ -30,6 +42,13 @@
 //                    departure = epoch ms or ISO string. On token
 //                    rotation the app sends the OLD token in the
 //                    header and the NEW token in the body.
+//
+// Control state: D1/Cache key "control-last" {controlId, type, ts,
+// title, body, ackedAt, attempts, lastSentAt, lastAttemptAt}
+// (attempts = FCM-accepted sends), shared with the watchdog worker
+// via the same D1. No ack within ~3 min -> same controlId resent,
+// max 3 resends, only while state still matches (watchdog checks
+// every 10s; this worker's 1-min cron is the backup resender).
 
 const DEFAULT_LAT = 23.5596; // Muktarpur, Munshiganj (saved place)
 const DEFAULT_LON = 90.5268;
@@ -59,6 +78,11 @@ const QUOTA = {
   google:      { cap: 45,    period: "day",   essential: false },
 };
 const QUOTA_GUARD = 0.9;
+// Control push (server_down/server_ok) — keep in sync with
+// watchdog/src/index.js.
+const CONTROL_TTL_SEC = 900;
+const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
+const CONTROL_MAX_RESENDS = 3;
 
 let ENV = null;
 export default {
@@ -71,6 +95,9 @@ export default {
     ctx.waitUntil((async () => {
       await cachePut("heartbeat", { at: Date.now() }, 3600).catch(() => {});
       await ensureHeartbeat(env).catch(() => {}); // DO alarm 20s chain
+      // Backup ack-resender (watchdog is primary, every 10s): if a
+      // control push got no ack in ~3 min, resend same controlId.
+      await maybeResendControl(env).catch(() => {});
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       if (!due) {
@@ -133,34 +160,11 @@ export default {
           : await sendPush(env, token, { data: { type: "loc", ts: String(Date.now()) } });
         return json(r, r.ok ? 200 : 502);
       }
-      if (url.pathname === "/alert-down") {
-        // Called by independent watchdog worker when cron chain stale.
-        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
-          return json({ ok: false, error: "forbidden" }, 403);
-        const sync = await cacheGet("sync");
-        const token = (sync && sync.token) || env.DEVICE_TOKEN;
-        if (!token) return json({ ok: false, error: "no device token" }, 500);
-        const title = "Instaweather server problem";
-        const body = "Weather server check stopped. Always-on started on your phone.";
-        const r = await sendPush(env, token, { title, body,
-          data: { type: "server_down", alertId: "down-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
-          tag: "server-down" });
-        return json(r, r.ok ? 200 : 502);
+      if (url.pathname === "/alert-down" || url.pathname === "/alert-ok") {
+        // Watchdog control push (data-only, see alertControl).
+        return alertControl(req, env, url.pathname === "/alert-down");
       }
-      if (url.pathname === "/alert-ok") {
-        // Watchdog: server recovered. Tell app to stop Always-on.
-        if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
-          return json({ ok: false, error: "forbidden" }, 403);
-        const sync = await cacheGet("sync");
-        const token = (sync && sync.token) || env.DEVICE_TOKEN;
-        if (!token) return json({ ok: false, error: "no device token" }, 500);
-        const title = "Instaweather server back";
-        const body = "Weather server is working again. Always-on off.";
-        const r = await sendPush(env, token, { title, body,
-          data: { type: "server_ok", alertId: "ok-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
-          tag: "server-down" });
-        return json(r, r.ok ? 200 : 502);
-      }
+      if (url.pathname === "/ack") return ack(req, env);
       if (url.pathname === "/sync") {
         if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
         return sync(req, env);
@@ -198,6 +202,8 @@ async function health(env) {
     healthcheckConfigured: !!(env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL),
     healthcheckLast: await cacheGet("healthcheck-last").catch(() => null),
     tokenDead: !!(await cacheGet("token-dead").catch(() => null)),
+    // Last server_down/server_ok control + ack state (no token).
+    control: controlSummary(await cacheGet("control-last").catch(() => null)),
     quota,
     configured: {
       fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
@@ -212,6 +218,240 @@ async function health(env) {
     },
     lastRun: last || null,
   });
+}
+
+// ---------------- control push (server_down / server_ok) ----------------
+// Data-only: sendPush is called WITHOUT title, so no notification
+// payload is attached; title/body travel in data for the app to
+// render. Emergency weather alerts still pass title (visible).
+
+function newControl(down, simulate) {
+  return {
+    controlId: (simulate ? "sim-" : down ? "down-" : "ok-") +
+      crypto.randomUUID(),
+    type: down ? "server_down" : "server_ok",
+    ts: Date.now(),
+    title: down ? "Instaweather server problem" : "Instaweather server back",
+    body: down
+      ? "Weather server check stopped. Always-on started on your phone."
+      : "Weather server is working again. Always-on off.",
+    ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
+  };
+}
+function controlSummary(c) {
+  if (!c) return null;
+  return {
+    controlId: c.controlId, type: c.type, ts: c.ts,
+    acked: !!c.ackedAt, ackedAt: c.ackedAt || null,
+    attempts: c.attempts || 0,
+    resends: Math.max(0, (c.attempts || 0) - 1),
+    lastSentAt: c.lastSentAt || null,
+    pendingAck: !c.ackedAt && (c.attempts || 0) > 0,
+  };
+}
+// Read-modify-write "control-last" with a conditional UPDATE on the
+// old value when D1 is bound, so watchdog, this worker and an
+// incoming /ack cannot overwrite each other (an ack landing
+// mid-resend is never lost; only one worker wins a resend claim).
+// mutator(cur) returns the next record or null to leave untouched.
+// Cache fallback (no D1) is best-effort read-modify-write.
+async function updateControl(mutator) {
+  if (ENV && ENV.DB) {
+    for (let i = 0; i < 4; i++) {
+      let row;
+      try {
+        await dbInit();
+        row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
+          .bind("control-last").first();
+      } catch { return { value: null, changed: false }; }
+      const cur = row && !(row.exp && row.exp <= Date.now())
+        ? JSON.parse(row.v) : null;
+      const next = mutator(cur ? { ...cur } : null);
+      if (!next) return { value: cur, changed: false };
+      const exp = Date.now() + 30 * 24 * 3600 * 1000;
+      try {
+        const r = row
+          ? await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
+              .bind(JSON.stringify(next), exp, "control-last", row.v).run()
+          : await ENV.DB.prepare(
+              "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING")
+              .bind("control-last", JSON.stringify(next), exp).run();
+        if (r && r.meta && r.meta.changes === 1)
+          return { value: next, changed: true };
+      } catch { return { value: cur, changed: false }; }
+    }
+    return { value: await cacheGet("control-last").catch(() => null),
+      changed: false };
+  }
+  const cur = await cacheGet("control-last").catch(() => null);
+  const next = mutator(cur ? { ...cur } : null);
+  if (!next) return { value: cur, changed: false };
+  await cachePut("control-last", next, 30 * 24 * 3600);
+  return { value: next, changed: true };
+}
+async function recordControlSent(controlId) {
+  const now = Date.now();
+  await updateControl(cur =>
+    cur && cur.controlId === controlId
+      ? { ...cur, attempts: (cur.attempts || 0) + 1,
+          lastSentAt: now, lastAttemptAt: now }
+      : null);
+}
+function sendControlPush(env, token, control) {
+  return sendPush(env, token, {
+    ttlSec: CONTROL_TTL_SEC,
+    data: { type: control.type, controlId: control.controlId,
+      alertId: control.controlId, title: control.title, body: control.body,
+      ts: String(control.ts) },
+  });
+}
+
+// POST /alert-down | /alert-ok (watchdog, x-test-secret auth).
+// Body may carry {controlId, ts, title, body} to reuse that exact
+// control (fallback after direct failure, or ack-resend); without
+// it a fresh control is created. simulate:true sends an ephemeral
+// control and writes NO state (simulation isolation).
+async function alertControl(req, env, down) {
+  if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+    return json({ ok: false, error: "forbidden" }, 403);
+  let body = {};
+  const text = await req.text().catch(() => "");
+  if (text) {
+    if (text.length > 2048) return json({ ok: false, error: "too large" }, 413);
+    try { body = JSON.parse(text); }
+    catch { return json({ ok: false, error: "bad json" }, 400); }
+  }
+  const type = down ? "server_down" : "server_ok";
+  if (body.type && body.type !== type)
+    return json({ ok: false, error: "type mismatch" }, 400);
+  const sync = await cacheGet("sync");
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  if (!token) return json({ ok: false, error: "no device token" }, 500);
+  const givenId = typeof body.controlId === "string" &&
+    /^[A-Za-z0-9-]{1,128}$/.test(body.controlId) ? body.controlId : null;
+  const givenTs = typeof body.ts === "number" && body.ts > 0 &&
+    body.ts <= Date.now() + 5 * 60 * 1000 ? Math.round(body.ts) : null;
+
+  if (body.simulate === true) {
+    const control = { ...newControl(down, true),
+      ...(givenId ? { controlId: givenId } : {}),
+      ...(givenTs ? { ts: givenTs } : {}) };
+    if (typeof body.title === "string") control.title = body.title.slice(0, 120);
+    if (typeof body.body === "string") control.body = body.body.slice(0, 500);
+    const r = await sendControlPush(env, token, control);
+    return json({ ...r, simulated: true, controlId: control.controlId,
+      type, ts: control.ts }, r.ok ? 200 : 502);
+  }
+
+  const now = Date.now();
+  let control = null, alreadyAcked = false, alreadySent = false;
+  await updateControl(cur => {
+    alreadyAcked = false; alreadySent = false;
+    if (givenId && cur && cur.controlId === givenId && cur.type === type) {
+      control = cur;
+      if (cur.ackedAt) { alreadyAcked = true; return null; }
+      // FCM-accepted <3 min ago (e.g. watchdog retry after a lost
+      // response): do not burn a resend; ack-resend path covers it.
+      if ((cur.attempts || 0) > 0 &&
+          now - (cur.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS) {
+        alreadySent = true; return null;
+      }
+      control = { ...cur, lastAttemptAt: now };
+      return control;
+    }
+    control = { ...newControl(down, false), lastAttemptAt: now };
+    if (givenId) control.controlId = givenId;
+    if (givenTs) control.ts = givenTs;
+    if (typeof body.title === "string") control.title = body.title.slice(0, 120);
+    if (typeof body.body === "string") control.body = body.body.slice(0, 500);
+    return control;
+  });
+  if (!control) return json({ ok: false, error: "state unavailable" }, 503);
+  if (alreadyAcked)
+    return json({ ok: true, acked: true, controlId: control.controlId,
+      type, ts: control.ts });
+  if (alreadySent)
+    return json({ ok: true, alreadySent: true, controlId: control.controlId,
+      type, ts: control.ts });
+  const r = await sendControlPush(env, token, control);
+  if (r.ok) await recordControlSent(control.controlId);
+  return json({ ...r, controlId: control.controlId, type, ts: control.ts },
+    r.ok ? 200 : 502);
+}
+
+// POST /ack: app confirms a control push. Auth x-app-secret must
+// equal the device token (env DEVICE_TOKEN or stored sync token,
+// same token check as /sync). Unknown/simulated/stale controlId is
+// ignored with 200 so the app does not retry and real state is
+// never faked; duplicate ack keeps the first ackedAt.
+async function ack(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  let body;
+  try {
+    const text = await req.text();
+    if (text.length > 2048) return json({ ok: false, error: "too large" }, 413);
+    body = JSON.parse(text);
+  } catch { return json({ ok: false, error: "bad json" }, 400); }
+  const stored = await cacheGet("sync");
+  const header = req.headers.get("x-app-secret") || "";
+  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+    (stored && stored.token && safeEq(header, stored.token));
+  if (!authed) return json({ ok: false, error: "forbidden" }, 403);
+  const controlId = typeof body.controlId === "string" ? body.controlId : "";
+  const type = body.type;
+  if (!controlId || controlId.length > 128 ||
+      (type !== "server_down" && type !== "server_ok"))
+    return json({ ok: false, error: "bad control" }, 400);
+  let acked = false;
+  const { value } = await updateControl(cur => {
+    acked = false;
+    if (!cur || cur.controlId !== controlId || cur.type !== type) return null;
+    acked = true;
+    return cur.ackedAt ? null : { ...cur, ackedAt: Date.now() };
+  });
+  if (!acked) return json({ ok: true, acked: false, ignored: true });
+  return json({ ok: true, acked: true, controlId, type,
+    ackedAt: value ? value.ackedAt : null });
+}
+
+// Backup ack-resender, run from the 1-min cron (watchdog primary).
+// Same rule: no ack in ~3 min, same controlId, max 3 resends, only
+// while state still matches. This cron just wrote the heartbeat, so
+// "still down" is judged by weather-run age (>12 min stale), the
+// same run-stale rule as /health and the watchdog.
+async function maybeResendControl(env) {
+  const cur = await cacheGet("control-last").catch(() => null);
+  if (!cur || cur.ackedAt) return { resent: false };
+  const now = Date.now();
+  if ((cur.attempts || 0) < 1 || (cur.attempts || 0) > CONTROL_MAX_RESENDS)
+    return { resent: false };
+  if (now - (cur.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS)
+    return { resent: false };
+  const last = await cacheGet("lastrun").catch(() => null);
+  const runAge = last && last.at ? now - Date.parse(last.at) : null;
+  const weatherStale = runAge == null || runAge > 12 * 60 * 1000;
+  const matches = cur.type === "server_down" ? weatherStale
+    : cur.type === "server_ok" && !weatherStale;
+  if (!matches) return { resent: false };
+  // Atomic claim: only one of main/watchdog resends this control.
+  let claimed = null;
+  const { changed } = await updateControl(c => {
+    claimed = null;
+    if (!c || c.controlId !== cur.controlId || c.ackedAt) return null;
+    if ((c.attempts || 0) < 1 || (c.attempts || 0) > CONTROL_MAX_RESENDS)
+      return null;
+    if (now - (c.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS) return null;
+    if (now - (c.lastAttemptAt || 0) < 60000) return null;
+    claimed = { ...c, lastAttemptAt: now };
+    return claimed;
+  });
+  if (!changed || !claimed) return { resent: false };
+  const sync = await cacheGet("sync");
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  if (!token) return { resent: false };
+  const r = await sendControlPush(env, token, claimed);
+  if (r.ok) await recordControlSent(claimed.controlId);
+  return { resent: !!r.ok, controlId: claimed.controlId };
 }
 
 async function sync(req, env) {
@@ -1114,7 +1354,8 @@ async function sendPush(env, token, msg) {
     return { ok: false, error: "FCM secrets not set" };
   const access = await getAccessToken(env);
   const message = { token, data: msg.data || {},
-    android: { priority: "HIGH", ttl: "3600s" } };
+    android: { priority: "HIGH",
+      ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s" } };
   if (msg.title) {
     message.notification = { title: msg.title, body: msg.body };
     message.android.notification = { channel_id: "alerts", sound: "default",

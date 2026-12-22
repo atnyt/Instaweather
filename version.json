@@ -1,6 +1,6 @@
 {
-  "versionCode": 63,
-  "versionName": "3.43",
+  "versionCode": 64,
+  "versionName": "3.44",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.43: Settings outside Test/Safe/Update, Self-test inside Test page; Background test uses alarm-clock class so it fires screen-off/app-closed instead of waiting for screen-on."
+  "notes": "v3.44: Always-on panel-free strength: specialUse service (no 6h cap), recents-remove revival, phone itself detects server down in background, data-only control push with ack+resend, heartbeat truth in Safe/Self-test, local emergency auto-on."
 }

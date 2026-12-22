@@ -86,6 +86,37 @@ public class Scheduler{
             .edit().putLong("bgTestAt",trigger).apply();
         return trigger;
     }
+    // Immediate Always-on revival (onTaskRemoved / service killed
+    // while server down or emergency window): one-shot alarm about
+    // 8 seconds out, exact when allowed, separate request code so
+    // it never disturbs the 3-minute check chain. AlarmReceiver
+    // restarts Always-on if it should be running; its weather
+    // check stays deduped by lastCheck, so no duplicate fetch.
+    // Limit: exact alarms are Doze-quota limited and a force-stop
+    // or container host kill can still block delivery.
+    public static void scheduleRevival(Context ctx){
+        try{
+        AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return;
+        Intent i=new Intent(ctx,AlarmReceiver.class);
+        i.setAction("com.asif.abohawa.ALWAYS_ON_REVIVAL");
+        i.putExtra("revival",true);
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,2005,i,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        long trigger=System.currentTimeMillis()+8*1000;
+        try{
+            if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms())
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+            else if(Build.VERSION.SDK_INT>=23)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+            else
+                am.set(AlarmManager.RTC_WAKEUP,trigger,pi);
+        }catch(Exception e){
+            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}
+            catch(Exception e2){}
+        }
+        }catch(Exception e){}
+    }
     public static boolean canExact(Context ctx){
         try{
             AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);

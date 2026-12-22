@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="63" android:versionName="3.43">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="64" android:versionName="3.44">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
@@ -32,7 +32,9 @@
             </intent-filter>
         </receiver>
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="alerts"/>
-        <service android:name=".AlwaysOnService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <service android:name=".AlwaysOnService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local severe-weather alert checks while the alert server is down or during a bounded emergency window; silent hidden notification, status inside the app"/>
+        </service>
         <service android:name=".NetJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

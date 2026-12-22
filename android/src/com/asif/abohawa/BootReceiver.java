@@ -18,8 +18,7 @@ public class BootReceiver extends BroadcastReceiver{
                 WeatherEngine.PREFS,Context.MODE_PRIVATE);
             if(sp.getBoolean("serverDown",false)
                ||System.currentTimeMillis()<sp.getLong("alwaysOnEmergencyUntil",0))
-                AlwaysOnService.start(app,
-                    sp.getBoolean("serverDown",false)?"server":"emergency");
+                AlwaysOnService.revive(app);
             else sp.edit().putBoolean("alwaysOn",false).apply();
         }catch(Exception e){}
         PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);

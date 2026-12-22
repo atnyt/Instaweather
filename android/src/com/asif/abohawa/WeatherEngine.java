@@ -670,9 +670,16 @@ public class WeatherEngine {
     // dndOn 1/0, notificationsEnabled 1/0}. Ensures the channel
     // exists first so a fresh install reports the real defaults.
     static int[] channelState(Context ctx){
+        return channelStateFor(ctx,CHANNEL);
+    }
+    // Same live state for any channel id (Self-test checks the
+    // local, server-alerts and alwayson_hidden channels). The
+    // caller ensures that channel exists first; a missing one
+    // reports importance -1, never a guessed OK.
+    static int[] channelStateFor(Context ctx,String channelId){
         int[] out={-1,0,0,1};
         try{
-            ensureChannel(ctx);
+            if(CHANNEL.equals(channelId)) ensureChannel(ctx);
             NotificationManager nm=(NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if(nm==null){ out[3]=0; return out; }
@@ -681,7 +688,7 @@ public class WeatherEngine {
                 out[2]=nm.getCurrentInterruptionFilter()
                     !=NotificationManager.INTERRUPTION_FILTER_ALL?1:0;
             if(Build.VERSION.SDK_INT>=26){
-                NotificationChannel ch=nm.getNotificationChannel(CHANNEL);
+                NotificationChannel ch=nm.getNotificationChannel(channelId);
                 if(ch!=null){
                     out[0]=ch.getImportance();
                     out[1]=ch.getSound()==null?1:0;
@@ -2225,6 +2232,19 @@ public class WeatherEngine {
                 boolean anyEmerg=false;
                 for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
                 delivered=notifyAlert(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid);
+                // Local emergency (sev 3, already deduped above:
+                // server-suppressed and repeat alerts never reach
+                // fresh): Always-on on for a bounded 60-min
+                // window, same as a sev-3 server push, so checks
+                // tighten to 3 min while danger lasts and then
+                // stop by themselves. Started even if this one
+                // notification was blocked: the loop re-checks
+                // and the dedupe timestamps below are not burned
+                // when undelivered, so the alert can still fire.
+                if(anyEmerg){
+                    try{ AlwaysOnService.start(ctx,"emergency"); }
+                    catch(Exception ignored){}
+                }
             }
             if(delivered){
                 SharedPreferences.Editor ed=pr.edit();

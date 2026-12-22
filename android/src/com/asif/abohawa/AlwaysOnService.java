@@ -11,6 +11,8 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.BatteryManager;
+import android.os.PowerManager;
+import android.content.pm.ServiceInfo;
 
 // Always-on (v3.39), limited use only: normally OFF, no panel
 // notification, no battery cost. Started automatically when the
@@ -27,6 +29,14 @@ import android.os.BatteryManager;
 // behaviour and ongoing=false, so it sits at the very bottom of
 // the shade and can be swiped away while the service keeps
 // running; the real status lives inside the app (Safe page).
+// FGS type is specialUse (not dataSync): no 6-hour dataSync cap
+// for a long server outage, subtype declared in the manifest.
+// stopWithTask=false + onTaskRemoved revival alarm: swiping the
+// app from recents must not silently end local alerts while the
+// server is down / emergency window runs. A heartbeat timestamp
+// (alwaysOnHeartbeatAt, each loop + loop start) is the truth
+// Safe/Self-test show: ON only when fresh (<7 min), else
+// starting/stale - a stale alwaysOn flag never claims ON.
 // Limits: Android does not allow a foreground service with no
 // notification at all; IMPORTANCE_MIN still shows below the fold
 // in the shade and stock Android may add its own "app running in
@@ -38,6 +48,7 @@ public class AlwaysOnService extends Service {
     static final int NOTIF_ID = 777;
     static final long LOOP_MS = 3 * 60 * 1000L;
     static final long MAX_MS = 48 * 3600 * 1000L;
+    static final long HEARTBEAT_FRESH_MS = 7 * 60 * 1000L;
     private volatile boolean running = false;
     private volatile int generation = 0;
     private Thread thread;
@@ -52,6 +63,45 @@ public class AlwaysOnService extends Service {
         String keep = pr.getBoolean("serverDown", false) ? "server" : reason;
         pr.edit().putString("alwaysOnReason", keep)
             .putLong("alwaysOnEmergencyUntil", until).apply();
+        launch(ctx);
+    }
+
+    // Revival only (alarm chain / net return / boot / task
+    // removed): restart the service WITHOUT renewing the
+    // emergency window or changing the reason. Renewing here
+    // would make the bounded 60-min emergency window endless,
+    // because the 3-minute alarm chain revives forever.
+    public static void revive(Context ctx) { launch(ctx); }
+
+    // Should Always-on be running right now (known server down
+    // or emergency window still open)?
+    static boolean shouldBeOn(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        return pr.getBoolean("serverDown", false)
+            || System.currentTimeMillis()
+                < pr.getLong("alwaysOnEmergencyUntil", 0);
+    }
+
+    // Truth for Safe/Self-test: really ON only when the service
+    // flag is set AND the loop heartbeat is fresh (<7 min: loop
+    // is 3 min, 5 min on low battery). Pure helper for tests.
+    static boolean heartbeatFresh(long heartbeatAt, long now) {
+        return heartbeatAt > 0 && now >= heartbeatAt
+            && now - heartbeatAt < HEARTBEAT_FRESH_MS;
+    }
+    static boolean isReallyOn(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        return pr.getBoolean("alwaysOn", false)
+            && heartbeatFresh(pr.getLong("alwaysOnHeartbeatAt", 0),
+                System.currentTimeMillis());
+    }
+    static void beat(Context ctx) {
+        try { prefs(ctx).edit().putLong("alwaysOnHeartbeatAt",
+            System.currentTimeMillis()).apply(); }
+        catch (Exception ignored) {}
+    }
+
+    private static void launch(Context ctx) {
         try {
             Intent i = new Intent(ctx, AlwaysOnService.class);
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
@@ -115,11 +165,24 @@ public class AlwaysOnService extends Service {
             .setVisibility(Notification.VISIBILITY_SECRET)
             .setCategory(Notification.CATEGORY_SERVICE)
 .build();
-        try { startForeground(NOTIF_ID, n); }
-        catch (Exception e) {
+        try {
+            // specialUse type must be named at runtime on
+            // Android 14+ (target 34); older systems take the
+            // manifest declaration via the 2-arg call.
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(NOTIF_ID, n,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else startForeground(NOTIF_ID, n);
+        } catch (Exception e) {
+            // One plain retry before giving up (container ROMs
+            // may reject the typed call): the hidden MIN channel
+            // notification is the same either way.
+            try { startForeground(NOTIF_ID, n); }
+            catch (Exception e2) {
             prefs(this).edit().putBoolean("alwaysOn", false)
-                .putString("alwaysOnErr", e.getClass().getSimpleName()).apply();
+                .putString("alwaysOnErr", e2.getClass().getSimpleName()).apply();
             stopSelf(startId); return START_NOT_STICKY;
+            }
         }
         prefs(this).edit().putBoolean("alwaysOn", true)
             .putLong("alwaysOnSince", System.currentTimeMillis())
@@ -130,12 +193,30 @@ public class AlwaysOnService extends Service {
         // running=true with a dead thread = zombie service).
         if (!running || thread == null || !thread.isAlive()) {
             running = true;
+            beat(this); // loop (re)start heartbeat; loop beats too
             final int gen = ++generation;
             final int sid = startId;
             final Context app = getApplicationContext();
             thread = new Thread(new Runnable() { public void run() {
                 long started = System.currentTimeMillis();
                 while (running && gen == generation) {
+                    beat(app);
+                    // Short wakelock only while this iteration's
+                    // health + weather check runs; never held
+                    // across the sleep (battery).
+                    PowerManager.WakeLock wl = null;
+                    try {
+                        PowerManager pm = (PowerManager) app
+                            .getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            wl = pm.newWakeLock(
+                                PowerManager.PARTIAL_WAKE_LOCK,
+                                "abohawa:alwayson");
+                            wl.setReferenceCounted(false);
+                            wl.acquire(120000);
+                        }
+                    } catch (Exception ignored) { wl = null; }
+                    try {
                     boolean emerg = System.currentTimeMillis()
                         < prefs(app).getLong("alwaysOnEmergencyUntil", 0);
                     // False alarm / stale server_down push: if the
@@ -150,8 +231,16 @@ public class AlwaysOnService extends Service {
                         if (!emerg && ServerWatch.serverHealthy(app))
                             break; // server back + emergency over: off
                     }
-                    try { WeatherEngine.check(app, true); }
-                    catch (Throwable ignored) {} // Error must not zombify
+                    // No duplicate fetch: a successful check in
+                    // the last 2 min (alarm chain / the sev-3
+                    // alert that started this window) already
+                    // has fresh data; next loop checks again.
+                    long lastOk = prefs(app).getLong("lastCheck", 0);
+                    if (System.currentTimeMillis() - lastOk > 2*60*1000L) {
+                        try { WeatherEngine.check(app, true); }
+                        catch (Throwable ignored) {} // Error must not zombify
+                    }
+                    beat(app);
                     // No hard 48h stop while the server is still
                     // down: that would silently end local alerts in
                     // a long outage. MAX_MS only ends an emergency-
@@ -161,6 +250,10 @@ public class AlwaysOnService extends Service {
                             && System.currentTimeMillis()
                                 >= prefs(app).getLong("alwaysOnEmergencyUntil", 0))
                         break;
+                    } finally {
+                        try { if (wl != null && wl.isHeld()) wl.release(); }
+                        catch (Exception ignored) {}
+                    }
                     try { Thread.sleep(loopMs(app)); }
                     catch (InterruptedException e) { break; }
                 }
@@ -175,6 +268,26 @@ public class AlwaysOnService extends Service {
             thread.start();
         }
         return START_STICKY;
+    }
+
+    // Recents swipe: stopWithTask=false keeps the service, but
+    // HarmonyOS/container hosts may still kill it. If Always-on
+    // should be running, arm an immediate revival alarm (exact
+    // when allowed) plus the normal 3-min chain; heartbeat prefs
+    // stay truthful (no fake beat: if the loop died, Safe shows
+    // starting/stale until revival beats again).
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        try {
+            prefs(this).edit().putLong("alwaysOnTaskRemovedAt",
+                System.currentTimeMillis()).apply();
+            if (shouldBeOn(this)) {
+                Scheduler.scheduleRevival(this);
+                Scheduler.schedule(this);
+                try { NetJobService.schedule(this); }
+                catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override public void onDestroy() {

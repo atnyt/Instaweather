@@ -233,7 +233,7 @@ done
 echo "PASS safe copy wiring present"
 
 # Always-on v3.39 wiring: service, server watch, push start/stop.
-for pat in 'AlwaysOnService' 'FOREGROUND_SERVICE' 'foregroundServiceType="dataSync"'; do
+for pat in 'AlwaysOnService' 'FOREGROUND_SERVICE' 'foregroundServiceType="specialUse"'; do
   grep -q "$pat" android/AndroidManifest.xml \
     || { echo "FAIL always-on wiring missing in manifest: $pat"; exit 1; }
 done
@@ -298,10 +298,23 @@ grep -q 'Revival: if Always-on' android/src/com/asif/abohawa/AlarmReceiver.java 
 grep -q 'Always-on revival point' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL netjob revival missing"; exit 1; }
 grep -q 'thread.isAlive()' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL zombie restart missing"; exit 1; }
 grep -q 'catch (Throwable ignored)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL throwable loop missing"; exit 1; }
-grep -q 'ts: String(Date.now())' server-push/worker/src/index.js || { echo "FAIL control ts missing"; exit 1; }
-grep -q 'ts: String(Date.now())' server-push/watchdog/src/index.js || { echo "FAIL watchdog ts missing"; exit 1; }
+grep -q 'ts: String(control.ts)' server-push/worker/src/index.js || { echo "FAIL control ts missing"; exit 1; }
+grep -q 'controlId' server-push/watchdog/src/index.js || { echo "FAIL watchdog ts missing"; exit 1; }
 grep -q 'setAlarmClock' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL background test alarm-clock missing"; exit 1; }
 echo "PASS v3.43 test-page + background-test alarm-clock wiring present"
+# v3.44 Always-on no-panel strength wiring.
+for pat in 'FOREGROUND_SERVICE_SPECIAL_USE' 'stopWithTask="false"' 'PROPERTY_SPECIAL_USE_FGS_SUBTYPE'; do
+  grep -q "$pat" android/AndroidManifest.xml || { echo "FAIL v3.44 manifest missing: $pat"; exit 1; }
+done
+for pat in 'onTaskRemoved' 'alwaysOnHeartbeatAt' 'scheduleRevival' 'FOREGROUND_SERVICE_TYPE_SPECIAL_USE'; do
+  grep -rq "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.44 app missing: $pat"; exit 1; }
+done
+for pat in 'controlId' '/ack' 'x-app-secret'; do
+  grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.44 ack missing: $pat"; exit 1; }
+  grep -q "$pat" server-push/worker/src/index.js || { echo "FAIL v3.44 worker missing: $pat"; exit 1; }
+  grep -q "$pat" server-push/watchdog/src/index.js || { echo "FAIL v3.44 watchdog missing: $pat"; exit 1; }
+done
+echo "PASS v3.44 always-on no-panel wiring present"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"

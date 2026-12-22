@@ -14,7 +14,9 @@ public class AlarmReceiver extends BroadcastReceiver{
         PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);
         final PowerManager.WakeLock wl=pm!=null
             ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:check"):null;
-        if(wl!=null) try{ wl.acquire(90000); }catch(Exception e){}
+        // Cap covers weather check + background health confirm
+        // (two /health fetches + 5s); released in finally below.
+        if(wl!=null) try{ wl.acquire(150000); }catch(Exception e){}
         new Thread(new Runnable(){public void run(){
             try{
                 if(bgTest){
@@ -27,16 +29,11 @@ public class AlarmReceiver extends BroadcastReceiver{
                 }else{
                     // Revival: if Always-on should be running (server
                     // down / emergency window) but the service was
-                    // killed, this alarm chain restarts it.
+                    // killed, this alarm chain restarts it. revive()
+                    // never renews the emergency window.
                     try{
-                        SharedPreferences sp=app.getSharedPreferences(
-                            WeatherEngine.PREFS,Context.MODE_PRIVATE);
-                        if(sp.getBoolean("serverDown",false)
-                           ||System.currentTimeMillis()
-                               <sp.getLong("alwaysOnEmergencyUntil",0))
-                            AlwaysOnService.start(app,
-                                sp.getBoolean("serverDown",false)
-                                    ?"server":"emergency");
+                        if(AlwaysOnService.shouldBeOn(app))
+                            AlwaysOnService.revive(app);
                     }catch(Exception e){}
                     // Skip duplicate fetch if a check just ran (watchdog overlap).
                     long last=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
@@ -44,8 +41,17 @@ public class AlarmReceiver extends BroadcastReceiver{
                     if(System.currentTimeMillis()-last>2*60*1000){
                         try{ WeatherEngine.check(app,true); }catch(Exception e){}
                     }
-                    // Update check only if wakelock time remains:
-                    // weather check has the 90s budget first.
+                    // Background local watchdog (~12-min throttle,
+                    // /health only, no weather quota): server down
+                    // confirmed -> Always-on on even with app
+                    // closed; healthy twice -> off (no emergency).
+                    // Skips with no validated internet, so offline
+                    // never false-alarms. After the weather check
+                    // above, and Always-on dedupes its first check
+                    // against lastCheck: no duplicate fetch.
+                    try{ ServerWatch.backgroundHealthCheck(app); }
+                    catch(Exception e){}
+                    // Update check last: weather + health first.
                     try{ UpdateManager.check(app,false); }catch(Exception e){}
                 }
             }catch(Exception e){

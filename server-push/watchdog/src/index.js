@@ -10,9 +10,29 @@
 // covers cron-chain death; whole-Cloudflare outage is covered by
 // the external email healthcheck, not by this worker).
 // Device token is read from D1 sync inside the worker, never logged.
+//
+// Control pushes (server_down / server_ok) are DATA-ONLY: no FCM
+// notification payload, so the app itself decides how to show them
+// (visible emergency weather alerts keep their notification payload
+// on the main worker). data = {type, controlId, ts, title, body,
+// alertId=controlId}, HIGH priority, TTL 900s. The app acks with
+// POST /ack (here and on main) header x-app-secret = device token,
+// JSON {controlId, type, ts}. Last control {controlId, type, ts,
+// title, body, ackedAt, attempts, lastSentAt, lastAttemptAt} lives
+// in shared D1 key "control-last" (attempts = FCM-accepted sends).
+// No ack within ~3 min -> resend the SAME controlId, at most 3
+// resends, only while the state still matches (still down for
+// server_down, still ok for server_ok). Simulated down uses an
+// ephemeral sim- controlId and never writes control state, so a
+// simulation can neither suppress nor fake a real ack.
 const MAIN = "https://instaweather-push.pallobhasan62.workers.dev";
 const HB_STALE_MS = 90 * 1000;
 const RUN_STALE_MS = 12 * 60 * 1000;
+// Keep these in sync with worker/src/index.js.
+const CONTROL_TTL = "900s";
+const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
+const CONTROL_MAX_RESENDS = 3;
+const CONTROL_REUSE_MS = 30 * 60 * 1000;
 
 async function kvGet(env, k) {
   try {
@@ -42,6 +62,91 @@ async function kvPut(env, k, v) {
   } catch {}
 }
 
+// ---- control state (shared D1 "control-last") ----
+// Read-modify-write with a conditional UPDATE on the old value, so
+// watchdog, main worker and an incoming /ack cannot overwrite each
+// other (e.g. an ack landing mid-resend is never lost, and only one
+// worker wins a resend claim). mutator(cur) returns the next record,
+// or null/undefined to leave state untouched. Returns
+// {value, changed} where value is the record after the call.
+async function updateControl(env, mutator) {
+  for (let i = 0; i < 4; i++) {
+    let row;
+    try {
+      row = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?")
+        .bind("control-last").first();
+    } catch { return { value: null, changed: false }; }
+    const cur = row && !(row.exp && row.exp <= Date.now())
+      ? JSON.parse(row.v) : null;
+    const next = mutator(cur ? { ...cur } : null);
+    if (!next) return { value: cur, changed: false };
+    const exp = Date.now() + 30 * 24 * 3600 * 1000;
+    try {
+      const r = row
+        ? await env.DB.prepare(
+            "UPDATE kv SET v=?, exp=? WHERE k=? AND v=?")
+            .bind(JSON.stringify(next), exp, "control-last", row.v).run()
+        : await env.DB.prepare(
+            "INSERT INTO kv(k,v,exp) VALUES(?,?,?) ON CONFLICT(k) DO NOTHING")
+            .bind("control-last", JSON.stringify(next), exp).run();
+      if (r && r.meta && r.meta.changes === 1)
+        return { value: next, changed: true };
+      // Lost the race: re-read and let mutator decide again.
+    } catch { return { value: cur, changed: false }; }
+  }
+  return { value: await kvGet(env, "control-last"), changed: false };
+}
+function controlSummary(c) {
+  if (!c) return null;
+  return {
+    controlId: c.controlId, type: c.type, ts: c.ts,
+    acked: !!c.ackedAt, ackedAt: c.ackedAt || null,
+    attempts: c.attempts || 0,
+    resends: Math.max(0, (c.attempts || 0) - 1),
+    lastSentAt: c.lastSentAt || null,
+    pendingAck: !c.ackedAt && (c.attempts || 0) > 0,
+  };
+}
+function newControl(down, simulate) {
+  const type = down ? "server_down" : "server_ok";
+  return {
+    controlId: (simulate ? "sim-" : down ? "down-" : "ok-") +
+      crypto.randomUUID(),
+    type, ts: Date.now(),
+    title: down ? "Instaweather server problem" : "Instaweather server back",
+    body: down
+      ? "Weather server check stopped. Always-on started on your phone."
+      : "Weather server is working again. Always-on off.",
+    ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
+  };
+}
+// Reuse the stored control for a pending transition retry (same
+// episode, unacked, fresh) so retries keep one controlId; otherwise
+// start a new control. Returns the record to send.
+async function getOrCreateControl(env, down) {
+  const type = down ? "server_down" : "server_ok";
+  const now = Date.now();
+  let reused = false;
+  const { value } = await updateControl(env, cur => {
+    if (cur && cur.type === type && !cur.ackedAt &&
+        now - (cur.ts || 0) <= CONTROL_REUSE_MS) {
+      reused = true;
+      return { ...cur, lastAttemptAt: now };
+    }
+    reused = false;
+    return { ...newControl(down, false), lastAttemptAt: now };
+  });
+  return { control: value, reused };
+}
+async function recordControlSent(env, controlId) {
+  const now = Date.now();
+  await updateControl(env, cur =>
+    cur && cur.controlId === controlId
+      ? { ...cur, attempts: (cur.attempts || 0) + 1,
+          lastSentAt: now, lastAttemptAt: now }
+      : null);
+}
+
 // ---- direct FCM (same pattern as main worker) ----
 function b64url(s) {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -58,7 +163,9 @@ async function importKey(pem) {
   return crypto.subtle.importKey("pkcs8", der.buffer,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
 }
-async function sendDirect(env, title, body, type) {
+// Data-only control push: NO notification payload (top-level or
+// android), the app renders title/body from data itself.
+async function sendDirect(env, control) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "own FCM secrets not set" };
   const sync = await kvGet(env, "sync");
@@ -84,10 +191,10 @@ async function sendDirect(env, title, body, type) {
   if (!td.access_token) return { ok: false, error: "oauth failed" };
   const message = {
     token,
-    notification: { title, body },
-    data: { type, alertId: type + "-" + Date.now().toString(36), title, body, ts: String(Date.now()) },
-    android: { priority: "HIGH", ttl: "3600s",
-      notification: { channel_id: "alerts", sound: "default", tag: "server-down" } },
+    data: { type: control.type, controlId: control.controlId,
+      alertId: control.controlId, title: control.title, body: control.body,
+      ts: String(control.ts) },
+    android: { priority: "HIGH", ttl: CONTROL_TTL },
   };
   const res = await fetch(
     "https://fcm.googleapis.com/v1/projects/" + env.FCM_PROJECT_ID + "/messages:send",
@@ -97,26 +204,73 @@ async function sendDirect(env, title, body, type) {
   return { ok: res.ok, status: res.status };
 }
 
-async function notify(env, down, reason) {
-  const title = down ? "Instaweather server problem" : "Instaweather server back";
-  const body = down
-    ? "Weather server check stopped. Always-on started on your phone."
-    : "Weather server is working again. Always-on off.";
-  const type = down ? "server_down" : "server_ok";
-  // Direct push first (works even if main worker is gone).
+// Send one control: direct first (works even if main worker is
+// gone), then main fallback carrying the SAME controlId/ts/title/
+// body so both paths are one control. Whoever FCM-accepts records
+// the send (main records its own fallback send). Simulate never
+// touches control state on either worker.
+async function sendControl(env, control, reason, simulate) {
   try {
-    const r = await sendDirect(env, title, body, type);
-    if (r.ok) return { alerted: true, via: "direct" };
+    const r = await sendDirect(env, control);
+    if (r.ok) {
+      if (!simulate) await recordControlSent(env, control.controlId);
+      return { alerted: true, via: "direct" };
+    }
   } catch {}
-  // Fallback: main worker sends it (cron dead but HTTP alive).
   try {
-    const r = await env.MAIN.fetch(MAIN + (down ? "/alert-down" : "/alert-ok"), {
-      method: "POST",
-      headers: { "x-test-secret": env.TEST_SECRET || "", "content-type": "application/json" },
-      body: JSON.stringify({ reason }), signal: AbortSignal.timeout(10000),
-    });
+    const r = await env.MAIN.fetch(
+      MAIN + (control.type === "server_down" ? "/alert-down" : "/alert-ok"), {
+        method: "POST",
+        headers: { "x-test-secret": env.TEST_SECRET || "",
+          "content-type": "application/json" },
+        body: JSON.stringify({ reason, controlId: control.controlId,
+          ts: control.ts, title: control.title, body: control.body,
+          simulate: !!simulate }),
+        signal: AbortSignal.timeout(10000),
+      });
     return { alerted: r.ok, via: "main" };
   } catch { return { alerted: false, via: "none" }; }
+}
+
+async function notify(env, down, reason) {
+  const { control } = await getOrCreateControl(env, down);
+  if (!control) return { alerted: false, via: "none", controlId: null };
+  // A previous attempt was FCM-accepted <3 min ago but its result
+  // was lost (e.g. fallback response timeout): do not burn a resend
+  // now; the ack-resend path retries after ~3 min if unacked.
+  if (!control.ackedAt && (control.attempts || 0) > 0 &&
+      Date.now() - (control.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS)
+    return { alerted: true, via: "already-sent", controlId: control.controlId };
+  const r = await sendControl(env, control, reason, false);
+  return { ...r, controlId: control.controlId };
+}
+
+// No ack within ~3 min: resend the same controlId, max 3 resends,
+// only while the live state still matches the control type. The
+// claim (lastAttemptAt, conditional update) stops main + watchdog
+// resending the same control at once; failed sends do not count
+// toward the 3 (attempts counts FCM-accepted sends only) but are
+// throttled to one try per minute by the claim time.
+async function maybeResendControl(env, down, st) {
+  const now = Date.now();
+  let claimed = null;
+  const { value, changed } = await updateControl(env, cur => {
+    if (!cur || cur.ackedAt) return null;
+    const matches = cur.type === "server_down"
+      ? down && !!st.down
+      : cur.type === "server_ok" && !down && !st.down;
+    if (!matches) return null;
+    if ((cur.attempts || 0) < 1 ||
+        (cur.attempts || 0) > CONTROL_MAX_RESENDS) return null;
+    if (now - (cur.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS) return null;
+    if (now - (cur.lastAttemptAt || 0) < 60000) return null;
+    claimed = { ...cur, lastAttemptAt: now };
+    return claimed;
+  });
+  if (!changed || !claimed) return { resent: false, control: controlSummary(value) };
+  const r = await sendControl(env, claimed, "ack-resend", false);
+  const after = await kvGet(env, "control-last");
+  return { resent: r.alerted, via: r.via, control: controlSummary(after) };
 }
 
 async function check(env, simulate) {
@@ -149,10 +303,13 @@ async function check(env, simulate) {
     else if (runAge != null && runAge > RUN_STALE_MS) { down = true; reason = "weather check age " + Math.round(runAge / 1000) + "s"; }
   }
   if (simulate) {
-    // Test only: never write real state, so a real outage after a
-    // simulation still alerts and no spurious recovery is sent.
-    const r = await notify(env, true, reason);
-    return { ok: true, simulated: true, down: true, reason, alerted: r.alerted, via: r.via };
+    // Test only: ephemeral sim- control, never write real state, so
+    // a real outage after a simulation still alerts, no spurious
+    // recovery is sent, and its ack matches nothing stored.
+    const control = newControl(true, true);
+    const r = await sendControl(env, control, reason, true);
+    return { ok: true, simulated: true, down: true, reason,
+      alerted: r.alerted, via: r.via, controlId: control.controlId };
   }
   let st;
   try { st = (await kvGetStrict(env, "watchdog-state")) || {}; }
@@ -165,6 +322,12 @@ async function check(env, simulate) {
   const wantUp = !down && st.down;
   if ((wantDown || wantUp) && now - (st.lastAlertAttempt || 0) >= 60000)
     result = await notify(env, down, down ? reason : "recovered");
+  // Steady state: ack-resend only (never in a transition cycle, so
+  // a fresh down/ok control always wins over resending the old one).
+  let resend = null;
+  if (!wantDown && !wantUp) {
+    try { resend = await maybeResendControl(env, down, st); } catch {}
+  }
   const confirmedDown = result.alerted ? down : !!st.down;
   const next = { lastCheck: now, down: confirmedDown,
     pendingDown: down && !confirmedDown, reason,
@@ -173,7 +336,50 @@ async function check(env, simulate) {
     via: result.via || st.via || null,
     directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) };
   await kvPut(env, "watchdog-state", next);
-  return { ok: true, ...next, alerted: result.alerted };
+  return { ok: true, ...next, alerted: result.alerted,
+    controlId: result.controlId || null,
+    resent: !!(resend && resend.resent),
+    control: resend ? resend.control
+      : controlSummary(await kvGet(env, "control-last")) };
+}
+
+// POST /ack: app confirms a control push. Auth x-app-secret must
+// equal the device token: env DEVICE_TOKEN if set on this worker,
+// otherwise (or after rotation) the token stored by main /sync in
+// shared D1. Unknown/simulated/stale controlId is ignored with 200
+// so the app does not retry and real state is never faked.
+async function ack(req, env) {
+  if (req.method !== "POST")
+    return Response.json({ ok: false, error: "POST only" }, { status: 405 });
+  let body;
+  try {
+    const text = await req.text();
+    if (text.length > 2048)
+      return Response.json({ ok: false, error: "too large" }, { status: 413 });
+    body = JSON.parse(text);
+  } catch { return Response.json({ ok: false, error: "bad json" }, { status: 400 }); }
+  const sync = await kvGet(env, "sync");
+  const header = req.headers.get("x-app-secret") || "";
+  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+    (sync && sync.token && safeEq(header, sync.token));
+  if (!authed)
+    return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
+  const controlId = typeof body.controlId === "string" ? body.controlId : "";
+  const type = body.type;
+  if (!controlId || controlId.length > 128 ||
+      (type !== "server_down" && type !== "server_ok"))
+    return Response.json({ ok: false, error: "bad control" }, { status: 400 });
+  let acked = false;
+  const { value } = await updateControl(env, cur => {
+    acked = false;
+    if (!cur || cur.controlId !== controlId || cur.type !== type) return null;
+    acked = true;
+    return cur.ackedAt ? null : { ...cur, ackedAt: Date.now() };
+  });
+  if (!acked)
+    return Response.json({ ok: true, acked: false, ignored: true });
+  return Response.json({ ok: true, acked: true, controlId, type,
+    ackedAt: value ? value.ackedAt : null });
 }
 
 export default {
@@ -194,8 +400,10 @@ export default {
     if (u.pathname === "/status") {
       const st = await kvGet(env, "watchdog-state");
       return Response.json({ ok: true, ...(st || {}),
+        control: controlSummary(await kvGet(env, "control-last")),
         directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) });
     }
+    if (u.pathname === "/ack") return ack(req, env);
     if (u.pathname === "/simulate-down") {
       if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
         return Response.json({ ok: false, error: "forbidden" }, { status: 403 });

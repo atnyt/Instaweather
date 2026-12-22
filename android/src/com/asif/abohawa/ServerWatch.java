@@ -8,6 +8,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 // App-side server watch (v3.39): on app open, check /health.
+// Background local watchdog: AlarmReceiver's existing 3-min
+// chain also runs backgroundHealthCheck() throttled to ~12 min,
+// so a dead server is detected with the app closed too (no
+// weather quota spent: /health only). No validated internet =
+// no health decision at all (offline must never look like a
+// server outage / false Always-on).
 // Down = unreachable, heartbeat older than 90s, or weather check
 // older than 12 min -> start Always-on. Healthy while Always-on
 // runs -> stop it. This covers the whole-Cloudflare outage case
@@ -21,6 +27,7 @@ public class ServerWatch {
     // Health fetch spends no weather quota; 60s throttle keeps
     // app-open detection fast without hammering Cloudflare.
     static final long THROTTLE_MS = 60 * 1000L;
+    static final long BG_THROTTLE_MS = 12 * 60 * 1000L;
     private static final java.util.concurrent.atomic.AtomicBoolean CHECKING =
         new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -86,6 +93,56 @@ public class ServerWatch {
             } catch (Exception ignored) {}
             return false;
         }
+    }
+
+    // Pure throttle decision for the background watchdog.
+    static boolean bgHealthDue(long nowMs, long lastBgMs) {
+        return lastBgMs <= 0 || nowMs - lastBgMs >= BG_THROTTLE_MS;
+    }
+
+    // Background health detect, called from AlarmReceiver's
+    // thread (already wakelocked, weather check deduped there).
+    // Down confirmed twice -> Always-on on. Healthy twice ->
+    // Always-on off, unless an emergency window is running.
+    // Skips entirely without validated internet and does not
+    // stamp the throttle then, so net returning is checked at
+    // the next alarm instead of 12 min later.
+    public static void backgroundHealthCheck(Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        SharedPreferences pr = app.getSharedPreferences(
+            WeatherEngine.PREFS, Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (!bgHealthDue(now, pr.getLong("bgServerHealthAt", 0)))
+            return;
+        if (!NetJobService.hasValidatedInternet(app)) return;
+        if (!CHECKING.compareAndSet(false, true)) return;
+        try {
+            pr.edit().putLong("bgServerHealthAt", now).apply();
+            boolean healthy = serverHealthy(app);
+            if (!healthy) {
+                // Confirm once: one blip must not start Always-on.
+                try { Thread.sleep(5000); } catch (Exception ignored) {}
+                if (!NetJobService.hasValidatedInternet(app)) return;
+                if (!serverHealthy(app)) {
+                    // Confirmed down with real internet: record
+                    // it (serverHealthy only records down on a
+                    // 200 with stale ages) so revival/Safe agree.
+                    pr.edit().putBoolean("serverDown", true)
+                        .putLong("serverDownAt",
+                            System.currentTimeMillis()).apply();
+                    AlwaysOnService.start(app);
+                }
+            } else if (pr.getBoolean("alwaysOn", false)
+                    || pr.getBoolean("serverDown", false)) {
+                // Healthy: stop only after a second healthy
+                // check and only with no emergency window.
+                try { Thread.sleep(5000); } catch (Exception ignored) {}
+                if (serverHealthy(app)
+                        && System.currentTimeMillis() >= pr.getLong(
+                            "alwaysOnEmergencyUntil", 0))
+                    AlwaysOnService.stop(app);
+            }
+        } finally { CHECKING.set(false); }
     }
 
     // App-open check, throttled to 5 min (Always-on running or a

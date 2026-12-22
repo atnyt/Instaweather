@@ -94,9 +94,7 @@ public class NetJobService extends JobService{
                     if(sp.getBoolean("serverDown",false)
                        ||System.currentTimeMillis()
                            <sp.getLong("alwaysOnEmergencyUntil",0))
-                        AlwaysOnService.start(app,
-                            sp.getBoolean("serverDown",false)
-                                ?"server":"emergency");
+                        AlwaysOnService.revive(app);
                 }catch(Exception e){}
                 // Net came back but the app already refreshed (user
                 // opened it first): do not fetch twice.

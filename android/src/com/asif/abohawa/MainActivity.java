@@ -767,16 +767,42 @@ public class MainActivity extends Activity{
             }catch(Exception e){ notif=false; }
             sb.append("\n").append(notif?"\u2713 Notifications allowed"
                                          :"! Notifications blocked - allow them in phone Settings");
+            // All three channels, each checked for real:
+            // local weather_alerts_sound, server alerts,
+            // alwayson_hidden (must stay silent/minimum).
             int[] chSt=WeatherEngine.channelState(MainActivity.this);
             String chProb=WeatherEngine.channelProblem(chSt[3]==1,chSt[0],chSt[1]==1);
             if("sound_off".equals(chProb))
-                sb.append("\n! Alert sound is OFF for Instaweather - turn sound on in Notification settings here");
+                sb.append("\n! Local channel: alert sound is OFF - turn sound on in Notification settings here");
             else if("importance_low".equals(chProb))
-                sb.append("\n! Alert importance is low - set Instaweather notifications to high/alerting");
+                sb.append("\n! Local channel: importance is low - set Instaweather notifications to high/alerting");
             else if("no_popup".equals(chProb))
-                sb.append("\n! Alerts will sound but may not pop up - set notification importance to high");
+                sb.append("\n! Local channel: alerts will sound but may not pop up - set notification importance to high");
             else if(chProb.length()==0)
-                sb.append("\n\u2713 Alert sound + popup on");
+                sb.append("\n\u2713 Local channel: Alert sound + popup on");
+            try{ PushReceiver.ensureChannel(MainActivity.this); }catch(Exception e){}
+            int[] svSt=WeatherEngine.channelStateFor(MainActivity.this,PushReceiver.CHANNEL);
+            String svProb=WeatherEngine.channelProblem(svSt[3]==1,svSt[0],svSt[1]==1);
+            if(svSt[0]<0)
+                sb.append("\n! Server alerts channel missing");
+            else if("sound_off".equals(svProb))
+                sb.append("\n! Server alerts channel: sound is OFF - turn sound on in Notification settings");
+            else if("importance_low".equals(svProb))
+                sb.append("\n! Server alerts channel: importance is low - set it to high/alerting");
+            else if("no_popup".equals(svProb))
+                sb.append("\n! Server alerts channel: will sound but may not pop up - set importance to high");
+            else if(svProb.length()==0)
+                sb.append("\n\u2713 Server alerts channel: sound + popup on");
+            try{ AlwaysOnService.ensureChannel(MainActivity.this); }catch(Exception e){}
+            int[] aoSt=WeatherEngine.channelStateFor(MainActivity.this,AlwaysOnService.CHANNEL);
+            if(aoSt[0]<0)
+                sb.append("\n! Always-on hidden channel missing");
+            else if(aoSt[0]==0)
+                sb.append("\n! Always-on hidden channel blocked (importance none) - Always-on may not stay alive");
+            else if(aoSt[0]>android.app.NotificationManager.IMPORTANCE_MIN)
+                sb.append("\n! Always-on channel importance is above minimum - it may show in the panel");
+            else
+                sb.append("\n\u2713 Always-on hidden channel: silent minimum, no panel alert");
             if(chSt[2]==1)
                 sb.append("\n! Do Not Disturb is on - alerts may stay silent");
             boolean exact=false;
@@ -798,11 +824,18 @@ public class MainActivity extends Activity{
             if(laAt>0&&laTx.length()>0)
                 sb.append("\n\u00B7 Last alert ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(laAt))).append(": ").append(laTx.replace("\n"," "));
             else sb.append("\n\u00B7 Last alert: none yet");
-            boolean ao=pr.getBoolean("alwaysOn",false);
+            // ON only when the loop heartbeat is fresh (<7 min);
+            // a stale flag says starting/stale, never ON.
+            boolean ao=AlwaysOnService.isReallyOn(MainActivity.this);
+            boolean aoShould=AlwaysOnService.shouldBeOn(MainActivity.this);
             boolean sd=pr.getBoolean("serverDown",false);
+            long aoBeat=pr.getLong("alwaysOnHeartbeatAt",0);
+            String aoBeatTxt=aoBeat>0
+                ?" (heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago)":"";
             sb.append("\n").append(sd
-                ?"! Server down known - Always-on "+(ao?"ON (local alerts running)":"starting")
-                :"\u2713 Server watch: no down state"+(ao?" (Always-on ON)":""));
+                ?"! Server down known - Always-on "+(ao?"ON (local alerts running)":"starting/stale")+aoBeatTxt
+                :"\u2713 Server watch: no down state"+(ao?" (Always-on ON"+aoBeatTxt+")"
+                    :aoShould?" (Always-on starting/stale"+aoBeatTxt+")":""));
             String aoErr=pr.getString("alwaysOnErr","");
             if(aoErr.length()>0)
                 sb.append("\n! Always-on start error: ").append(aoErr);
@@ -1384,8 +1417,16 @@ public class MainActivity extends Activity{
             .format(new Date(ms));
     }
     String pushStatusText(){
-        String ao=pr.getBoolean("alwaysOn",false)
-            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running)"
+        // ON only with a fresh loop heartbeat (<7 min); stale
+        // flag / should-be-on but not beating = starting/stale.
+        long aoBeat=pr.getLong("alwaysOnHeartbeatAt",0);
+        String aoBeatTxt=aoBeat>0
+            ? ", heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago":"";
+        String ao=AlwaysOnService.isReallyOn(this)
+            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running"+aoBeatTxt+")"
+            : AlwaysOnService.shouldBeOn(this)
+                || pr.getBoolean("alwaysOn",false)
+            ? "\nAlways-on: starting/stale"+aoBeatTxt
             : "\nAlways-on: off (normal)";
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);

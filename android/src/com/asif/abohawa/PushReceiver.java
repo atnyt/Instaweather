@@ -44,6 +44,14 @@ public class PushReceiver extends BroadcastReceiver {
     public static final String CHANNEL = "alerts";
     public static final String SYNC_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/sync";
+    // Control-push ack endpoints (both servers): the device
+    // confirms receipt of a data-only server_down/server_ok so
+    // the sender stops resending. Same auth as /sync:
+    // header x-app-secret = fcmToken, JSON {controlId,type,ts}.
+    public static final String ACK_URL =
+        "https://instaweather-push.pallobhasan62.workers.dev/ack";
+    public static final String WATCHDOG_ACK_URL =
+        "https://instaweather-watchdog.pallobhasan62.workers.dev/ack";
     static final long SERVER_DEDUPE_MS = 2*3600*1000L;
     static final long SYNC_THROTTLE_MS = 10*60*1000L;
 
@@ -177,6 +185,71 @@ public class PushReceiver extends BroadcastReceiver {
         return "{\"lat\":" + String.format(Locale.US, "%.6f", lat)
             + ",\"lon\":" + String.format(Locale.US, "%.6f", lon)
             + ",\"token\":\"" + t + "\"}";
+    }
+
+    static String ackBody(String controlId, String type, long ts) {
+        String c = controlId == null ? "" : controlId
+            .replace("\\", "\\\\").replace("\"", "\\\"");
+        String t = type == null ? "" : type
+            .replace("\\", "\\\\").replace("\"", "\\\"");
+        return "{\"controlId\":\"" + c + "\",\"type\":\"" + t
+            + "\",\"ts\":" + ts + "}";
+    }
+
+    // One ack POST. Failures are ignored by design (the sender
+    // resends throttled until acked; a resend is deduped here
+    // by controlId). Never throws, never logs the token.
+    static void ackOnce(String url, String token, String body) {
+        try {
+            HttpURLConnection con = (HttpURLConnection)
+                new URL(url).openConnection();
+            try {
+                con.setRequestMethod("POST");
+                con.setConnectTimeout(4000);
+                con.setReadTimeout(5000);
+                con.setDoOutput(true);
+                con.setRequestProperty("Content-Type", "application/json");
+                con.setRequestProperty("x-app-secret", token);
+                byte[] bytes = body.getBytes("UTF-8");
+                con.setFixedLengthStreamingMode(bytes.length);
+                OutputStream out = con.getOutputStream();
+                out.write(bytes);
+                out.close();
+                int rc = con.getResponseCode();
+                try {
+                    java.io.InputStream in = rc >= 400
+                        ? con.getErrorStream() : con.getInputStream();
+                    if (in != null) { byte[] buf = new byte[1024];
+                        while (in.read(buf) > 0) {} in.close(); }
+                } catch (Exception ignored) {}
+            } finally { con.disconnect(); }
+        } catch (Exception ignored) {}
+    }
+
+    // Ack both servers in parallel under goAsync; finish only
+    // when both attempts are done (success or failure).
+    static void ackControlAsync(Context ctx, final PendingResult pending,
+            String controlId, String type, long ts) {
+        final String token = prefs(ctx).getString("fcmToken", "");
+        if (token == null || token.length() == 0
+                || controlId == null || controlId.length() == 0) {
+            try { pending.finish(); } catch (Exception ignored) {}
+            return;
+        }
+        final String body = ackBody(controlId, type, ts);
+        final java.util.concurrent.atomic.AtomicInteger left =
+            new java.util.concurrent.atomic.AtomicInteger(2);
+        for (final String url : new String[]{ACK_URL, WATCHDOG_ACK_URL}) {
+            new Thread(new Runnable() { public void run() {
+                try { ackOnce(url, token, body); }
+                finally {
+                    if (left.decrementAndGet() == 0) {
+                        try { pending.finish(); }
+                        catch (Exception ignored) {}
+                    }
+                }
+            }}).start();
+        }
     }
 
     // Non-forced sync (app open) is throttled: same place and a
@@ -418,40 +491,91 @@ public class PushReceiver extends BroadcastReceiver {
                 }}).start();
                 return;
             }
-            // Watchdog: server down -> Always-on on automatically;
-            // server back -> Always-on off. Notification below
-            // still shows (popup + sound) either way.
+            // Watchdog control push, data-only (no notification
+            // payload, so this code always runs even app-closed):
+            // type=server_down/server_ok with ts, controlId,
+            // title, body in data. The app shows the notification
+            // itself via WeatherEngine.notifyAlert, starts/stops
+            // Always-on as before, and acks both servers.
             // Stale control push (FCM delay/reorder): a server_ok
             // sent before the latest server_down must not stop
-            // Always-on, and vice versa. ts = server send time.
-            long pushTs = 0;
-            try { pushTs = Long.parseLong(firstOf(intent, "ts", "sentAt")); }
-            catch (Exception ignored) {}
-            long lastControlAt = prefs(ctx).getLong("serverControlAt", 0);
-            boolean staleControl = pushTs > 0 && lastControlAt > 0
-                && pushTs < lastControlAt;
-            if (!staleControl && normType.equals("server_down")) {
-                prefs(ctx).edit().putBoolean("serverDown", true)
-                    .putLong("serverDownAt", now)
-                    .putLong("serverControlAt", Math.max(now, pushTs)).apply();
-                AlwaysOnService.start(ctx);
-            } else if (!staleControl && normType.equals("server_ok")) {
-                prefs(ctx).edit()
-                    .putLong("serverControlAt", Math.max(now, pushTs)).apply();
-                // Do not stop on the push alone: verify health
-                // (twice) first, so a false/stale ok cannot end
-                // local alerts while the server is still down.
-                // Emergency window: service loop ends it anyway.
-                final Context app = ctx.getApplicationContext();
-                new Thread(new Runnable() { public void run() {
-                    if (ServerWatch.serverHealthy(app)) {
-                        try { Thread.sleep(5000); } catch (Exception ignored) {}
-                        if (ServerWatch.serverHealthy(app)
-                                && System.currentTimeMillis() >= prefs(app)
-                                    .getLong("alwaysOnEmergencyUntil", 0))
-                            AlwaysOnService.stop(app);
-                    }
-                }}).start();
+            // Always-on, and vice versa. ts = server send time;
+            // compare server ts with server ts only (mixing in
+            // device now could mark a newer control stale).
+            if (normType.equals("server_down")
+                    || normType.equals("server_ok")) {
+                long pushTs = 0;
+                try { pushTs = Long.parseLong(
+                    firstOf(intent, "ts", "sentAt")); }
+                catch (Exception ignored) {}
+                String controlId = firstOf(intent,
+                    "controlId", "control_id");
+                long lastControlAt = prefs(ctx)
+                    .getLong("serverControlAt", 0);
+                boolean staleControl = pushTs > 0 && lastControlAt > 0
+                    && pushTs < lastControlAt;
+                // Resend of the same control (ack was lost):
+                // ack again below, but never buzz twice.
+                boolean sameControl = controlId != null
+                    && controlId.equals(prefs(ctx)
+                        .getString("lastControlId", ""))
+                    && serverSuppresses(prefs(ctx)
+                        .getLong("lastControlAt", 0), now);
+                if (!staleControl && normType.equals("server_down")) {
+                    prefs(ctx).edit().putBoolean("serverDown", true)
+                        .putLong("serverDownAt", now)
+                        .putLong("serverControlAt",
+                            pushTs > 0 ? pushTs : now).apply();
+                    AlwaysOnService.start(ctx);
+                } else if (!staleControl
+                        && normType.equals("server_ok")) {
+                    prefs(ctx).edit()
+                        .putLong("serverControlAt",
+                            pushTs > 0 ? pushTs : now).apply();
+                    // Do not stop on the push alone: verify health
+                    // (twice) first, so a false/stale ok cannot end
+                    // local alerts while the server is still down.
+                    // Emergency window: service loop ends it anyway.
+                    final Context app = ctx.getApplicationContext();
+                    new Thread(new Runnable() { public void run() {
+                        if (ServerWatch.serverHealthy(app)) {
+                            try { Thread.sleep(5000); }
+                            catch (Exception ignored) {}
+                            if (ServerWatch.serverHealthy(app)
+                                    && System.currentTimeMillis()
+                                        >= prefs(app).getLong(
+                                            "alwaysOnEmergencyUntil", 0))
+                                AlwaysOnService.stop(app);
+                        }
+                    }}).start();
+                }
+                prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
+                if (!sameControl && !staleControl) {
+                    String title = first(intent,
+                        "gcm.notification.title", "title");
+                    String body = first(intent,
+                        "gcm.notification.body", "body");
+                    if (title == null || title.length() == 0)
+                        title = "Instaweather";
+                    if (body == null) body = "";
+                    int nid = 6000 + (controlId != null
+                        && controlId.length() > 0
+                        ? Math.abs(controlId.hashCode() % 900)
+                        : (int) (now % 900));
+                    WeatherEngine.notifyAlert(ctx, title, body, nid);
+                    if (controlId != null && controlId.length() > 0)
+                        prefs(ctx).edit()
+                            .putString("lastControlId", controlId)
+                            .putLong("lastControlAt", now).apply();
+                }
+                // Ack receipt (also for a stale/resent control:
+                // receipt is true, and controlId keeps it from
+                // cancelling a newer control's resend). Ack
+                // failures ignored; goAsync finishes after both.
+                final PendingResult pending = goAsync();
+                ackControlAsync(ctx, pending, controlId, normType,
+                    pushTs > 0 ? pushTs : now);
+                return;
             }
             // Emergency (sev 3: thunder/heavy rain/lightning/route):
             // Always-on auto-on for a bounded window, auto-off after.
