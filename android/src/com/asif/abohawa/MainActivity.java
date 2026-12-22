@@ -39,7 +39,7 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -419,7 +419,7 @@ public class MainActivity extends Activity{
         try{ if(locReceiver!=null){ unregisterReceiver(locReceiver); locReceiver=null; } }catch(Exception e){}
     }
     protected void onResume(){
-        super.onResume(); try{BgTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
+        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -446,6 +446,7 @@ public class MainActivity extends Activity{
            ||(testScroll!=null&&testScroll.getVisibility()==View.VISIBLE)
            ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
+           ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
@@ -464,6 +465,8 @@ public class MainActivity extends Activity{
             if(pr2.getLong("bgTestAt",0)>System.currentTimeMillis()
                && !isFinishing() && !isChangingConfigurations())
                 BgTest.recordDestroyed(this);
+            if(!isFinishing() && !isChangingConfigurations())
+                AlarmTest.recordDestroyed(this);
         }catch(Exception e){}
         if(listener!=null){
             try{ LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
@@ -495,6 +498,7 @@ public class MainActivity extends Activity{
             ||(testScroll!=null&&testScroll.getVisibility()==View.VISIBLE)
            ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
             ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
+           ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
             ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
             ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
              ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
@@ -676,6 +680,7 @@ public class MainActivity extends Activity{
         if(testScroll!=null) testScroll.setVisibility(View.GONE);
         if(selfTestScroll!=null) selfTestScroll.setVisibility(View.GONE);
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
+        if(hostScroll!=null) hostScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
@@ -714,7 +719,12 @@ public class MainActivity extends Activity{
         long testAt=pr2.getLong("bgTestAt",0);
         if(testAt>System.currentTimeMillis())
             sb.append("\nBackground test running, result at ").append(f.format(new Date(testAt)));
+        long alarmDue=pr2.getLong("alarmTestDueAt",0);
+        if(alarmDue>System.currentTimeMillis()
+                && pr2.getString("alarmTestVerdict","").length()==0)
+            sb.append("\nAlarm test running, result at ").append(f.format(new Date(alarmDue)));
         sb.append(bgTestResultText(pr2));
+        sb.append(alarmTestResultText(pr2));
         bgInfoTv.setText(sb.toString());
         if(lastAlertTv!=null){
             long la=pr2.getLong("lastAlertAt",0);
@@ -740,6 +750,58 @@ public class MainActivity extends Activity{
         showPanel(selfTestScroll);
         refreshBgInfo();
         runSelfTest();
+    }
+    void openHost(){
+        showPanel(hostScroll);
+    }
+    // Host settings guidance on its own page (v3.48 overlap
+    // fix: the long text used to float as a popup over the
+    // Test page and could not be read). Truthful for
+    // HarmonyOS 7: no menu here guarantees host survival.
+    void buildHostPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openTest(); }});
+        head.addView(back);
+        head.addView(tv("Host background settings",20,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout box=card();
+        TextView body=tv("Instaweather runs inside a host container app "
+            +"(EasyAbroad/DroiTong) on this phone. If the host is "
+            +"killed, Instaweather stops with it.\n\n"
+            +"In phone Settings, search each name. Apply it to the "
+            +"host app, and to Instaweather too if it is shown:\n\n"
+            +"Background pop-ups: ON\n"
+            +"Battery optimization: Don't allow\n"
+            +"Notifications: Allow ON, Gentle notifications OFF, "
+            +"Banners ON, Lock screen ON\n"
+            +"Power saving mode: OFF\n"
+            +"Stay connected when device sleeps: ON, if shown\n\n"
+            +"If a menu is missing in search, it does not exist on "
+            +"this phone. Do not keep searching for it.\n\n"
+            +"Limit: these settings can only reduce the chance of "
+            +"the host being killed. They cannot guarantee it. "
+            +"The Alarm test result is the real proof.",13,SUB,1);
+        body.setPadding(dp(4),dp(6),dp(4),dp(6));
+        body.setLineSpacing(dp(4),1f);
+        box.addView(body);
+        page.addView(box);
+        hostScroll=new ScrollView(this);
+        hostScroll.setBackgroundColor(BLACK);
+        hostScroll.setVerticalScrollBarEnabled(false);
+        hostScroll.setVisibility(View.GONE);
+        hostScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(hostScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // One-tap proof everything works. No notification is sent.
     void runSelfTest(){
@@ -849,6 +911,7 @@ public class MainActivity extends Activity{
                 :"\u2713 Server watch: no down state"+(ao?" (Always-on ON"+aoBeatTxt+")"
                     :aoShould?" (Always-on starting/stale"+aoBeatTxt+")":""));
             sb.append(bgTestResultText(pr));
+            sb.append(alarmTestResultText(pr));
             String aoErr=pr.getString("alwaysOnErr","");
             if(aoErr.length()>0)
                 sb.append("\n! Always-on start error: ").append(aoErr);
@@ -996,6 +1059,7 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
         buildTestPage();
         buildSelfTestPage();
+        buildHostPage();
         buildSafePage();
         refreshBgInfo();
     }
@@ -1031,8 +1095,20 @@ public class MainActivity extends Activity{
                 refreshBgInfo();
             }}));
         actionBox.addView(menuDivider());
+        // Decisive alarm test: one exact alarm only, no
+        // service. Remove app + lock screen; result in
+        // 2 minutes, or FAIL recorded on next app open.
+        actionBox.addView(menuRow("Alarm test",new View.OnClickListener(){
+            public void onClick(View v){
+                long at=AlarmTest.start(MainActivity.this);
+                if(at>0) showPopup("Alarm test on. Remove app, lock screen.");
+                else if(at==-2) showPopup("Always-on is running. Test later.");
+                else showPopup("Could not start. Allow exact alarms below.");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
-            public void onClick(View v){ showPopup("Phone Settings search: App launch. For Instaweather and its host app (EasyAbroad/DroiTong if shown): Manage automatically OFF, Auto-launch ON, Secondary launch ON, Run in background ON. Battery optimization: Don't allow. Power saving mode OFF. If a menu is missing, search its name in Settings."); }}));
+            public void onClick(View v){ openHost(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Notification settings",new View.OnClickListener(){
             public void onClick(View v){ openNotifSettings(); }}));
@@ -1448,6 +1524,17 @@ public class MainActivity extends Activity{
             +"\n"+scr+"\n"+rem
             +(detail.length()>0?"\n"+detail:"");
     }
+    String alarmTestResultText(SharedPreferences p){
+        String verdict=p.getString("alarmTestVerdict","");
+        if(verdict.length()==0) return "";
+        long at=p.getLong("alarmTestVerdictAt",0);
+        String when=at>0?" ("+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+            .format(new Date(at))+")":"";
+        return "\nAlarm test result"+when+": "+verdict
+            +"\n"+p.getString("alarmTestScreen","")
+            +"\n"+p.getString("alarmTestRemoved","")
+            +"\n"+p.getString("alarmTestDetail","");
+    }
     String pushStatusText(){
         // ON only with a fresh loop heartbeat (<7 min); stale
         // flag / should-be-on but not beating = starting/stale.
@@ -1461,6 +1548,7 @@ public class MainActivity extends Activity{
             ? "\nAlways-on: starting/stale"+aoBeatTxt
             : "\nAlways-on: off (normal)";
         ao+=bgTestResultText(pr);
+        ao+=alarmTestResultText(pr);
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);
             long syncOk=pr.getLong("syncLastOkAt",0);

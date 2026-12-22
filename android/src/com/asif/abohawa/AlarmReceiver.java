@@ -13,6 +13,22 @@ public class AlarmReceiver extends BroadcastReceiver{
             && intent.getBooleanExtra("bgtest_watchdog",false);
         final long bgSession=intent!=null
             ? intent.getLongExtra("bgtest_session",0) : 0;
+        final boolean alarmTest=intent!=null
+            && intent.getBooleanExtra("alarmtest_final",false);
+        final long alarmSession=intent!=null
+            ? intent.getLongExtra("alarmtest_session",0) : 0;
+        // Decisive alarm test: record the fire synchronously
+        // BEFORE anything else, so no chain re-arm, weather
+        // check or revival can mask whether this alarm lived.
+        if(alarmTest){
+            try{ AlarmTest.fired(app,alarmSession); }catch(Exception e){}
+        }else{
+            // A regular chain alarm inside the test window is
+            // the same registry surviving: record, then recover
+            // a test alarm that never fired.
+            try{ AlarmTest.recordChainAlarm(app); }catch(Exception e){}
+            try{ AlarmTest.recoverIfExpired(app); }catch(Exception e){}
+        }
         // Re-arm the 15-minute chain FIRST: network work must never be able
         // to kill the chain if this process is stopped mid-check.
         try{ Scheduler.schedule(app); BgTest.recoverIfExpired(app); }catch(Exception e){}
@@ -27,6 +43,9 @@ public class AlarmReceiver extends BroadcastReceiver{
                 if(bgWatchdog){
                     // Pre-scheduled revival: only on stale heartbeat.
                     BgTest.watchdog(app,bgSession);
+                }else if(alarmTest){
+                    // Already recorded synchronously above; no
+                    // weather check here (it would mask purity).
                 }else if(bgFinal){
                     // Verdict from heartbeat log BEFORE notifying;
                     // no weather check here (it could revive a

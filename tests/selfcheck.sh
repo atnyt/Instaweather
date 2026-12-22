@@ -351,6 +351,28 @@ for pat in 'Background test started. Remove the app from recents' \
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL bg test v3.46 wiring missing in MainActivity: $pat"; exit 1; }
 done
-for pat in recoverIfExpired 'Host background settings' 'Manage automatically OFF'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.47 wiring missing: $pat"; exit 1; }; done
+for pat in recoverIfExpired 'Host background settings'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.47 wiring missing: $pat"; exit 1; }; done
 echo "PASS background test v3.47 recovery/host wiring present"
+# v3.48 decisive alarm test + host page overlap fix wiring.
+for pat in 'DELAY_MS = 2 * 60 * 1000L' 'alarmTestVerdict' 'PASS-late' \
+           'recordChainAlarm' 'recoverIfExpired' 'Alarm test: '; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlarmTest.java \
+    || { echo "FAIL alarm test wiring missing: $pat"; exit 1; }
+done
+grep -qF 'scheduleAlarmTest' android/src/com/asif/abohawa/Scheduler.java \
+  || { echo "FAIL scheduleAlarmTest missing"; exit 1; }
+grep -qF 'AlarmTest.fired(app,alarmSession)' android/src/com/asif/abohawa/AlarmReceiver.java \
+  || { echo "FAIL alarm test receiver wiring missing"; exit 1; }
+for pat in 'menuRow("Alarm test"' 'AlarmTest.start(MainActivity.this)' \
+           'buildHostPage()' 'openHost()' 'showPanel(hostScroll)' \
+           'alarmTestResultText'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL alarm/host wiring missing in MainActivity: $pat"; exit 1; }
+done
+# Overlap bug must not return: host guidance is a page, never
+# a long popup; old App launch claim must not return.
+if grep -q 'Manage automatically OFF' android/src/com/asif/abohawa/MainActivity.java; then
+  echo "FAIL old App launch popup guidance is back"; exit 1
+fi
+echo "PASS alarm test + host page v3.48 wiring present"
 echo "ALL_SELFCHECKS_OK"

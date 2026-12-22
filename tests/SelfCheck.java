@@ -569,6 +569,28 @@ public class SelfCheck{
            || "INCONCLUSIVE".equals(((String[])eval.invoke(null,"",bs,be,bs+5000,true))[0]),
            "bgtest empty log never passes");
 
+        // v3.48 decisive alarm test verdict.
+        Class<?> at=Class.forName("com.asif.abohawa.AlarmTest");
+        Method aeval=at.getDeclaredMethod("evaluate",long.class,long.class,
+            boolean.class,boolean.class,boolean.class,boolean.class);
+        aeval.setAccessible(true);
+        long aDue=t0+120000L;
+        String[] ap=(String[])aeval.invoke(null,aDue,aDue+2000L,true,false,true,false);
+        ok("PASS".equals(ap[0])&&ap[1].contains("PASS")&&ap[2].contains("PASS"),
+           "alarmtest on-time removed screen-off passes");
+        String[] apid=(String[])aeval.invoke(null,aDue,aDue+1000L,false,true,true,false);
+        ok("PASS".equals(apid[0]),"alarmtest pid change proves remove");
+        String[] alate=(String[])aeval.invoke(null,aDue,aDue+75000L,true,false,true,false);
+        ok("PASS-late".equals(alate[0]),"alarmtest late fire is PASS-late");
+        String[] afail=(String[])aeval.invoke(null,aDue,0L,true,false,false,false);
+        ok("FAIL".equals(afail[0]),"alarmtest no fire fails");
+        String[] ainc=(String[])aeval.invoke(null,aDue,aDue+1000L,false,false,true,false);
+        ok("INCONCLUSIVE".equals(ainc[0])&&ainc[2].contains("INCONCLUSIVE"),
+           "alarmtest remove not proven inconclusive");
+        String[] ascr=(String[])aeval.invoke(null,aDue,aDue+1000L,true,false,false,false);
+        ok("INCONCLUSIVE".equals(ascr[0])&&ascr[1].contains("FAIL"),
+           "alarmtest screen on at fire inconclusive");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

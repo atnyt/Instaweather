@@ -110,6 +110,41 @@ public class Scheduler{
         }
         return false;
     }
+    // Decisive alarm test v3.48: ONE alarm-clock alarm only
+    // (see AlarmTest). Alarm-clock class is the strongest
+    // delivery Android offers and is exactly what a revival
+    // chain would need; no watchdog/backup alarm is armed, so
+    // a fire proves this single alarm survived. Separate
+    // request codes, regular chain untouched.
+    public static boolean scheduleAlarmTest(
+            Context ctx,long session,long due){
+        AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return false;
+        Intent i=new Intent(ctx,AlarmReceiver.class);
+        i.setAction("com.asif.abohawa.ALARM_TEST");
+        i.putExtra("alarmtest_final",true);
+        i.putExtra("alarmtest_session",session);
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,2020,i,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        try{
+            Intent show=new Intent(ctx,MainActivity.class);
+            PendingIntent showPi=PendingIntent.getActivity(ctx,2021,show,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            am.setAlarmClock(new AlarmManager.AlarmClockInfo(due,showPi),pi);
+            return true;
+        }catch(Exception e){
+            try{
+                if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,due,pi);
+                    return true;
+                }else if(Build.VERSION.SDK_INT>=23){
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,due,pi);
+                    return true;
+                }
+            }catch(Exception e2){}
+        }
+        return false;
+    }
     // Immediate Always-on revival (onTaskRemoved / service killed
     // while server down or emergency window): one-shot alarm about
     // 8 seconds out, exact when allowed, separate request code so
