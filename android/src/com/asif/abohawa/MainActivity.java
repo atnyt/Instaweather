@@ -786,10 +786,53 @@ public class MainActivity extends Activity{
         else if(hb>0)
             sb.append("\nAlways-on: not fresh, heartbeat ").append(age).append("s ago");
         else sb.append("\nAlways-on: off");
-        sb.append("\nWake lock: ").append(pr.getBoolean(
-            "alwaysOnWakeLockHeld",false)?"held":"not held");
-        sb.append("\nHeartbeats: ").append(
-            pr.getLong("alwaysOnHeartbeatCount",0));
+        boolean wlHeld=pr.getBoolean("alwaysOnWakeLockHeld",false);
+        boolean fresh=AlwaysOnService.isReallyOn(this);
+        sb.append("\nWake lock: ").append(!wlHeld?"not held"
+            :fresh?"held (live, heartbeat fresh)"
+            :"stale record only - not live proof");
+        long tStart=pr.getLong("apiTestStartAt",0);
+        if(tStart>0){
+            java.text.SimpleDateFormat tf=
+                new java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US);
+            sb.append("\nTest started: ").append(tf.format(new java.util.Date(tStart)));
+            sb.append("\nHeartbeats: ").append(
+                pr.getLong("apiTestHeartbeatCount",0)).append(" (this test)");
+            sb.append("\nMax heartbeat gap: ").append(
+                pr.getLong("apiTestMaxGapMs",0)/1000).append("s");
+            long until=pr.getLong("alwaysOnEmergencyUntil",0);
+            long remain=until-System.currentTimeMillis();
+            sb.append("\nWindow remaining: ").append(
+                remain>0?(remain/1000)+"s":"ended");
+            int b0=pr.getInt("apiTestBatteryStart",-1);
+            int b1=ApiTest.batteryPct(this);
+            sb.append("\nBattery: ").append(b0>=0?b0+"%":"?")
+                .append(" -> ").append(b1>=0?b1+"%":"?");
+            long lastCheck=pr.getLong("lastCheck",0);
+            sb.append("\nLast weather check: ").append(lastCheck>0
+                ?tf.format(new java.util.Date(lastCheck)):"none yet");
+            long aAt=pr.getLong("apiTestAlertAt",0);
+            long aFired=pr.getLong("apiTestAlertFiredAt",0);
+            sb.append("\nScheduled alert: ").append(
+                pr.getString("apiTestAlertState","-"));
+            if(aAt>0) sb.append(" (due ").append(tf.format(new java.util.Date(aAt))).append(")");
+            if(aFired>0) sb.append("\nAlert fired: ")
+                .append(tf.format(new java.util.Date(aFired)))
+                .append(", delay ").append(Math.max(0,(aFired-aAt)/1000)).append("s")
+                .append(", screen ").append(pr.getBoolean(
+                    "apiTestAlertScreenOff",false)?"off":"on");
+            long eFired=pr.getLong("apiTestExpeditedFiredAt",0);
+            sb.append("\nExpedited job: ").append(
+                pr.getString("apiTestExpeditedState","-"));
+            if(eFired>0) sb.append(" at ")
+                .append(tf.format(new java.util.Date(eFired)))
+                .append(", screen ").append(pr.getBoolean(
+                    "apiTestExpeditedScreenOff",false)?"off":"on");
+            sb.append("\nFull-screen intent: not used (Android 14+ permission is for calling/alarm apps)");
+        } else {
+            sb.append("\nHeartbeats: ").append(
+                pr.getLong("alwaysOnHeartbeatCount",0));
+        }
         channelStatusTv.setText(sb.toString());
     }
     // One tap to the exact Always-on channel page. The app
@@ -836,13 +879,18 @@ public class MainActivity extends Activity{
             +"Do NOT turn off Service notifications or Alerts.\n"
             +"4. Come back here. Status must read: Always-on "
             +"channel ON, Alerts channel ON, heartbeat fresh.\n"
-            +"5. Tap Send test alert. It must arrive with sound.\n"
-            +"6. Remove the app, lock the screen, wait 5 minutes. "
+            +"5. Remove the app and lock the screen at once. "
+            +"Do not send a manual alert first.\n"
+            +"6. At 3 minutes a scheduled test alert must arrive "
+            +"with sound while locked. Note if you hear it. "
+            +"Wait 5 minutes total. "
             +"Do not touch the screen during the wait. "
             +"Open the app and check this page: heartbeat must "
             +"still be fresh.\n\n"
-            +"Pass only if all three are true: panel note visible, "
-            +"heartbeat fresh, test alert arrived.\n\n"
+            +"Pass only if all are true: panel note visible, "
+            +"scheduled alert sound heard while locked, heartbeat "
+            +"fresh, max gap small. The manual alert below is "
+            +"separate and is not proof.\n\n"
             +"Wake lock is held and heartbeat runs every 20 seconds "
             +"while Always-on is on.\n\n"
             +"Limit: panel note and wake lock use battery, "
@@ -861,16 +909,17 @@ public class MainActivity extends Activity{
         LinearLayout actionBox=card();
         actionBox.addView(menuRow("Start Always-on (5 min test)",new View.OnClickListener(){
             public void onClick(View v){
+                ApiTest.start(MainActivity.this);
                 AlwaysOnService.startTest(MainActivity.this,
                     System.currentTimeMillis()+6*60*1000L);
-                showPopup("Always-on started. Check the panel note, send test alert, then remove and lock for 5 minutes.");
+                showPopup("Test started. Remove the app and lock now. Scheduled alert sound should come at 3 minutes. Wait 5 minutes, do not touch.");
                 refreshChannelStatus();
             }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Open Always-on channel settings",new View.OnClickListener(){
             public void onClick(View v){ openAlwaysOnChannelSettings(); }}));
         actionBox.addView(menuDivider());
-        actionBox.addView(menuRow("Send test alert",new View.OnClickListener(){
+        actionBox.addView(menuRow("Send test alert now (manual, not proof)",new View.OnClickListener(){
             public void onClick(View v){
                 boolean sent=WeatherEngine.notifyAlert(MainActivity.this,
                     "Panel Always-on test",

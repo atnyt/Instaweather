@@ -59,6 +59,7 @@ public class AlwaysOnService extends Service {
     private Thread bgBeatThread;
     private Thread heartbeatThread;
     private PowerManager.WakeLock wakeLock;
+    private long wakeLockAcquiredAt = 0;
     private BroadcastReceiver screenReceiver;
 
     public static void start(Context ctx) { start(ctx, "server"); }
@@ -126,6 +127,7 @@ public class AlwaysOnService extends Service {
                 .putLong("alwaysOnHeartbeatCount",
                     pr.getLong("alwaysOnHeartbeatCount", 0) + 1)
                 .apply();
+            ApiTest.onBeat(ctx);
         } catch (Exception ignored) {}
     }
     // Continuous partial wake lock while Always-on runs: a
@@ -147,15 +149,30 @@ public class AlwaysOnService extends Service {
                     "abohawa:alwayson-continuous");
                 wakeLock.setReferenceCounted(false);
             }
-            if (!wakeLock.isHeld()) wakeLock.acquire(WAKELOCK_MS);
+            long now = System.currentTimeMillis();
+            // Renew before the 10-minute timeout expires: a held
+            // lock silently lapsing at timeout would leave a gap
+            // the heartbeat thread cannot see from isHeld() alone
+            // after the fact. Reacquire at 8 minutes.
+            if (wakeLock.isHeld() && wakeLockAcquiredAt > 0
+                    && now - wakeLockAcquiredAt > 8 * 60 * 1000L) {
+                try { wakeLock.release(); } catch (Exception ignored) {}
+            }
+            if (!wakeLock.isHeld()) {
+                wakeLock.acquire(WAKELOCK_MS);
+                wakeLockAcquiredAt = now;
+            }
             prefs(this).edit().putBoolean("alwaysOnWakeLockHeld",
-                wakeLock.isHeld()).apply();
+                wakeLock.isHeld())
+                .putLong("alwaysOnWakeLockAt", now).apply();
         } catch (Exception ignored) {}
     }
     private synchronized void releaseWakeLock() {
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); }
         catch (Exception ignored) {}
-        try { prefs(this).edit().putBoolean("alwaysOnWakeLockHeld", false).apply(); }
+        wakeLockAcquiredAt = 0;
+        try { prefs(this).edit().putBoolean("alwaysOnWakeLockHeld", false)
+            .putLong("alwaysOnWakeLockAt", System.currentTimeMillis()).apply(); }
         catch (Exception ignored) {}
     }
     private void startHeartbeatThread() {
@@ -331,7 +348,20 @@ public class AlwaysOnService extends Service {
                         try { if (wl != null && wl.isHeld()) wl.release(); }
                         catch (Exception ignored) {}
                     }
-                    try { Thread.sleep(loopMs(app)); }
+                    long sleepMs = loopMs(app);
+                    if (!prefs(app).getBoolean("serverDown", false)) {
+                        long until = prefs(app).getLong(
+                            "alwaysOnEmergencyUntil", 0);
+                        long remain = until - System.currentTimeMillis();
+                        // Only a window that was open when this
+                        // loop started ends it exactly; a stale/zero
+                        // until with an unhealthy server must not
+                        // kill local alerts (old behaviour kept).
+                        if (until > started && remain <= 0) break;
+                        if (remain > 0)
+                            sleepMs = Math.min(sleepMs, remain);
+                    }
+                    try { Thread.sleep(sleepMs); }
                     catch (InterruptedException e) { break; }
                 }
                 // Only the current generation may clear state/stop:

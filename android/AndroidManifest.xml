@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="72" android:versionName="3.52">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.asif.abohawa" android:versionCode="73" android:versionName="3.53">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -36,6 +36,7 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local severe-weather alert checks while the alert server is down or during a bounded emergency window; silent hidden notification, status inside the app"/>
         </service>
         <service android:name=".NetJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name=".ApiJobService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

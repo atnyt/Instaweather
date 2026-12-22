@@ -399,4 +399,12 @@ for pat in 'Start Always-on (5 min test)' 'Wake lock: ' 'Heartbeats: '; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL 5min test wiring missing: $pat"; exit 1; }
 done
 echo "PASS wake lock + 20s heartbeat + 5min test v3.52 wiring present"
+for pat in 'ALERT_DELAY_MS = 3 * 60 * 1000L' 'setExpedited(true)' 'apiTestMaxGapMs' 'apiTestBatteryStart' 'Scheduled test alert'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ApiTest.java || { echo "FAIL api test wiring missing: $pat"; exit 1; }
+done
+grep -qF 'ApiJobService' android/AndroidManifest.xml || { echo "FAIL ApiJobService not in manifest"; exit 1; }
+grep -qF 'ApiTest.onBeat(ctx)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL ApiTest.onBeat wiring missing"; exit 1; }
+grep -qF 'stale record only - not live proof' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL stale wake lock wording missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS android api-stack test v3.53 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"
