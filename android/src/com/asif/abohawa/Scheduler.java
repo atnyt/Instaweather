@@ -83,6 +83,8 @@ public class Scheduler{
                 catch(Exception e2){}
             }
         }
+        // Extra final alarms 195/225s if first missed
+        for(int k=0;k<2;k++){ Intent ix=new Intent(ctx,AlarmReceiver.class); ix.setAction("com.asif.abohawa.BACKGROUND_TEST"); ix.putExtra("bgtest_final",true); ix.putExtra("bgtest_session",session); PendingIntent pix=PendingIntent.getBroadcast(ctx,2014+k,ix,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE); try{ if(Build.VERSION.SDK_INT>=31&&am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,end+(k==0?15000:45000),pix); else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,end+(k==0?15000:45000),pix);}catch(Exception e){} }
         Intent i=new Intent(ctx,AlarmReceiver.class);
         i.setAction("com.asif.abohawa.BACKGROUND_TEST");
         i.putExtra("bgtest_final",true);

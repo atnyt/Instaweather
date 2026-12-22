@@ -223,6 +223,11 @@ public class BgTest {
         return new String[]{verdict, screenLine, removeLine, detail};
     }
 
+    static boolean recoverIfExpired(Context ctx){
+        SharedPreferences pr=prefs(ctx); long end=pr.getLong("bgTestEndAt",0);
+        if(end<=0||System.currentTimeMillis()<end) return false;
+        finish(ctx,pr.getLong("bgTestSession",0)); return true;
+    }
     // Final alarm: judge from the log first, persist, notify,
     // then end the artificial emergency (restoring any real
     // emergency window / server-down state untouched).

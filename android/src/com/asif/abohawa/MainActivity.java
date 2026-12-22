@@ -419,7 +419,7 @@ public class MainActivity extends Activity{
         try{ if(locReceiver!=null){ unregisterReceiver(locReceiver); locReceiver=null; } }catch(Exception e){}
     }
     protected void onResume(){
-        super.onResume(); resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
+        super.onResume(); try{BgTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -1030,6 +1030,9 @@ public class MainActivity extends Activity{
                 else showPopup("Could not start the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
+            public void onClick(View v){ showPopup("Phone Settings search: App launch. For Instaweather and its host app (EasyAbroad/DroiTong if shown): Manage automatically OFF, Auto-launch ON, Secondary launch ON, Run in background ON. Battery optimization: Don't allow. Power saving mode OFF. If a menu is missing, search its name in Settings."); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Notification settings",new View.OnClickListener(){
             public void onClick(View v){ openNotifSettings(); }}));

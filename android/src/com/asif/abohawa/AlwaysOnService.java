@@ -262,7 +262,7 @@ public class AlwaysOnService extends Service {
                         try { WeatherEngine.check(app, true); }
                         catch (Throwable ignored) {} // Error must not zombify
                     }
-                    BgTest.recordLoop(app, didCheck);
+                    BgTest.recordLoop(app, didCheck); BgTest.recoverIfExpired(app);
                     beat(app);
                     // No hard 48h stop while the server is still
                     // down: that would silently end local alerts in

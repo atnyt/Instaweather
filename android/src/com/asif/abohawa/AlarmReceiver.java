@@ -15,7 +15,7 @@ public class AlarmReceiver extends BroadcastReceiver{
             ? intent.getLongExtra("bgtest_session",0) : 0;
         // Re-arm the 15-minute chain FIRST: network work must never be able
         // to kill the chain if this process is stopped mid-check.
-        try{ Scheduler.schedule(app); }catch(Exception e){}
+        try{ Scheduler.schedule(app); BgTest.recoverIfExpired(app); }catch(Exception e){}
         PowerManager pm=(PowerManager)app.getSystemService(Context.POWER_SERVICE);
         final PowerManager.WakeLock wl=pm!=null
             ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:check"):null;

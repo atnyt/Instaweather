@@ -1,6 +1,6 @@
 {
-  "versionCode": 66,
-  "versionName": "3.46",
+  "versionCode": 67,
+  "versionName": "3.47",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.46: Background test now runs the real Always-on emergency path for 3 minutes (no server push): remove app + lock screen, heartbeat log proof, pre-scheduled revival, verdict PASS-continuous/PASS-revived/FAIL/INCONCLUSIVE in notification, Self-test and Safe."
+  "notes": "v3.47: Background test result recovery on app open/alarm/service loop, extra final alarms, Host background settings guidance in Test page."
 }

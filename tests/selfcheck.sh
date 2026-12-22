@@ -351,5 +351,6 @@ for pat in 'Background test started. Remove the app from recents' \
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL bg test v3.46 wiring missing in MainActivity: $pat"; exit 1; }
 done
-echo "PASS background test v3.46 wiring present"
+for pat in recoverIfExpired 'Host background settings' 'Manage automatically OFF'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.47 wiring missing: $pat"; exit 1; }; done
+echo "PASS background test v3.47 recovery/host wiring present"
 echo "ALL_SELFCHECKS_OK"
