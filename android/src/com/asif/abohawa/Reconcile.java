@@ -26,6 +26,8 @@ public class Reconcile {
                     .putString("reconcileWhy", why == null ? "" : why).apply();
                 try { PendingAlerts.flushLocal(app,
                     System.currentTimeMillis(), false); } catch (Throwable ignored) {}
+                try { ServerWatch.maybeProbeAsync(app,
+                    "reconcile-" + why, false); } catch (Throwable ignored) {}
                 try { WeatherEngine.maybeAutoUpdateLocation(app); }
                 catch (Throwable ignored) {}
                 long lastCheck = pr.getLong("lastCheck", 0);

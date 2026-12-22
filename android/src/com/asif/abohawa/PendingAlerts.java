@@ -328,11 +328,14 @@ public class PendingAlerts {
                 catch (Exception e) { arr = new JSONArray(); }
                 JSONArray keep = new JSONArray();
                 String key = "alert";
+                String keys = "", eventId = "";
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject a = arr.optJSONObject(i);
                     if (a == null) continue;
                     if (alertId.equals(a.optString("alertId", ""))) {
                         key = a.optString("key", "alert");
+                        keys = a.optString("keys", "");
+                        eventId = a.optString("eventId", "");
                         continue; // delivered: drop local copy
                     }
                     keep.put(a);
@@ -341,7 +344,7 @@ public class PendingAlerts {
                     .putLong("diagNotifyAt",
                         System.currentTimeMillis()).commit();
                 PushReceiver.recordServerAlert(app, alertId, key,
-                    System.currentTimeMillis(), true);
+                    keys, eventId, System.currentTimeMillis(), true);
             } catch (Exception ignored) {}
         }
         ackAlertAsync(app, alertId);
@@ -552,6 +555,8 @@ public class PendingAlerts {
                 }
                 if (enqueueServer(app, alertId,
                         a.optString("key", "alert"),
+                        a.optString("keys", ""),
+                        a.optString("eventId", ""),
                         a.optString("title", "Instaweather"),
                         a.optString("body", ""), sev, createdAt,
                         hold)) queued++;
@@ -603,6 +608,16 @@ public class PendingAlerts {
     static boolean enqueueServer(Context app, String alertId,
             String key, String title, String body, int sev,
             long createdAt, boolean hold) {
+        return enqueueServer(app, alertId, key, null, null,
+            title, body, sev, createdAt, hold);
+    }
+
+    // v3.87: keys = whole bundle, eventId = event identity;
+    // both ride the local queue so delivery records every key.
+    static boolean enqueueServer(Context app, String alertId,
+            String key, String keys, String eventId,
+            String title, String body, int sev,
+            long createdAt, boolean hold) {
         synchronized (SHOW_LOCK) {
             try {
                 long now = System.currentTimeMillis();
@@ -614,6 +629,9 @@ public class PendingAlerts {
                 SharedPreferences pr = prefs(app);
                 if (alertId != null && alertId.length() > 0
                         && PushReceiver.recentAlertSeen(pr, alertId, now))
+                    return false;
+                if (PushReceiver.eventSeen(pr, "serverEventIds",
+                        eventId, now))
                     return false;
                 JSONArray arr;
                 try { arr = new JSONArray(
@@ -642,6 +660,8 @@ public class PendingAlerts {
                 JSONObject a = new JSONObject();
                 a.put("alertId", alertId == null ? "" : alertId);
                 a.put("key", key == null ? "alert" : key);
+                a.put("keys", keys == null ? "" : keys);
+                a.put("eventId", eventId == null ? "" : eventId);
                 a.put("title", title); a.put("body", body);
                 a.put("sev", sev);
                 a.put("nid", 5000 + (alertId != null
@@ -756,7 +776,8 @@ screenOffSoundOn(app))) claim.add(a);
                         if (alertId.length() > 0) {
                             PushReceiver.recordServerAlert(app,
                                 alertId, a.optString("key", "alert"),
-                                now, true);
+                                a.optString("keys", ""),
+                                a.optString("eventId", ""), now, true);
                             ackAlertAsync(app, alertId);
                         }
                     } else if (WeatherEngine.notifyHashSeen(
@@ -770,7 +791,8 @@ screenOffSoundOn(app))) claim.add(a);
                         if (alertId.length() > 0) {
                             PushReceiver.recordServerAlert(app,
                                 alertId, a.optString("key", "alert"),
-                                now, true);
+                                a.optString("keys", ""),
+                                a.optString("eventId", ""), now, true);
                             ackAlertAsync(app, alertId);
                         }
                     } else {

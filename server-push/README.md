@@ -93,7 +93,11 @@ deploy, do not commit the real id or account subdomain.
 ## Honest limits
 - Force-stop / DND / offline phone blocks push on every road;
   pending store + repush + app-open flush are the safety net.
-- Whole-Cloudflare outage is covered only by the external email
-  healthcheck (see `EMAIL-ALARM-SETUP.md`), not by the watchdog.
+- Whole-Cloudflare outage: app detects it itself (server
+  unreachable + non-Cloudflare internet proof) and takes BACKUP
+  full control; Google Apps Script watchdog
+  (`apps-script-watchdog/`, user-authorised in his Google
+  account) sends server_down FCM + email; healthchecks email is
+  the last layer (see `EMAIL-ALARM-SETUP.md`).
 - FCM delivery on HarmonyOS/microG-style setups is best-effort;
   delivery ledger (`/delivery-stats`) shows what actually landed.

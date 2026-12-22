@@ -237,7 +237,7 @@ for pat in 'AlwaysOnService' 'FOREGROUND_SERVICE' 'foregroundServiceType="specia
   grep -q "$pat" android/AndroidManifest.xml \
     || { echo "FAIL always-on wiring missing in manifest: $pat"; exit 1; }
 done
-for pat in 'server_down' 'server_ok' 'AlwaysOnService.start(ctx)' 'AlwaysOnService.stop(app)' 'staleControl' 'serverControlAt'; do
+for pat in 'server_down' 'server_ok' 'ServerWatch.confirmServerDown(ctx' 'ServerWatch.maybeProbe(app' 'staleControl' 'serverControlAt'; do
   grep -q "$pat" android/src/com/asif/abohawa/PushReceiver.java \
     || { echo "FAIL always-on wiring missing in PushReceiver: $pat"; exit 1; }
 done
@@ -429,7 +429,7 @@ grep -qF 'PendingAlerts.flush(app,"boot wake")' android/src/com/asif/abohawa/Boo
 grep -qF 'PendingAlerts.flush(app,"net wake")' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v3.56 net wake flush missing"; exit 1; }
 grep -qF 'PendingAlerts.flushAsync(ctx, "push wake")' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.56 push wake flush missing"; exit 1; }
 grep -qF 'always-on wake' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.56 always-on wake flush missing"; exit 1; }
-grep -qF 'v3.56 flag fix' android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.56 serverDown flag fix missing"; exit 1; }
+grep -qF 'serverDownFreshPure' android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.56 serverDown flag fix missing"; exit 1; }
 grep -qF 'Notifications during sleep ON' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.56 host guidance missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS screen-on pending + every-wake flush + revival v3.56 wiring present, no WifiLock"
@@ -494,7 +494,7 @@ if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock p
 echo "PASS always-on auto-off v3.61 wiring present, no WifiLock"
 # ServerDown false fix v3.62 wiring: tri-state, TTL, migration
 # cap, separate deadlines, live reason, diagnostics.
-for pat in 'healthStatePure' 'SERVER_DOWN_TTL_MS = 20' 'CONFIRM_GAP_MS = 45' 'serverDownFreshPure' 'isServerDown' 'confirmServerDown' 'serverHealthResult' 'serverDownSource' 'no validated internet'; do
+for pat in 'healthStatePure' 'SERVER_DOWN_TTL_MS = 20' 'CONFIRM_GAP_MS = 45' 'serverDownFreshPure' 'isServerDown' 'confirmServerDown' 'serverHealthResult' 'no validated internet'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.62 serverwatch missing: $pat"; exit 1; }
 done
 for pat in 'alwaysOnServerUntil' 'startServerConfirmed' 'liveReason' 'migrationServerUntilPure' 'syncUntil' 'panel Always-on automatic bad'; do
@@ -722,4 +722,12 @@ grep -qF 'class SecretStore' android/src/com/asif/abohawa/SecretStore.java || { 
 for pat in 'bmdcap-lock' 'subreqUsed' 'collapse_key'; do grep -rqF "$pat" server-push/ || { echo "FAIL v3.86 server $pat"; exit 1; }; done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.86 sob audit bug fix"
+# v3.87 server primary app backup + Apps Script watchdog
+for pat in 'class Outage' 'journalAckEpoch' 'maybeBmdPoll' 'bgCheckAllowedPure'; do grep -rqF "$pat" android/src/ || { echo "FAIL v3.87 app $pat"; exit 1; }; done
+grep -qF 'Simulate server down' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.87 simulate"; exit 1; }
+for pat in 'makeEventId' 'journalAckEpoch' 'dualPlaces' 'handover'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.87 worker $pat"; exit 1; }; done
+for f in server-push/apps-script-watchdog/Code.gs server-push/apps-script-watchdog/appsscript.json server-push/apps-script-watchdog/README.md; do [ -f "$f" ] || { echo "FAIL v3.87 apps script $f"; exit 1; }; done
+grep -qF 'server_down' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v3.87 apps script payload"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.87 server primary app backup"
 echo "ALL_SELFCHECKS_OK"

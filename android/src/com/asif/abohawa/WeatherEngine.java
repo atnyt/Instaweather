@@ -696,22 +696,66 @@ public class WeatherEngine {
     // district centroids only, unless the user saved an exact
     // second place on-phone in prefs (dualLat/dualLon/dualName,
     // never in code). Lightweight current+2h only.
+    // The other place the dual check covers, or null. Exact
+    // saved second place wins; else the generic other district
+    // centre when near one. Used by the local dual check, the
+    // /sync payload (server covers it in NORMAL) and BMD area
+    // relevance. Location-off is the caller's gate for alerting;
+    // sync sends the target either way with locationOff beside it.
+    static double[] dualTarget(Context ctx,double lat,double lon){
+        try{
+            SharedPreferences dp=p(ctx);
+            double mLa=23.5422,mLo=90.5305,dLa=23.8103,dLo=90.4125;
+            if(dp.contains("dualLat")&&dp.contains("dualLon")){
+                double oLa=dp.getFloat("dualLat",0);
+                double oLo=dp.getFloat("dualLon",0);
+                if(!validLatLon(oLa,oLo)
+                        ||distKm(lat,lon,oLa,oLo)<3) return null;
+                return new double[]{oLa,oLo};
+            }
+            if(distKm(lat,lon,mLa,mLo)<15) return new double[]{dLa,dLo};
+            if(distKm(lat,lon,dLa,dLo)<15) return new double[]{mLa,mLo};
+        }catch(Exception e){}
+        return null;
+    }
+    static String dualTargetName(Context ctx,double lat,double lon){
+        try{
+            SharedPreferences dp=p(ctx);
+            if(dp.contains("dualLat")&&dp.contains("dualLon"))
+                return dp.getString("dualName","second place");
+            if(distKm(lat,lon,23.5422,90.5305)<15) return "Dhaka";
+            if(distKm(lat,lon,23.8103,90.4125)<15) return "Munshiganj";
+        }catch(Exception e){}
+        return "second place";
+    }
+    // Points a BMD CAP area must cover: saved + dual + route.
+    static double[][] relevancePoints(Context ctx){
+        java.util.List<double[]> pts=new java.util.ArrayList<>();
+        try{
+            SharedPreferences pr=p(ctx);
+            if(pr.contains("lat")&&pr.contains("lon")){
+                double la=pr.getFloat("lat",0), lo=pr.getFloat("lon",0);
+                if(validLatLon(la,lo)){
+                    pts.add(new double[]{la,lo});
+                    double[] dual=dualTarget(ctx,la,lo);
+                    if(dual!=null) pts.add(dual);
+                }
+            }
+            if(pr.contains("routeLat")&&pr.contains("routeLon")){
+                double la=pr.getFloat("routeLat",0);
+                double lo=pr.getFloat("routeLon",0);
+                if(validLatLon(la,lo)) pts.add(new double[]{la,lo});
+            }
+        }catch(Exception e){}
+        return pts.toArray(new double[0][]);
+    }
     static Alert dualPlaceAlert(Context ctx,double lat,double lon){
         try{
             if(!locationOff(ctx)) return null;
-            SharedPreferences dp=p(ctx);
-            double mLa=23.5422,mLo=90.5305,dLa=23.8103,dLo=90.4125;
-            double dM=distKm(lat,lon,mLa,mLo), dD=distKm(lat,lon,dLa,dLo);
-            double oLa,oLo; String oName;
-            if(dp.contains("dualLat")&&dp.contains("dualLon")){
-                oLa=dp.getFloat("dualLat",0); oLo=dp.getFloat("dualLon",0);
-                oName=dp.getString("dualName","second place");
-                if(!validLatLon(oLa,oLo)
-                        ||distKm(lat,lon,oLa,oLo)<3) return null;
-            }
-            else if(dM<15){ oLa=dLa;oLo=dLo;oName="Dhaka"; }
-            else if(dD<15){ oLa=mLa;oLo=mLo;oName="Munshiganj"; }
-            else return null;
+            double[] target=dualTarget(ctx,lat,lon);
+            if(target==null) return null;
+            double oLa=target[0],oLo=target[1];
+            String oName=dualTargetName(ctx,lat,lon);
             Calendar c=Calendar.getInstance();
             boolean hint=dhanmondiScheduleHint(c.get(Calendar.DAY_OF_WEEK),
                 c.get(Calendar.HOUR_OF_DAY));
@@ -1594,7 +1638,8 @@ public class WeatherEngine {
                ||k.startsWith("serverAlert_")) ed.remove(k);
         ed.remove("serverAlertId").remove("serverAlertType")
           .remove("serverAlertAt").remove("serverAlertDelivered")
-          .remove("serverAlertIds");
+          .remove("serverAlertIds").remove("serverEventIds")
+          .remove("serverEventId").remove("localEventIds");
         // Old place UI must not look fresh at the new place.
         try{
             String uiS=pr.getString("uiData","");
@@ -1629,6 +1674,8 @@ public class WeatherEngine {
             .putBoolean("manualPlace",false);
         if(far) resetWeatherState(pr,ed);
         ed.apply();
+        if(far) Outage.journalAdd(ctx,"place","",0,"",
+            "location place changed");
         PushReceiver.syncAsync(ctx,true,false); // place change -> server
     }
     // Slow reverse-geocode, run AFTER weather is already shown.
@@ -1658,6 +1705,8 @@ public class WeatherEngine {
             .putBoolean("manualPlace",true);
         if(far) resetWeatherState(pr,ed);
         ed.apply();
+        Outage.journalAdd(ctx,"place","",0,"",
+            "manual place: "+place);
         PushReceiver.syncAsync(ctx,true,false); // place change -> server
     }
     // 64 districts: Bangla name, HQ lat, HQ lon (fallback when reverse geocode fails)
@@ -1737,6 +1786,8 @@ public class WeatherEngine {
             .remove("alert_route_emergency").remove("alertsev_route_emergency")
             .remove("alert_route_departure").remove("alertsev_route_departure")
             .apply();
+        Outage.journalAdd(ctx,"route","",0,"","route set: "+name);
+        PushReceiver.syncAsync(ctx,true,false);
     }
     // Route expiry: 3 hours after the set departure, else 24 hours
     // after the route was set. An old route must not alert forever.
@@ -2354,6 +2405,46 @@ public class WeatherEngine {
         }catch(Exception e){ return false; }
     }
     public static String check(Context ctx,boolean background){
+        // v3.87 NORMAL shadow gate: server is primary, so a
+        // background full check runs only at the slow shadow
+        // cadence (calm 15 min) - quota/battery saved, server
+        // push stays instant. SUSPECT/BACKUP/RECOVERING,
+        // foreground and emergency windows are never gated.
+        // Dual/route in NORMAL are the server's via /sync;
+        // only a stale sync keeps them local at full speed
+        // (overlap safe, gap dangerous).
+        if(background){
+            try{
+                SharedPreferences gp=p(ctx);
+                int risk=System.currentTimeMillis()
+                    >gp.getLong("riskUntil",0)
+                    ?0:gp.getInt("riskLevel",0);
+                boolean emerg=EmergencyCoordinator.isWindowOpen(ctx)
+                    ||gp.getBoolean("emergTestOn",false);
+                boolean dualOrRoute=false;
+                if(gp.contains("routeLat")
+                        &&!routeExpired(gp,System.currentTimeMillis()))
+                    dualOrRoute=true;
+                if(!dualOrRoute&&locationOff(ctx)
+                        &&gp.contains("lat")&&gp.contains("lon")
+                        &&dualTarget(ctx,gp.getFloat("lat",0),
+                            gp.getFloat("lon",0))!=null)
+                    dualOrRoute=true;
+                if(!Outage.bgCheckAllowedPure(Outage.state(ctx),
+                        true,emerg,risk,
+                        ListenerProbeService.lowBattery(ctx),
+                        gp.getLong("lastCheck",0),
+                        System.currentTimeMillis(),
+                        PushReceiver.syncStaleForDualRoute(ctx),
+                        dualOrRoute)){
+                    gp.edit().putLong("shadowGateAt",
+                        System.currentTimeMillis()).apply();
+                    return finishCheck(ctx,true,"shadow",true);
+                }
+            }catch(Exception ignored){}
+            // BMD CAP app poll: BACKUP only (inside Outage).
+            try{ Outage.maybeBmdPoll(ctx); }catch(Exception ignored){}
+        }
         String r="error";
         synchronized(CHECK_LOCK){
             while(checkRunning){
@@ -2385,7 +2476,8 @@ public class WeatherEngine {
     }
     private static String finishCheck(Context ctx,boolean background,String r,boolean joined){
         // Offline label in UI: true only when the last fetch really failed.
-        p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
+        if(!"shadow".equals(r))
+            p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if("error".equals(r)&&!joined) offlineEmergency(ctx);
         // Always keep the net-return job armed when offline (it is a
         // no-op while validated internet is present, so no loop).
@@ -2393,6 +2485,7 @@ public class WeatherEngine {
         if(background) moonEventCheck(ctx);
         if(background){
             String result="alert".equals(r)?"Alert sent"
+                :"shadow".equals(r)?"OK, server primary (shadow)"
                 :"ok".equals(r)?"OK, no sudden change"
                 :"noloc".equals(r)?"Location not set yet"
                 :"alert_failed".equals(r)?"Alert could not be shown (notification permission?)"
@@ -2894,6 +2987,19 @@ public class WeatherEngine {
                     StringBuilder lt=new StringBuilder();
                     for(Alert a:fresh){ if(lt.length()>0)lt.append("\n"); lt.append(a.text); }
                     ed.putLong("lastAlertAt",now).putString("lastAlertText",lt.toString());
+                    // v3.87: record each local event identity so
+                    // a later server push of the same event is
+                    // acked, not buzzed a second time; journal
+                    // the fired alerts during an outage episode.
+                    String localEvents=pr.getString("localEventIds","");
+                    for(Alert a:fresh){
+                        String ev=PushReceiver.eventIdFor(a.key,now);
+                        localEvents=PushReceiver.eventSetAdd(
+                            localEvents,ev,now,24);
+                        Outage.journalAdd(ctx,"alert",a.key,a.sev,ev,
+                            a.text);
+                    }
+                    ed.putString("localEventIds",localEvents);
                     for(Alert a:fresh) if("route_departure".equals(a.key))
                         ed.putLong("departAlertFor",pr.getLong("routeDepartAt",0));
                 }

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.86 sob audit bug fix: alert ack/dedupe, sev3 Stop, stale guard, BMD queue, quota cap, battery adaptive, key encrypted. Sob phone default, app volume baray na.",
- "versionCode": 106,
- "versionName": "3.86"
+ "notes": "v3.87 server primary app backup: 4-state handover, Cloudflare-off detect, dual/route server sync, BMD CAP app fallback, journal ack, eventId dedupe, Apps Script watchdog code. Sob phone default, app volume baray na.",
+ "versionCode": 107,
+ "versionName": "3.87"
 }

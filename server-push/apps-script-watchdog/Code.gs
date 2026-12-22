@@ -1,0 +1,839 @@
+/**
+ * Instaweather Apps Script watchdog (third layer, outside Cloudflare).
+ *
+ * What it does, and nothing else:
+ *   - Every 5 minutes (installable time trigger) GET the main Worker
+ *     health endpoint:
+ *       https://instaweather-push.pallobhasan62.workers.dev/health
+ *     Public answer shape (worker/src/index.js health()):
+ *       {ok, down, heartbeatAgeSec, lastRunAgeSec}
+ *     down = both ages missing, heartbeatAgeSec > 90, or
+ *     lastRunAgeSec > 720.
+ *   - 2 consecutive failed checks = one down episode: ONE fixed-template
+ *     FCM HTTP v1 data-only control push (type=server_down) to the single
+ *     device token in Script Properties, plus ONE fixed-template email
+ *     to the hard-coded address below. While still down, an hourly
+ *     silent reminder reuses the same controlId with a fresh ts (the app
+ *     dedupes by controlId, so it renews its server-down flag without
+ *     buzzing again; if the first push never arrived, the reminder is
+ *     the one that buzzes).
+ *   - First healthy check after an episode = recovery: one
+ *     type=server_ok push + one recovery email.
+ *   - Every run pings healthchecks.io (URL from Script Properties) so a
+ *     dead Apps Script / dead Google account is itself detected there.
+ *     The ping means "this watchdog ran", NOT "the server is healthy":
+ *     it is sent on down runs too. Use a SEPARATE healthchecks check
+ *     for this watchdog; never reuse the main Worker's ping URL.
+ *
+ * Payload contract (verified against the app and both Workers):
+ *   - The app has NO FCM topic subscription (PushReceiver.java); pushes
+ *     go to the single device token only. Token rotation is manual:
+ *     update the DEVICE_TOKEN Script Property (see README).
+ *   - Control pushes are DATA-ONLY: no top-level "notification", no
+ *     android.notification. The app renders title/body from data.
+ *   - data = {type, controlId, alertId (= controlId), title, body,
+ *     ts (epoch ms, string)} — all values strings.
+ *   - android = {priority: HIGH for server_down / NORMAL for
+ *     server_ok, ttl: "900s", collapse_key: "control"}.
+ *   - Title/body are the exact strings the Cloudflare watchdog uses.
+ *   - The app acks control pushes to the two Cloudflare Workers only;
+ *     Apps Script receives no ack, hence the fixed hourly reminder
+ *     instead of ack-resend.
+ *
+ * Safety shape:
+ *   - Fixed templates only. No function accepts a recipient, title,
+ *     body, token or URL from a caller; there is no doGet/doPost web
+ *     app, so nothing external can trigger a push or an email.
+ *   - Secrets live ONLY in Script Properties (Project Settings >
+ *     Script properties): FCM_PROJECT_ID, FCM_CLIENT_EMAIL,
+ *     FCM_PRIVATE_KEY, DEVICE_TOKEN, HEALTHCHECK_PING_URL.
+ *     Never put them in this file, in chat, or in GitHub. Logs never
+ *     print secret values, tokens or keys — only present/missing and
+ *     error categories.
+ *   - Simulate functions are gated by Script Property
+ *     SIMULATE_ENABLED=true and must be turned back to false after a
+ *     test. They send the same fixed control template with a sim-
+ *     controlId and a TEST body, and never touch episode state.
+ *
+ * Setup: see README.md in this folder. The final authorize clicks are
+ * done by the account owner in his own Google account; no password or
+ * key is ever typed into chat.
+ */
+
+var HEALTH_URL =
+  'https://instaweather-push.pallobhasan62.workers.dev/health';
+var EMAIL_TO = 'asif.rana5c@gmail.com';
+var TIME_ZONE = 'Asia/Dhaka';
+
+var FAILS_TO_ALERT = 2;
+var REMINDER_MS = 60 * 60 * 1000;      // hourly silent reminder
+var MAX_REMINDERS = 48;                // per episode (~2 days)
+var MAX_PUSH_ATTEMPTS = 36;            // per transition, 5 min apart
+var MAX_EMAIL_ATTEMPTS = 12;           // per transition
+var MAX_EMAILS_PER_DAY = 20;           // flap guard, push unaffected
+var CONTROL_TTL = '900s';
+
+var DOWN_TITLE = 'Instaweather server problem';
+var DOWN_BODY =
+  'Weather server check stopped. Always-on started on your phone.';
+var OK_TITLE = 'Instaweather server back';
+var OK_BODY = 'Weather server is working again. Always-on off.';
+var TEST_DOWN_BODY =
+  'TEST only (Apps Script watchdog simulate). Always-on may start ' +
+  'briefly; healthy server checks stop it.';
+var TEST_OK_BODY =
+  'TEST only (Apps Script watchdog simulate recovery).';
+
+var PROP_NAMES = [
+  'FCM_PROJECT_ID', 'FCM_CLIENT_EMAIL', 'FCM_PRIVATE_KEY',
+  'DEVICE_TOKEN', 'HEALTHCHECK_PING_URL'
+];
+var STATE_KEY = 'WATCHDOG_STATE_JSON';
+
+// ------------------------------------------------------------------
+// Entry points (run these from the editor; only checkWatchdog is
+// called by the trigger)
+// ------------------------------------------------------------------
+
+/** Trigger entry point. Also safe to run manually (= checkNow). */
+function checkWatchdog() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    Logger.log('watchdog: another run is active, skipping');
+    return;
+  }
+  try {
+    runCheck_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Manual one-off check, same code path as the trigger. */
+function checkNow() {
+  checkWatchdog();
+  showStatus();
+}
+
+/**
+ * One-time setup: validate properties, (re)create exactly one
+ * 5-minute trigger for checkWatchdog. Running this first is also the
+ * authorize step: Google asks for the manifest scopes here.
+ */
+function setupWatchdog() {
+  var missing = missingProps_();
+  if (missing.length) {
+    Logger.log('setup: MISSING Script Properties: ' +
+      missing.join(', ') +
+      ' — add them in Project Settings > Script properties, ' +
+      'then run setupWatchdog again. Trigger NOT created.');
+    return;
+  }
+  var removed = removeTriggers_();
+  ScriptApp.newTrigger('checkWatchdog')
+    .timeBased().everyMinutes(5).create();
+  Logger.log('setup: OK. Removed ' + removed +
+    ' old checkWatchdog trigger(s), created one every-5-minutes ' +
+    'trigger. Next: run validateFcmAuth, then checkNow.');
+}
+
+/** Delete the trigger (watchdog stops; state/properties stay). */
+function removeWatchdogTrigger() {
+  Logger.log('removed ' + removeTriggers_() +
+    ' checkWatchdog trigger(s). Watchdog is now OFF.');
+}
+
+/** Log state + config presence. Never logs secret values. */
+function showStatus() {
+  var props = PropertiesService.getScriptProperties();
+  var lines = ['--- Instaweather Apps Script watchdog status ---'];
+  PROP_NAMES.forEach(function (name) {
+    var v = props.getProperty(name);
+    lines.push(name + ': ' + (v ? 'set' : 'MISSING'));
+  });
+  lines.push('SIMULATE_ENABLED: ' +
+    (props.getProperty('SIMULATE_ENABLED') === 'true'
+      ? 'true (turn back to false after testing)' : 'false'));
+  var triggers = ScriptApp.getProjectTriggers().filter(function (t) {
+    return t.getHandlerFunction() === 'checkWatchdog';
+  });
+  lines.push('checkWatchdog triggers: ' + triggers.length +
+    (triggers.length === 1 ? ' (correct)' :
+      ' (expected exactly 1 — run setupWatchdog)'));
+  try {
+    lines.push('MailApp remaining daily quota: ' +
+      MailApp.getRemainingDailyQuota());
+  } catch (e) {
+    lines.push('MailApp quota: unavailable (' + errName_(e) + ')');
+  }
+  lines.push('state: ' + JSON.stringify(loadState_()));
+  Logger.log(lines.join('\n'));
+}
+
+/**
+ * Check property formats without sending anything and without logging
+ * values. Also proves the service-account JWT exchange works when
+ * called via validateFcmAuth.
+ */
+function validateConfig() {
+  var props = PropertiesService.getScriptProperties();
+  var problems = [];
+  var projectId = props.getProperty('FCM_PROJECT_ID') || '';
+  if (!/^[a-z0-9][a-z0-9-]{4,}$/.test(projectId)) {
+    problems.push('FCM_PROJECT_ID missing or malformed');
+  }
+  var clientEmail = props.getProperty('FCM_CLIENT_EMAIL') || '';
+  if (clientEmail.indexOf('@') < 0 ||
+      clientEmail.indexOf('.iam.gserviceaccount.com') < 0) {
+    problems.push('FCM_CLIENT_EMAIL missing or not a service-account ' +
+      'email (...@....iam.gserviceaccount.com)');
+  }
+  var key = normalizePrivateKey_(
+    props.getProperty('FCM_PRIVATE_KEY') || '');
+  if (key.indexOf('-----BEGIN PRIVATE KEY-----') < 0 ||
+      key.indexOf('-----END PRIVATE KEY-----') < 0) {
+    problems.push('FCM_PRIVATE_KEY missing or not a PEM private key ' +
+      '(paste the private_key value from the JSON, \\n kept as-is, ' +
+      'no surrounding quotes)');
+  }
+  var token = props.getProperty('DEVICE_TOKEN') || '';
+  if (token.length < 50) {
+    problems.push('DEVICE_TOKEN missing or too short (copy it from ' +
+      'the app: Safe > SERVER > Server push token > Copy token)');
+  }
+  var ping = props.getProperty('HEALTHCHECK_PING_URL') || '';
+  if (ping.indexOf('https://hc-ping.com/') !== 0) {
+    problems.push('HEALTHCHECK_PING_URL missing or not an ' +
+      'https://hc-ping.com/... URL (separate check for this ' +
+      'watchdog, not the main Worker one)');
+  }
+  Logger.log(problems.length
+    ? 'validateConfig: PROBLEMS:\n- ' + problems.join('\n- ')
+    : 'validateConfig: all properties present and well-formed ' +
+      '(values not shown).');
+}
+
+/**
+ * Prove the service account can mint an FCM access token. Sends NO
+ * push. Logs only success/failure category, never the token.
+ */
+function validateFcmAuth() {
+  var r = getFcmAccessToken_();
+  Logger.log(r.ok
+    ? 'validateFcmAuth: OK — service account accepted by Google ' +
+      '(no push sent).'
+    : 'validateFcmAuth: FAILED — ' + r.error +
+      '. Check FCM_CLIENT_EMAIL / FCM_PRIVATE_KEY and that the ' +
+      'service account has the Firebase Cloud Messaging API Admin ' +
+      'role in the same project as FCM_PROJECT_ID.');
+}
+
+/**
+ * Pure-logic self-test: health decision + payload shape. No network,
+ * no push, no email, no state change.
+ */
+function selfTest() {
+  var fails = [];
+  function expect(name, cond) {
+    if (!cond) fails.push(name);
+  }
+  expect('healthy fresh ages',
+    decideHealth_(200, {ok: true, down: false,
+      heartbeatAgeSec: 10, lastRunAgeSec: 60}).healthy);
+  expect('heartbeat stale = down',
+    !decideHealth_(200, {ok: true, down: true,
+      heartbeatAgeSec: 200, lastRunAgeSec: 60}).healthy);
+  expect('run stale = down',
+    !decideHealth_(200, {ok: true, down: true,
+      heartbeatAgeSec: 10, lastRunAgeSec: 900}).healthy);
+  expect('both ages missing = down',
+    !decideHealth_(200, {ok: true, down: true,
+      heartbeatAgeSec: null, lastRunAgeSec: null}).healthy);
+  expect('heartbeat missing but run fresh = healthy (mirrors Worker)',
+    decideHealth_(200, {ok: true, down: false,
+      heartbeatAgeSec: null, lastRunAgeSec: 60}).healthy);
+  expect('http 500 = fail',
+    !decideHealth_(500, null).healthy);
+  expect('bad json = fail',
+    !decideHealth_(200, null).healthy);
+
+  var down = buildControlMessage_('server_down', 'down-test', 123,
+    'TOKEN', DOWN_TITLE, DOWN_BODY).message;
+  expect('down: token target only, no topic/condition',
+    !!down.token && !down.topic && !down.condition);
+  expect('down: data-only, no notification payload',
+    !down.notification && !(down.android && down.android.notification));
+  expect('down: data contract',
+    down.data.type === 'server_down' &&
+    down.data.controlId === 'down-test' &&
+    down.data.alertId === 'down-test' &&
+    down.data.title === DOWN_TITLE &&
+    down.data.body === DOWN_BODY &&
+    down.data.ts === '123');
+  expect('down: android HIGH/900s/control',
+    down.android.priority === 'HIGH' &&
+    down.android.ttl === '900s' &&
+    down.android.collapse_key === 'control');
+  var ok = buildControlMessage_('server_ok', 'ok-test', 456,
+    'TOKEN', OK_TITLE, OK_BODY).message;
+  expect('ok: android NORMAL/900s/control',
+    ok.android.priority === 'NORMAL' &&
+    ok.android.ttl === '900s' &&
+    ok.android.collapse_key === 'control');
+
+  Logger.log(fails.length
+    ? 'selfTest: FAIL — ' + fails.join('; ')
+    : 'selfTest: PASS (health decision + payload shape; ' +
+      'nothing was sent).');
+}
+
+// ------------------------------------------------------------------
+// Simulate (manual test only, gated, fixed template, no state change)
+// ------------------------------------------------------------------
+
+function simulateDownTest() {
+  if (!simulateEnabled_()) return;
+  var controlId = 'sim-' + Utilities.getUuid();
+  var push = sendControlPush_('server_down', controlId, Date.now(),
+    DOWN_TITLE, TEST_DOWN_BODY);
+  var mail = sendWatchdogEmail_('test-down',
+    'simulateDownTest run manually in the Apps Script editor.',
+    push);
+  Logger.log('simulateDownTest: push ' +
+    (push.ok ? 'accepted by FCM' : 'FAILED (' + push.error + ')') +
+    ', email ' + (mail.ok ? 'sent' : 'FAILED (' + mail.error + ')') +
+    '. Phone should show the TEST notification and Always-on may ' +
+    'start briefly. Now run simulateRecoveryTest, then set ' +
+    'SIMULATE_ENABLED back to false.');
+}
+
+function simulateRecoveryTest() {
+  if (!simulateEnabled_()) return;
+  var controlId = 'sim-' + Utilities.getUuid();
+  var push = sendControlPush_('server_ok', controlId, Date.now(),
+    OK_TITLE, TEST_OK_BODY);
+  var mail = sendWatchdogEmail_('test-ok',
+    'simulateRecoveryTest run manually in the Apps Script editor.',
+    push);
+  Logger.log('simulateRecoveryTest: push ' +
+    (push.ok ? 'accepted by FCM' : 'FAILED (' + push.error + ')') +
+    ', email ' + (mail.ok ? 'sent' : 'FAILED (' + mail.error + ')') +
+    '. Set SIMULATE_ENABLED back to false now.');
+}
+
+/** Fixed-template test email only (no push). */
+function sendTestEmail() {
+  if (!simulateEnabled_()) return;
+  var mail = sendWatchdogEmail_('test-email',
+    'sendTestEmail run manually in the Apps Script editor.', null);
+  Logger.log('sendTestEmail: ' +
+    (mail.ok ? 'sent to ' + EMAIL_TO
+             : 'FAILED (' + mail.error + ')'));
+}
+
+function simulateEnabled_() {
+  var on = PropertiesService.getScriptProperties()
+    .getProperty('SIMULATE_ENABLED') === 'true';
+  if (!on) {
+    Logger.log('simulate: blocked. Set Script Property ' +
+      'SIMULATE_ENABLED=true first, run the test, then set it ' +
+      'back to false.');
+  }
+  return on;
+}
+
+// ------------------------------------------------------------------
+// Core check / episode state machine
+// ------------------------------------------------------------------
+
+function runCheck_() {
+  var state = loadState_();
+  var now = Date.now();
+  var health = fetchHealth_();
+  state.lastCheckAt = now;
+  state.lastHealthOk = health.healthy;
+  state.lastReason = health.reason;
+  state.lastHeartbeatAgeSec = health.heartbeatAgeSec;
+  state.lastRunAgeSec = health.lastRunAgeSec;
+
+  if (health.healthy) {
+    state.consecutiveFails = 0;
+    state.firstFailAt = null;
+    if (state.alertedDown && !state.pendingRecovery) {
+      state.pendingRecovery = true;
+      state.recoveredAt = now;
+      state.recoveryControlId = 'ok-' + Utilities.getUuid();
+      state.recoveryPushOk = false;
+      state.recoveryEmailOk = false;
+      state.recoveryPushAttempts = 0;
+      state.recoveryEmailAttempts = 0;
+    }
+    if (state.pendingRecovery) {
+      attemptRecovery_(state, now);
+    }
+  } else {
+    if (state.pendingRecovery && state.recoveryPushOk) {
+      // Phone was told "server back", then it failed again: that
+      // episode is over. Require a fresh 2 consecutive fails before
+      // the next down alert.
+      resetEpisode_(state);
+      state.consecutiveFails = 1;
+      state.firstFailAt = now;
+    } else {
+      // Still the same episode (recovery notice never reached the
+      // phone): cancel the pending recovery, keep alerting state.
+      state.pendingRecovery = false;
+      state.consecutiveFails = (state.consecutiveFails || 0) + 1;
+      if (!state.firstFailAt) state.firstFailAt = now;
+    }
+    state.lastFailReason = health.reason;
+    if (!state.alertedDown &&
+        state.consecutiveFails >= FAILS_TO_ALERT) {
+      state.alertedDown = true;
+      state.controlId = 'down-' + Utilities.getUuid();
+      state.episodeStartedAt = now;
+      state.downPushOk = false;
+      state.downEmailOk = false;
+      state.downPushAttempts = 0;
+      state.downEmailAttempts = 0;
+      state.reminderCount = 0;
+      state.lastPushAt = 0;
+      state.lastPushError = '';
+    }
+    if (state.alertedDown) {
+      attemptDownAlert_(state, now, health);
+    }
+  }
+
+  // Dead-man ping every run, down or healthy: it proves THIS
+  // watchdog ran. Sent last so a crash above is caught by
+  // healthchecks as silence.
+  var ping = pingHealthchecks_();
+  state.lastHealthcheckPingAt = now;
+  state.lastHealthcheckPingOk = ping.ok;
+  if (!ping.ok) state.lastHealthcheckPingError = ping.error;
+  saveState_(state);
+  Logger.log('watchdog run: health=' +
+    (health.healthy ? 'healthy' : 'FAIL (' + health.reason + ')') +
+    ' consecutiveFails=' + state.consecutiveFails +
+    ' alertedDown=' + state.alertedDown +
+    ' healthcheckPing=' + (ping.ok ? 'ok' : ping.error));
+}
+
+function attemptDownAlert_(state, now, health) {
+  var pushResult = null;
+  if (!state.downPushOk &&
+      state.downPushAttempts < MAX_PUSH_ATTEMPTS) {
+    state.downPushAttempts++;
+    pushResult = sendControlPush_('server_down', state.controlId,
+      now, DOWN_TITLE, DOWN_BODY);
+    if (pushResult.ok) {
+      state.downPushOk = true;
+      state.lastPushAt = now;
+      state.lastPushError = '';
+    } else {
+      state.lastPushError = pushResult.error;
+    }
+  } else if (state.downPushOk &&
+      now - (state.lastPushAt || 0) >= REMINDER_MS &&
+      state.reminderCount < MAX_REMINDERS) {
+    // Same controlId, fresh ts: app renews its server-down flag,
+    // dedupe by controlId means no second buzz if it got the first.
+    var reminder = sendControlPush_('server_down', state.controlId,
+      now, DOWN_TITLE, DOWN_BODY);
+    if (reminder.ok) {
+      state.lastPushAt = now;
+      state.reminderCount++;
+      state.lastPushError = '';
+    } else {
+      state.lastPushError = reminder.error;
+    }
+  }
+  if (!state.downEmailOk &&
+      state.downEmailAttempts < MAX_EMAIL_ATTEMPTS) {
+    state.downEmailAttempts++;
+    var mail = sendWatchdogEmail_('down',
+      'Health check failed ' + state.consecutiveFails +
+      ' time(s) in a row. Reason: ' + health.reason +
+      '. heartbeatAgeSec=' + health.heartbeatAgeSec +
+      ', lastRunAgeSec=' + health.lastRunAgeSec + '.',
+      pushResult || (state.downPushOk
+        ? {ok: true}
+        : {ok: false, error: state.lastPushError || 'not sent yet'}),
+      state);
+    if (mail.ok) state.downEmailOk = true;
+  }
+}
+
+function attemptRecovery_(state, now) {
+  var pushResult = null;
+  if (!state.recoveryPushOk &&
+      state.recoveryPushAttempts < MAX_PUSH_ATTEMPTS) {
+    state.recoveryPushAttempts++;
+    pushResult = sendControlPush_('server_ok',
+      state.recoveryControlId, now, OK_TITLE, OK_BODY);
+    if (pushResult.ok) state.recoveryPushOk = true;
+    else state.lastPushError = pushResult.error;
+  }
+  if (!state.recoveryEmailOk &&
+      state.recoveryEmailAttempts < MAX_EMAIL_ATTEMPTS) {
+    state.recoveryEmailAttempts++;
+    var mail = sendWatchdogEmail_('ok',
+      'Health check is healthy again. Down episode started ' +
+      fmtTime_(state.episodeStartedAt) + ', recovered ' +
+      fmtTime_(state.recoveredAt) + '.',
+      pushResult || (state.recoveryPushOk
+        ? {ok: true}
+        : {ok: false, error: state.lastPushError || 'not sent yet'}),
+      state);
+    if (mail.ok) state.recoveryEmailOk = true;
+  }
+  var pushDone = state.recoveryPushOk ||
+    state.recoveryPushAttempts >= MAX_PUSH_ATTEMPTS;
+  var emailDone = state.recoveryEmailOk ||
+    state.recoveryEmailAttempts >= MAX_EMAIL_ATTEMPTS;
+  if (pushDone && emailDone) {
+    resetEpisode_(state);
+  }
+}
+
+function resetEpisode_(state) {
+  state.alertedDown = false;
+  state.pendingRecovery = false;
+  state.controlId = null;
+  state.episodeStartedAt = null;
+  state.downPushOk = false;
+  state.downEmailOk = false;
+  state.downPushAttempts = 0;
+  state.downEmailAttempts = 0;
+  state.reminderCount = 0;
+  state.recoveryControlId = null;
+  state.recoveryPushOk = false;
+  state.recoveryEmailOk = false;
+  state.recoveryPushAttempts = 0;
+  state.recoveryEmailAttempts = 0;
+  state.recoveredAt = null;
+}
+
+// ------------------------------------------------------------------
+// Health fetch + decision (mirrors Worker health() / app ServerWatch)
+// ------------------------------------------------------------------
+
+function fetchHealth_() {
+  var status = 0;
+  var body = null;
+  try {
+    var res = UrlFetchApp.fetch(
+      HEALTH_URL + '?watchdog=apps-script&t=' + Date.now(), {
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: false,
+        headers: {'Accept': 'application/json',
+                  'Cache-Control': 'no-cache'}
+      });
+    status = res.getResponseCode();
+    if (status === 200) {
+      try { body = JSON.parse(res.getContentText()); }
+      catch (e) { body = null; }
+    }
+  } catch (e) {
+    return {healthy: false, reason: 'fetch_error_' + errName_(e),
+            heartbeatAgeSec: null, lastRunAgeSec: null};
+  }
+  return decideHealth_(status, body);
+}
+
+/** Pure decision, unit-tested by selfTest(). */
+function decideHealth_(status, body) {
+  var hb = body && typeof body.heartbeatAgeSec === 'number'
+    ? body.heartbeatAgeSec : null;
+  var run = body && typeof body.lastRunAgeSec === 'number'
+    ? body.lastRunAgeSec : null;
+  function fail(reason) {
+    return {healthy: false, reason: reason,
+            heartbeatAgeSec: hb, lastRunAgeSec: run};
+  }
+  if (status !== 200) return fail('http_' + status);
+  if (!body || typeof body !== 'object') return fail('bad_json');
+  if (body.ok !== true) return fail('ok_not_true');
+  if (hb === null && run === null) return fail('no_ages');
+  if (hb !== null && hb > 90) return fail('heartbeat_stale_' + hb + 's');
+  if (run !== null && run > 720) return fail('run_stale_' + run + 's');
+  if (body.down === true) return fail('down_flag');
+  return {healthy: true, reason: 'healthy',
+          heartbeatAgeSec: hb, lastRunAgeSec: run};
+}
+
+// ------------------------------------------------------------------
+// FCM HTTP v1 (service-account JWT -> OAuth token -> messages:send)
+// ------------------------------------------------------------------
+
+/** Pure payload builder, shape-tested by selfTest(). */
+function buildControlMessage_(type, controlId, tsMs, token,
+                              title, body) {
+  return {
+    message: {
+      token: token,
+      data: {
+        type: type,
+        controlId: controlId,
+        alertId: controlId,
+        title: title,
+        body: body,
+        ts: String(tsMs)
+      },
+      android: {
+        priority: type === 'server_down' ? 'HIGH' : 'NORMAL',
+        ttl: CONTROL_TTL,
+        collapse_key: 'control'
+      }
+      // Deliberately NO notification payload: data-only control push,
+      // exactly like the Cloudflare watchdog. The app renders it.
+    }
+  };
+}
+
+function sendControlPush_(type, controlId, tsMs, title, body) {
+  var props = PropertiesService.getScriptProperties();
+  var projectId = props.getProperty('FCM_PROJECT_ID');
+  var token = props.getProperty('DEVICE_TOKEN');
+  if (!projectId || !token) {
+    return {ok: false, error: 'missing FCM_PROJECT_ID or DEVICE_TOKEN'};
+  }
+  var auth = getFcmAccessToken_();
+  if (!auth.ok) return {ok: false, error: 'oauth: ' + auth.error};
+  try {
+    var res = UrlFetchApp.fetch(
+      'https://fcm.googleapis.com/v1/projects/' +
+        encodeURIComponent(projectId) + '/messages:send', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: {Authorization: 'Bearer ' + auth.accessToken},
+        payload: JSON.stringify(buildControlMessage_(
+          type, controlId, tsMs, token, title, body)),
+        muteHttpExceptions: true
+      });
+    var code = res.getResponseCode();
+    if (code === 200) return {ok: true};
+    return {ok: false, error: 'fcm_http_' + code + ' ' +
+      fcmErrorCategory_(res.getContentText())};
+  } catch (e) {
+    return {ok: false, error: 'fcm_fetch_' + errName_(e)};
+  }
+}
+
+function getFcmAccessToken_() {
+  var props = PropertiesService.getScriptProperties();
+  var clientEmail = props.getProperty('FCM_CLIENT_EMAIL');
+  var privateKey = normalizePrivateKey_(
+    props.getProperty('FCM_PRIVATE_KEY') || '');
+  if (!clientEmail || !privateKey) {
+    return {ok: false,
+            error: 'missing FCM_CLIENT_EMAIL or FCM_PRIVATE_KEY'};
+  }
+  var nowSec = Math.floor(Date.now() / 1000);
+  var unsigned =
+    b64url_(JSON.stringify({alg: 'RS256', typ: 'JWT'})) + '.' +
+    b64url_(JSON.stringify({
+      iss: clientEmail,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600
+    }));
+  var jwt;
+  try {
+    var signature = Utilities.computeRsaSha256Signature(
+      unsigned, privateKey);
+    jwt = unsigned + '.' +
+      Utilities.base64EncodeWebSafe(signature).replace(/=+$/, '');
+  } catch (e) {
+    return {ok: false,
+            error: 'jwt_sign_failed (private key format?)'};
+  }
+  try {
+    var res = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+      method: 'post',
+      payload: {
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: jwt
+      },
+      muteHttpExceptions: true
+    });
+    var code = res.getResponseCode();
+    var data = null;
+    try { data = JSON.parse(res.getContentText()); } catch (e) {}
+    if (code === 200 && data && data.access_token) {
+      return {ok: true, accessToken: data.access_token};
+    }
+    return {ok: false, error: 'oauth_http_' + code +
+      (data && data.error ? ' ' + String(data.error).slice(0, 60) : '')};
+  } catch (e) {
+    return {ok: false, error: 'oauth_fetch_' + errName_(e)};
+  }
+}
+
+function fcmErrorCategory_(text) {
+  var t = String(text || '');
+  if (t.indexOf('UNREGISTERED') >= 0 ||
+      t.indexOf('registration-token-not-registered') >= 0) {
+    return 'UNREGISTERED (device token dead — update DEVICE_TOKEN ' +
+      'Script Property from the app)';
+  }
+  if (t.indexOf('PERMISSION_DENIED') >= 0) {
+    return 'PERMISSION_DENIED (service-account role/project?)';
+  }
+  if (t.indexOf('INVALID_ARGUMENT') >= 0) return 'INVALID_ARGUMENT';
+  if (t.indexOf('QUOTA_EXCEEDED') >= 0) return 'QUOTA_EXCEEDED';
+  if (t.indexOf('UNAVAILABLE') >= 0) return 'UNAVAILABLE';
+  return 'see FCM error in Executions log category only';
+}
+
+function normalizePrivateKey_(raw) {
+  var key = String(raw || '').trim();
+  if (key.length >= 2 &&
+      ((key.charAt(0) === '"' && key.charAt(key.length - 1) === '"') ||
+       (key.charAt(0) === "'" && key.charAt(key.length - 1) === "'"))) {
+    key = key.slice(1, -1);
+  }
+  // JSON private_key values carry literal \n; the signer needs real
+  // newlines. A key pasted with real newlines passes through unchanged.
+  return key.replace(/\\n/g, '\n').trim();
+}
+
+function b64url_(text) {
+  return Utilities.base64EncodeWebSafe(text).replace(/=+$/, '');
+}
+
+// ------------------------------------------------------------------
+// Email (fixed recipient, fixed templates) + healthchecks ping
+// ------------------------------------------------------------------
+
+function sendWatchdogEmail_(kind, detail, pushResult, state) {
+  // Flap guard for real episodes (test emails are manual, exempt).
+  if (state && (kind === 'down' || kind === 'ok')) {
+    var today = Utilities.formatDate(new Date(), TIME_ZONE,
+      'yyyy-MM-dd');
+    if (state.emailDay !== today) {
+      state.emailDay = today;
+      state.emailsToday = 0;
+    }
+    if ((state.emailsToday || 0) >= MAX_EMAILS_PER_DAY) {
+      return {ok: false, error: 'daily watchdog email cap (' +
+        MAX_EMAILS_PER_DAY + ') reached; push still sent'};
+    }
+  }
+  var subjects = {
+    'down': '[Instaweather] Server DOWN — Apps Script watchdog',
+    'ok': '[Instaweather] Server back — Apps Script watchdog',
+    'test-down': '[Instaweather] TEST server-down — Apps Script watchdog',
+    'test-ok': '[Instaweather] TEST recovery — Apps Script watchdog',
+    'test-email': '[Instaweather] TEST email — Apps Script watchdog'
+  };
+  var pushLine = pushResult
+    ? (pushResult.ok
+        ? 'Phone push: accepted by FCM.'
+        : 'Phone push: FAILED (' + pushResult.error + '). ' +
+          'Open the app — it checks the server itself and starts ' +
+          'Always-on.')
+    : 'Phone push: not part of this test.';
+  var body = [
+    'Instaweather Apps Script watchdog (outside Cloudflare).',
+    '',
+    detail,
+    pushLine,
+    'Time: ' + fmtTime_(Date.now()) + ' (Asia/Dhaka)',
+    'Health URL: ' + HEALTH_URL,
+    '',
+    'Fixed-template automatic email. No reply needed. ' +
+    'কোনো password/key কাউকে পাঠাবে না — এই email কখনো তা চাইবে না।'
+  ].join('\n');
+  try {
+    MailApp.sendEmail({
+      to: EMAIL_TO,
+      subject: subjects[kind] || subjects['down'],
+      body: body,
+      name: 'Instaweather Watchdog'
+    });
+    if (state && (kind === 'down' || kind === 'ok')) {
+      state.emailsToday = (state.emailsToday || 0) + 1;
+    }
+    return {ok: true};
+  } catch (e) {
+    return {ok: false, error: 'mail_' + errName_(e)};
+  }
+}
+
+function pingHealthchecks_() {
+  var url = PropertiesService.getScriptProperties()
+    .getProperty('HEALTHCHECK_PING_URL');
+  if (!url || url.indexOf('https://hc-ping.com/') !== 0) {
+    return {ok: false, error: 'HEALTHCHECK_PING_URL not set'};
+  }
+  try {
+    var res = UrlFetchApp.fetch(url.replace(/\/+$/, ''), {
+      method: 'get',
+      muteHttpExceptions: true
+    });
+    var code = res.getResponseCode();
+    return code >= 200 && code < 300
+      ? {ok: true}
+      : {ok: false, error: 'healthcheck_http_' + code};
+  } catch (e) {
+    return {ok: false, error: 'healthcheck_fetch_' + errName_(e)};
+  }
+}
+
+// ------------------------------------------------------------------
+// State + small helpers
+// ------------------------------------------------------------------
+
+function loadState_() {
+  var raw = PropertiesService.getScriptProperties()
+    .getProperty(STATE_KEY);
+  var state = {};
+  if (raw) {
+    try { state = JSON.parse(raw) || {}; } catch (e) { state = {}; }
+  }
+  if (typeof state.consecutiveFails !== 'number') {
+    state.consecutiveFails = 0;
+  }
+  if (typeof state.alertedDown !== 'boolean') state.alertedDown = false;
+  if (typeof state.pendingRecovery !== 'boolean') {
+    state.pendingRecovery = false;
+  }
+  return state;
+}
+
+function saveState_(state) {
+  PropertiesService.getScriptProperties()
+    .setProperty(STATE_KEY, JSON.stringify(state));
+}
+
+function missingProps_() {
+  var props = PropertiesService.getScriptProperties();
+  return PROP_NAMES.filter(function (name) {
+    return !props.getProperty(name);
+  });
+}
+
+function removeTriggers_() {
+  var removed = 0;
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'checkWatchdog') {
+      ScriptApp.deleteTrigger(t);
+      removed++;
+    }
+  });
+  return removed;
+}
+
+function fmtTime_(ms) {
+  if (!ms) return 'unknown';
+  return Utilities.formatDate(new Date(ms), TIME_ZONE,
+    'yyyy-MM-dd HH:mm:ss');
+}
+
+function errName_(e) {
+  return e && e.name ? String(e.name).slice(0, 40) : 'error';
+}

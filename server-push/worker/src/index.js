@@ -47,6 +47,41 @@
 //                    departure = epoch ms or ISO string. On token
 //                    rotation the app sends the OLD token in the
 //                    header and the NEW token in the body.
+//                    v3.87 adds (all optional, v3.86 body unchanged):
+//                    places:[{id,name,lat,lon}] (dual saved places,
+//                    max 2; aliases dualPlaces/savedPlaces),
+//                    locationOff:bool, epoch, state. A field that is
+//                    ABSENT preserves the stored value (an old app
+//                    sync never wipes dual places/route/name);
+//                    places:[] or route:null clears explicitly.
+//                    Primary place keeps the full pipeline/cadence;
+//                    each other dual place gets a light Open-Meteo
+//                    -only check on the same 5-min cadence (no
+//                    Rainbow/Xweather/other quota source, so the
+//                    server caps 5000/900 are untouched), and its
+//                    alert body/data name that place.
+//   POST /handover   device auth. Outage journal on recovery:
+//                    {epoch, state?, outageStartedAt, outageEndedAt,
+//                    alerts:[{eventId, alertId?, key, keys, sev,
+//                    place, placeId, lat?, lon?, firedAt}],
+//                    quota:{rainbow:{used}, xweather:{used}}}
+//                    (alias path /handover-journal). Fired keys are
+//                    written into the server dedupe windows and any
+//                    matching unacked pending is acked, so the
+//                    server never re-fires the same sev3. Stale
+//                    epoch (< stored) is ignored; equal epoch is an
+//                    idempotent retry. Reply is the ack the app
+//                    waits for before NORMAL: {ok, ack:true,
+//                    accepted, stale, epoch, state:"NORMAL", ...}.
+//
+// v3.87 eventId: deterministic identity of one alert bundle =
+// hash(place scope + sorted dedupe keys + sev + episode bucket),
+// reused from a persisted event record while its dedupe window
+// lives (failed-push retry / duplicate cron = same eventId).
+// Every alert push + pending row carries eventId, key (first),
+// keys + dedupeKeys (ALL bundle keys, comma-joined in FCM data,
+// dedupeKeys also an array in pending JSON), place, placeId, so
+// the app dedupes the whole bundle, not only the first key.
 //
 // FCM priority: HIGH only sev2/sev3 alerts + server_down; NORMAL
 // for loc/pending_wake/sev1/server_ok/test. collapse_key on loc
@@ -117,6 +152,121 @@ const QUOTA_GUARD = 0.9;
 const CONTROL_TTL_SEC = 900;
 const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
 const CONTROL_MAX_RESENDS = 3;
+
+// ---------------- v3.87 event identity + places ----------------
+// cyrb53: small deterministic string hash (no async crypto, same
+// result in every isolate/colo and on retry).
+function hashStr(s) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") +
+    (h1 >>> 0).toString(16).padStart(8, "0");
+}
+// Dedupe window per key (seconds); mirrors the app windows used
+// for the alert/<locKey>/<key> records.
+function dedupeWindowSec(key) {
+  return (key === "rain_start" || key === "temp_swing") ? 6 * 3600
+    : key === "lightning" ? 20 * 60 : 2 * 3600;
+}
+function bundleWindowSec(keys) {
+  return Math.max(...keys.map(dedupeWindowSec), 2 * 3600);
+}
+function cleanKeys(raw) {
+  const arr = Array.isArray(raw) ? raw
+    : typeof raw === "string" ? raw.split(",") : [];
+  const out = [];
+  for (const k of arr) {
+    const key = String(k || "").trim().toLowerCase()
+      .replace(/[^a-z0-9_]/g, "").slice(0, 40);
+    if (key && !out.includes(key)) out.push(key);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+function locKeyOf(lat, lon) {
+  return Number(lat).toFixed(3) + "," + Number(lon).toFixed(3);
+}
+function slugId(s, fallback) {
+  const id = String(s || "").trim().toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return id || fallback || "";
+}
+// Deterministic eventId for one bundle at one place. The episode
+// bucket is the bundle dedupe window, so the same event re-derived
+// inside the window is the same id; a later episode, a different
+// place, different keys or a severity escalation is a new id.
+function makeEventId(scope, keys, sev, now) {
+  const sorted = [...keys].sort();
+  const windowMs = bundleWindowSec(sorted) * 1000;
+  const bucket = Math.floor(now / windowMs);
+  return "ev-" + hashStr(scope + "|" + sorted.join(",") + "|" +
+    sev + "|" + bucket);
+}
+// Same identity across a bucket boundary / failed push: while the
+// persisted event record lives, reuse its eventId verbatim.
+async function resolveEventId(scope, keys, sev, now) {
+  const sorted = [...keys].sort();
+  const recKey = "event/" + hashStr(scope + "|" + sorted.join(",") +
+    "|" + sev);
+  const prev = await cacheGet(recKey).catch(() => null);
+  if (prev && prev.eventId && prev.until > now) return prev.eventId;
+  const eventId = makeEventId(scope, sorted, sev, now);
+  await cachePut(recKey,
+    { eventId, at: now, until: now + bundleWindowSec(sorted) * 1000 },
+    bundleWindowSec(sorted)).catch(() => {});
+  return eventId;
+}
+// FCM data fields every alert push carries (all values strings).
+function eventData(eventId, keys, place, placeId) {
+  const ks = cleanKeys(keys);
+  return { eventId: eventId || "", key: ks[0] || "",
+    keys: ks.join(","), dedupeKeys: ks.join(","),
+    place: place || "", placeId: placeId || "" };
+}
+// One synced place {id, name, lat, lon} or null. Name/id are
+// display/scope only; coordinates stay server-side in sync state
+// and are never returned by /health.
+function cleanPlace(p, idx) {
+  if (!p || typeof p !== "object") return null;
+  const lat = num(p.lat ?? p.latitude), lon = num(p.lon ?? p.longitude);
+  if (!validLatLon(lat, lon)) return null;
+  const name = String(p.name || p.placeName || p.label ||
+    ("Place " + (idx + 1))).slice(0, 80);
+  const id = slugId(p.id || p.placeId || name, "place" + (idx + 1));
+  return { id, name, lat, lon };
+}
+function cleanPlaces(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  for (const p of raw) {
+    const c = cleanPlace(p, out.length);
+    if (!c) continue;
+    if (out.some(x => x.id === c.id ||
+        locKeyOf(x.lat, x.lon) === locKeyOf(c.lat, c.lon))) continue;
+    out.push(c);
+    if (out.length >= 2) break; // dual places only
+  }
+  return out;
+}
+function parseEpoch(v) {
+  const n = typeof v === "string" && /^[0-9]+$/.test(v.trim())
+    ? Number(v) : v;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+function cleanState(v) {
+  const s = String(v || "").trim().toUpperCase();
+  return ["NORMAL", "SUSPECT", "BACKUP", "RECOVERING",
+    "OUTAGE", "DEGRADED", "HANDOVER"].includes(s)
+    ? s : null;
+}
 
 let ENV = null;
 // Per-invocation subrequest budget (Bug5): Cloudflare free tier caps
@@ -224,10 +374,12 @@ export default {
         const title = "Emergency";
         const body = fresh.map(a => a.text).join("\n") +
           `\n${place} - now ${temp}°C, ${condition(code)} (Test)`;
+        const simId = idem ? "sim-"+idem.slice(0,64) : "sim-" + now.toString(36);
         const r = await sendPush(env, token, {
           title, body,
-          data: { type: "sim", alertId: idem ? "sim-"+idem.slice(0,64) : "sim-" + now.toString(36),
-            key: "sim", keys: "sim", sev: "3", title, body, ts: String(now) },
+          data: { type: "sim", alertId: simId,
+            ...eventData(simId, ["sim"], place, "sim"),
+            sev: "3", title, body, ts: String(now) },
           tag: "sim",
         });
         if (idem && r.ok) await cachePut("simidem/"+idem, { alertId: "sim-"+idem.slice(0,64), at: now }, 3600).catch(()=>{});
@@ -252,6 +404,9 @@ export default {
         return alertControl(req, env, url.pathname === "/alert-down");
       }
       if (url.pathname === "/ack") return ack(req, env);
+      if (url.pathname === "/handover" ||
+          url.pathname === "/handover-journal")
+        return handover(req, env);
       if (url.pathname === "/pending-alerts") return pendingList(req, env);
       if (url.pathname === "/delivery-stats") return deliveryStats(req, env);
       if (url.pathname === "/pending-test") return pendingTest(req, env);
@@ -303,7 +458,8 @@ async function cacheGetManyRO(names) {
 async function health(req, env) {
   // One batched D1 read for all health keys (Bug5).
   const rows = await cacheGetManyRO(
-    ["lastrun", "heartbeat", "bmdcap", "delivery-recent"]).catch(() => ({}));
+    ["lastrun", "heartbeat", "bmdcap", "delivery-recent",
+     "handover", "sync"]).catch(() => ({}));
   const last = rows.lastrun || null, hb = rows.heartbeat || null;
   const lastRunAgeSec = last && last.at
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
@@ -322,9 +478,30 @@ async function health(req, env) {
   if (!authed)
     return json({ ok: true, down, heartbeatAgeSec, lastRunAgeSec });
   const bmd = rows.bmdcap || null;
+  // Auth-only diagnostics (v3.87): state/epoch/last handover and
+  // synced place NAMES only — never coordinates or the token.
+  const ho = rows.handover || null, sy = rows.sync || null;
   return json({
     ok: true, down, heartbeatAgeSec, lastRunAgeSec,
     time: new Date().toISOString(),
+    state: (ho && ho.state) || "NORMAL",
+    epoch: ho && ho.epoch != null ? ho.epoch : null,
+    lastHandoverAt: (ho && ho.lastHandoverAt) || null,
+    lastHandover: ho ? { epoch: ho.epoch, state: ho.state || "NORMAL",
+      at: ho.lastHandoverAt || null,
+      outageStartedAt: ho.outageStartedAt || null,
+      outageEndedAt: ho.outageEndedAt || null,
+      alertCount: (ho.alerts || []).length,
+      suppressedCount: ho.suppressedCount || 0,
+      quota: ho.quota || null } : null,
+    places: sy && Array.isArray(sy.places)
+      ? sy.places.map(p => ({ id: p.id, name: p.name })) : [],
+    place: (sy && sy.name) || null,
+    locationOff: !!(sy && sy.locationOff),
+    route: sy && sy.route
+      ? { name: sy.route.name, departure: sy.departure || 0 } : null,
+    syncAgeSec: sy && sy.at
+      ? Math.max(0, Math.round((Date.now() - sy.at) / 1000)) : null,
     sources: (last && last.sources) || null,
     bmdCap: bmd ? { lastPollAgeSec: bmd.lastPollAt
         ? Math.max(0, Math.round((Date.now() - bmd.lastPollAt) / 1000)) : null,
@@ -451,8 +628,10 @@ function sendControlPush(env, token, control) {
   return sendPush(env, token, {
     ttlSec: CONTROL_TTL_SEC,
     data: { type: control.type, controlId: control.controlId,
-      alertId: control.controlId, title: control.title, body: control.body,
-      ts: String(control.ts) },
+      alertId: control.controlId, eventId: control.controlId,
+      title: control.title, body: control.body,
+      ts: String(control.ts),
+      ...(control.epoch != null ? { epoch: String(control.epoch) } : {}) },
   });
 }
 
@@ -494,6 +673,10 @@ async function alertControl(req, env, down) {
   }
 
   const now = Date.now();
+  // Stamp the current handover epoch (watchdog may pass its own)
+  // so the app can ignore a stale control from an older epoch.
+  const hoEpoch = parseEpoch(body.epoch) ??
+    ((await cacheGet("handover").catch(() => null)) || {}).epoch;
   let control = null, alreadyAcked = false, alreadySent = false;
   await updateControl(cur => {
     alreadyAcked = false; alreadySent = false;
@@ -510,6 +693,7 @@ async function alertControl(req, env, down) {
       return control;
     }
     control = { ...newControl(down, false), lastAttemptAt: now };
+    if (hoEpoch != null) control.epoch = hoEpoch;
     if (givenId) control.controlId = givenId;
     if (givenTs) control.ts = givenTs;
     if (typeof body.title === "string") control.title = body.title.slice(0, 120);
@@ -553,7 +737,10 @@ async function pendingInit() {
     " sev INTEGER, createdAt INTEGER, expiresAt INTEGER, ackedAt INTEGER)"
   ).run();
   // Migration-safe: ADD COLUMN throws if it already exists.
-  for (const col of ["repushCount INTEGER", "lastPushAt INTEGER"]) {
+  // v3.87: eventId + ALL bundle keys + place travel with the row,
+  // so a pending flush dedupes exactly like the original push.
+  for (const col of ["repushCount INTEGER", "lastPushAt INTEGER",
+      "eventId TEXT", "keys TEXT", "place TEXT", "placeId TEXT"]) {
     try {
       await ENV.DB.prepare(
         "ALTER TABLE pending_alerts ADD COLUMN " + col).run();
@@ -578,22 +765,35 @@ function pendingEvictIds(rows) {
   }
   return evict;
 }
+// Normalize any pending row (incl. pre-v3.87 rows with no eventId)
+// to the full bundle shape the app dedupes on.
+function normalizePendingRow(x) {
+  const keys = cleanKeys(x.keys || x.key || "");
+  return { ...x, key: x.key || keys[0] || "",
+    eventId: x.eventId || x.alertId || "",
+    keys: keys.join(","), dedupeKeys: keys,
+    place: x.place || "", placeId: x.placeId || "" };
+}
 async function pendingStore(a) {
   const now = Date.now();
+  const keys = cleanKeys(a.keys || a.key || "");
   const row = { ...a, createdAt: a.createdAt || now,
     expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1),
-    repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null };
+    repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null,
+    eventId: a.eventId || a.alertId || "", keys: keys.join(","),
+    place: a.place || "", placeId: a.placeId || "" };
   if (await pendingInit().catch(() => false)) {
     // Batched: prune expired + insert in one D1 batch (Bug5).
     await ENV.DB.batch([
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
         .bind(now),
       ENV.DB.prepare(
-        "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt)" +
-        " VALUES (?,?,?,?,?,?,?,NULL,?,?) ON CONFLICT(alertId) DO NOTHING")
+        "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId)" +
+        " VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?) ON CONFLICT(alertId) DO NOTHING")
         .bind(row.alertId, row.key || "", row.title || "", row.body || "",
           row.sev || 1, row.createdAt, row.expiresAt,
-          row.repushCount, row.lastPushAt),
+          row.repushCount, row.lastPushAt, row.eventId, row.keys,
+          row.place, row.placeId),
     ]);
     const r = await ENV.DB.prepare(
       "SELECT alertId, sev, createdAt FROM pending_alerts" +
@@ -622,14 +822,15 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
-    return (r && r.results) || [];
+    return ((r && r.results) || []).map(normalizePendingRow);
   }
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   return list.filter(x => x.expiresAt > now)
-    .map(x => ({ repushCount: 0, lastPushAt: null, ...x }));
+    .map(x => normalizePendingRow(
+      { repushCount: 0, lastPushAt: null, ...x }));
 }
 async function pendingAck(alertId) {
   if (await pendingInit().catch(() => false)) {
@@ -643,6 +844,23 @@ async function pendingAck(alertId) {
   if (kept.length === list.length) return false;
   await cachePut("pending-list", kept, 7 * 24 * 3600);
   return true;
+}
+// Ack every unacked pending row of one event (handover journal /
+// app ack by eventId). Returns how many rows were acked.
+async function pendingAckByEvent(eventId) {
+  if (!eventId) return 0;
+  if (await pendingInit().catch(() => false)) {
+    const r = await ENV.DB.prepare(
+      "UPDATE pending_alerts SET ackedAt = ?" +
+      " WHERE eventId = ? AND ackedAt IS NULL")
+      .bind(Date.now(), eventId).run();
+    return (r && r.meta && r.meta.changes) || 0;
+  }
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  const kept = list.filter(x => (x.eventId || x.alertId) !== eventId);
+  if (kept.length !== list.length)
+    await cachePut("pending-list", kept, 7 * 24 * 3600);
+  return list.length - kept.length;
 }
 // Unacked repush: sev3 at +10 and +30 min, sev2 once at +30 min,
 // sev1 never. Claim-before-send (conditional UPDATE on the old
@@ -715,8 +933,10 @@ async function maybeRepushPending(env, maxSends) {
     const r = await sendPush(env, token, {
       title: row.title, body: row.body,
       ttlSec: Math.max(60, Math.floor((row.expiresAt - now) / 1000)),
-      data: { type: "alert", alertId: row.alertId, key: row.key || "",
-        keys: row.key || "", sev: String(row.sev), title: row.title,
+      data: { type: "alert", alertId: row.alertId,
+        ...eventData(row.eventId || row.alertId,
+          row.keys || row.key, row.place, row.placeId),
+        sev: String(row.sev), title: row.title,
         body: row.body, ts: String(row.createdAt),
         repush: String(stage) },
       tag: row.key || "instaweather",
@@ -752,7 +972,8 @@ async function pendingTest(req, env) {
     return json({ ok: false, error: "forbidden" }, 403);
   const now = Date.now();
   const alertId = "pending-test-" + now.toString(36);
-  await pendingStore({ alertId, key: "pending_test", sev: 2,
+  await pendingStore({ alertId, eventId: alertId, key: "pending_test",
+    keys: ["pending_test"], sev: 2,
     title: "Pending alert test",
     body: "This alert stayed pending on the server and arrived when you opened the app. Pending + new works.",
     createdAt: now });
@@ -777,7 +998,8 @@ async function pendingTestDelayed(req, env) {
 async function materializeDelayedPending() {
   const d = await cacheGet("pending-delayed").catch(() => null);
   if (!d || !d.alertId || !d.dueAt || d.dueAt > Date.now()) return false;
-  await pendingStore({ alertId: d.alertId, key: "pending_delayed_test", sev: 2,
+  await pendingStore({ alertId: d.alertId, eventId: d.alertId,
+    key: "pending_delayed_test", keys: ["pending_delayed_test"], sev: 2,
     title: "Delayed pending test",
     body: "This pending alert was created on the server while your screen was locked. Screen on/unlock flush works.",
     createdAt: d.dueAt });
@@ -791,7 +1013,7 @@ async function materializeDelayedPending() {
     const token = (sync && sync.token) || (ENV && ENV.DEVICE_TOKEN);
     if (ENV && token) await sendPush(ENV, token, {
       data: { type: "pending_wake", alertId: d.alertId,
-        ts: String(Date.now()) }, ttlSec: 3600 });
+        eventId: d.alertId, ts: String(Date.now()) }, ttlSec: 3600 });
   } catch {}
   return true;
 }
@@ -816,14 +1038,27 @@ async function ack(req, env) {
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   // Alert ack (v3.54 pending): app showed this alert, drop it
   // from the pending store. Same auth as control ack.
-  if (body.type === "alert" && typeof body.alertId === "string"
-      && body.alertId.length > 0 && body.alertId.length <= 200) {
+  if (body.type === "alert" &&
+      ((typeof body.alertId === "string" && body.alertId.length > 0 &&
+        body.alertId.length <= 200) ||
+       (typeof body.eventId === "string" && body.eventId.length > 0 &&
+        body.eventId.length <= 200))) {
     const stage = ["received","sound","stopped","shown"].includes(body.stage) ? body.stage : "shown";
-    await cachePut("ackledger/" + body.alertId, { stage, at: Date.now() }, 7*24*3600).catch(()=>{});
-    await deliveryAck(body.alertId, stage,
+    const ackId = body.alertId || body.eventId;
+    await cachePut("ackledger/" + ackId, { stage, at: Date.now() }, 7*24*3600).catch(()=>{});
+    await deliveryAck(ackId, stage,
       typeof body.ts === "number" ? body.ts : null).catch(() => {});
-    const removed = stage === "received" ? false : await pendingAck(body.alertId).catch(() => false);
-    return json({ ok: true, acked: removed, alertId: body.alertId, stage });
+    let removed = false;
+    if (stage !== "received") {
+      if (body.alertId)
+        removed = await pendingAck(body.alertId).catch(() => false);
+      if (body.eventId)
+        removed = (await pendingAckByEvent(body.eventId)
+          .catch(() => 0)) > 0 || removed;
+    }
+    return json({ ok: true, acked: removed,
+      alertId: body.alertId || null, eventId: body.eventId || null,
+      stage });
   }
   const controlId = typeof body.controlId === "string" ? body.controlId : "";
   const type = body.type;
@@ -888,6 +1123,8 @@ async function sync(req, env) {
     const text = await req.text();
     if (text.length > 8192) return json({ ok: false, error: "too large" }, 413);
     body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
   const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
@@ -897,12 +1134,30 @@ async function sync(req, env) {
     (stored && stored.token && safeEq(header, stored.token)) ||
     (env.APP_SECRET && safeEq(header, env.APP_SECRET));
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
+  const prev = stored || {};
 
-  const lat = num(body.lat), lon = num(body.lon);
+  // v3.87 dual saved places. Absent field = preserve stored places
+  // (v3.86 sync must not wipe them); explicit [] clears.
+  const placesRaw = body.places ?? body.dualPlaces ?? body.savedPlaces;
+  const places = placesRaw === undefined
+    ? (Array.isArray(prev.places) ? prev.places : [])
+    : (cleanPlaces(placesRaw) || []);
+
+  let lat = num(body.lat), lon = num(body.lon);
+  if (!validLatLon(lat, lon) && places.length) {
+    // v3.87 may sync saved places only (e.g. location off): the
+    // first saved place becomes primary.
+    lat = places[0].lat; lon = places[0].lon;
+  }
   if (!validLatLon(lat, lon)) return json({ ok: false, error: "bad lat/lon" }, 400);
   const token = typeof body.token === "string" && body.token.length >= 20
     ? body.token : (stored && stored.token) || env.DEVICE_TOKEN;
-  let route = null;
+
+  // Route: absent = preserve (v3.86 never sends it), explicit
+  // null clears, object/routeLat+routeLon replaces.
+  const routeGiven = body.route !== undefined ||
+    body.routeLat !== undefined || body.routeLon !== undefined;
+  let route = routeGiven ? null : (prev.route || null);
   const r = body.route;
   if (r && validLatLon(num(r.lat), num(r.lon))) {
     route = { lat: num(r.lat), lon: num(r.lon),
@@ -911,23 +1166,230 @@ async function sync(req, env) {
     route = { lat: num(body.routeLat), lon: num(body.routeLon),
       name: String(body.routeName || "destination").slice(0, 80) };
   }
-  let departure = 0;
-  if (typeof body.departure === "number") departure = body.departure;
-  else if (typeof body.departure === "string") departure = Date.parse(body.departure) || 0;
-  else if (typeof body.departureMs === "number") departure = body.departureMs;
+  const depRaw = body.departure ?? body.departureMs ??
+    (r && typeof r === "object" ? r.departure ?? r.departureMs : undefined);
+  let departure = routeGiven || depRaw !== undefined
+    ? 0 : (prev.departure || 0);
+  if (typeof depRaw === "number") departure = depRaw;
+  else if (typeof depRaw === "string") departure = Date.parse(depRaw) || 0;
+  if (!route) departure = 0;
 
-  const prev = stored || {};
-  const routeSame = JSON.stringify(prev.route || null) === JSON.stringify(route) &&
-    (prev.departure || 0) === departure;
+  // locationOff: absent preserves; the synced coordinates are then
+  // the saved places, never a live fix, and the hourly loc wake
+  // push is skipped in runCheck.
+  const locOffRaw = body.locationOff ?? body.location_off ?? body.gpsOff;
+  const locationOff = locOffRaw === undefined
+    ? !!prev.locationOff : locOffRaw === true;
+
+  const name = typeof body.name === "string" && body.name.trim()
+    ? body.name.slice(0, 80)
+    : (prev.name || (places[0] && places[0].name) || DEFAULT_NAME);
+  const routeSame = JSON.stringify(prev.route || null) ===
+    JSON.stringify(route) && (prev.departure || 0) === departure;
   await cachePut("sync", {
-    lat, lon,
-    name: String(body.name || DEFAULT_NAME).slice(0, 80),
-    token, route, departure,
+    lat, lon, name, token, route, departure, places, locationOff,
     routeSetAt: route ? (routeSame && prev.routeSetAt ? prev.routeSetAt : Date.now()) : 0,
     at: Date.now(),
   }, 30 * 24 * 3600);
   await cachePut("token-dead", null, 1).catch(() => {}); // fresh sync revives
-  return json({ ok: true });
+
+  // Optional epoch/state: only a NEWER epoch moves the stored
+  // state; a stale one is ignored but never rejects the sync.
+  let ho = await cacheGet("handover").catch(() => null);
+  const epoch = parseEpoch(body.epoch ?? body.stateEpoch);
+  const state = cleanState(body.state ?? body.mode);
+  if (epoch != null && state && (!ho || epoch > (ho.epoch ?? -1))) {
+    ho = { ...(ho || {}), epoch, state, stateAt: Date.now() };
+    await cachePut("handover", ho, 30 * 24 * 3600).catch(() => {});
+  }
+  // v3.87 app sends outage journal inside /sync on RECOVERING
+  // and waits for journalAckEpoch before NORMAL. Process it
+  // through the same handover path (suppression + pending ack).
+  let journalAckEpoch = null;
+  if (Array.isArray(body.journal) && body.journal.length) {
+    const jEpoch = parseEpoch(body.journalEpoch ?? body.epoch);
+    if (jEpoch != null) {
+      try {
+        const hr = await handover(new Request(
+          "https://instaweather.invalid/handover",
+          { method: "POST",
+            headers: { "x-app-secret":
+              (typeof body.token === "string" && body.token) || header },
+            body: JSON.stringify({ ...body, epoch: jEpoch }) }), env);
+        const hj = await hr.json().catch(() => null);
+        if (hj && hj.ok) journalAckEpoch = jEpoch;
+      } catch {}
+    }
+  }
+  return json({ ok: true, journalAckEpoch,
+    journalAck: journalAckEpoch != null,
+    places: places.map(p => ({ id: p.id, name: p.name })),
+    place: name, locationOff,
+    route: route ? { name: route.name, departure } : null,
+    state: (ho && ho.state) || "NORMAL",
+    epoch: ho && ho.epoch != null ? ho.epoch : null });
+}
+
+// ---------------- handover journal (v3.87) ----------------
+// POST /handover (alias /handover-journal), device auth. On
+// recovery the app sends what it fired locally during the outage
+// and WAITS for this ack before returning to NORMAL:
+//   {epoch, state?, outageStartedAt?, outageEndedAt?,
+//    alerts:[{eventId, alertId?, key, keys, sev, place, placeId,
+//             lat?, lon?, firedAt}],
+//    quota:{rainbow:{used}, xweather:{used}, ...}}
+// Aliases: alerts|firedAlerts|journal|entries, quota|quotaUsed
+// (flat rainbowUsed/xweatherUsed also read), firedAt|ts|at.
+// Effect: every fired key is written into the server dedupe
+// window for its place (remaining window from firedAt), and any
+// unacked pending of the same event / same key+place at <= sev is
+// acked — the server does not re-fire the same sev3. App quota is
+// recorded for diagnostics only, never merged into the server
+// ledger (caps are server-share; merging would double-count).
+// Epoch: stale (< stored) ignored with a 200 ack-shaped reply so
+// the app never hangs; equal = idempotent retry, merged again;
+// newer = accepted and stored. Missing/invalid epoch = 400.
+function cleanQuota(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw).slice(0, 12)) {
+    const name = slugId(k, "");
+    if (!name) continue;
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0)
+      out[name] = { used: Math.round(v) };
+    else if (v && typeof v === "object") {
+      const used = num(v.used ?? v.count ?? v.calls);
+      if (used != null && used >= 0) {
+        out[name] = { used: Math.round(used) };
+        const cap = num(v.cap);
+        if (cap != null && cap > 0) out[name].cap = Math.round(cap);
+      }
+    }
+  }
+  return out;
+}
+async function handover(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  let body;
+  try {
+    const text = await req.text();
+    if (text.length > 32768) return json({ ok: false, error: "too large" }, 413);
+    body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
+  } catch { return json({ ok: false, error: "bad json" }, 400); }
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const epoch = parseEpoch(body.epoch ?? body.stateEpoch ??
+    body.handoverEpoch);
+  if (epoch == null) return json({ ok: false, error: "bad epoch" }, 400);
+  const now = Date.now();
+  const stored = await cacheGet("handover").catch(() => null);
+  if (stored && epoch < (stored.epoch ?? -1)) {
+    return json({ ok: true, ack: true, type: "handover_ack",
+      accepted: false, stale: true, epoch: stored.epoch,
+      state: stored.state || "NORMAL",
+      serverState: stored.state || "NORMAL",
+      lastHandoverAt: stored.lastHandoverAt || null,
+      suppressed: [], suppressedCount: 0, suppressedPending: 0 });
+  }
+  const sync = await cacheGet("sync").catch(() => null);
+  const places = sync && Array.isArray(sync.places) ? sync.places : [];
+  const primaryLoc = sync ? locKeyOf(sync.lat, sync.lon)
+    : locKeyOf(num(env.LAT) ?? DEFAULT_LAT, num(env.LON) ?? DEFAULT_LON);
+  const primaryName = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
+  const rawAlerts = body.alerts ?? body.firedAlerts ?? body.journal ??
+    body.entries ?? [];
+  const alertsIn = Array.isArray(rawAlerts) ? rawAlerts.slice(0, 100) : [];
+  const suppressed = [], journal = [];
+  let suppressedPending = 0;
+  const pending = await pendingRows().catch(() => []);
+  for (const a of alertsIn) {
+    if (!a || typeof a !== "object") continue;
+    const keys = cleanKeys(a.keys ?? a.dedupeKeys ?? a.key ?? "");
+    if (!keys.length) continue;
+    const sev = Math.min(3, Math.max(1,
+      Math.round(num(a.sev ?? a.severity) ?? 3)));
+    const firedAtRaw = num(a.firedAt ?? a.ts ?? a.at);
+    const firedAt = firedAtRaw && firedAtRaw > 0 &&
+      firedAtRaw <= now + 5 * 60 * 1000 ? Math.round(firedAtRaw) : now;
+    const eventId = typeof a.eventId === "string" && a.eventId
+      ? a.eventId.slice(0, 200) : null;
+    const alertId = typeof a.alertId === "string" && a.alertId
+      ? a.alertId.slice(0, 200) : null;
+    // Resolve which place's dedupe window this fired at.
+    let loc = primaryLoc, placeName = primaryName, placeId = "";
+    const aLat = num(a.lat), aLon = num(a.lon);
+    const match = places.find(p =>
+      (a.placeId && p.id === slugId(a.placeId, "")) ||
+      (a.place && (p.name.toLowerCase() ===
+          String(a.place).trim().toLowerCase() ||
+        String(a.place).trim().toLowerCase()
+          .startsWith(p.name.toLowerCase()))) ||
+      (a.detail && String(a.detail).trim().toLowerCase()
+          .startsWith(p.name.toLowerCase()))) ||
+      (validLatLon(aLat, aLon)
+        ? places.find(p => locKeyOf(p.lat, p.lon) ===
+            locKeyOf(aLat, aLon)) : null);
+    if (match) {
+      loc = locKeyOf(match.lat, match.lon);
+      placeName = match.name; placeId = match.id;
+    } else if (validLatLon(aLat, aLon)) {
+      loc = locKeyOf(aLat, aLon);
+      placeName = String(a.place || primaryName).slice(0, 80);
+      placeId = slugId(a.placeId || "", "");
+    } else if (a.place || a.placeId) {
+      placeName = String(a.place || primaryName).slice(0, 80);
+      placeId = slugId(a.placeId || "", "");
+    }
+    // Dedupe suppression for the remaining window of each key.
+    for (const key of keys) {
+      const remainSec = dedupeWindowSec(key) -
+        Math.floor((now - firedAt) / 1000);
+      if (remainSec <= 0) continue;
+      const seenKey = "alert/" + loc + "/" + key;
+      const seen = await cacheGet(seenKey).catch(() => null);
+      if (!seen || sev > (seen.sev || 0))
+        await cachePut(seenKey,
+          { sev, at: firedAt, via: "handover", eventId },
+          remainSec).catch(() => {});
+      suppressed.push(key);
+    }
+    // Ack matching unacked pending so repush/flush cannot re-fire
+    // what the phone already showed (same event, or same
+    // key+place at no higher severity).
+    for (const row of pending) {
+      const sameEvent = (eventId && row.eventId === eventId) ||
+        (alertId && row.alertId === alertId);
+      const rowKeys = cleanKeys(row.keys || row.key);
+      const sameKeyPlace = (row.sev || 1) <= sev &&
+        rowKeys.some(k => keys.includes(k)) &&
+        (!row.placeId || !placeId || row.placeId === placeId);
+      if (!sameEvent && !sameKeyPlace) continue;
+      if (await pendingAck(row.alertId).catch(() => false))
+        suppressedPending++;
+    }
+    journal.push({ eventId, alertId, key: keys[0], keys, sev,
+      place: placeName, placeId, firedAt });
+  }
+  const quota = cleanQuota(body.quota ?? body.quotaUsed);
+  if (num(body.rainbowUsed) != null)
+    quota.rainbow = { used: Math.round(num(body.rainbowUsed)) };
+  if (num(body.xweatherUsed) != null)
+    quota.xweather = { used: Math.round(num(body.xweatherUsed)) };
+  const state = cleanState(body.state ?? body.mode) || "NORMAL";
+  const record = { epoch, state, lastHandoverAt: now,
+    outageStartedAt: num(body.outageStartedAt ?? body.startedAt) || null,
+    outageEndedAt: num(body.outageEndedAt ?? body.endedAt) || now,
+    alerts: journal.slice(-50), quota,
+    suppressedCount: suppressed.length, suppressedPending };
+  await cachePut("handover", record, 30 * 24 * 3600);
+  return json({ ok: true, ack: true, type: "handover_ack",
+    accepted: true, stale: false, epoch, state,
+    serverState: state, lastHandoverAt: now,
+    suppressed: [...new Set(suppressed)],
+    suppressedCount: suppressed.length, suppressedPending,
+    alertCount: journal.length, quotaRecorded: quota });
 }
 
 // ---------------- main check (cron, every 5 min) ----------------
@@ -940,7 +1402,13 @@ async function runCheck(env, fast) {
   const place = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
   const token = (sync && sync.token) || env.DEVICE_TOKEN;
   const locKey = lat.toFixed(3) + "," + lon.toFixed(3);
+  const places = sync && Array.isArray(sync.places) ? sync.places : [];
+  const primaryPlace = places.find(p =>
+    locKeyOf(p.lat, p.lon) === locKey) || null;
+  const placeId = primaryPlace ? primaryPlace.id : slugId(place, "primary");
   const sources = {};
+  if (sync && sync.locationOff) sources.locationOff = true;
+  if (places.length) sources.places = places.map(p => p.id).join(",");
   // Night tier-down 02:00-04:00 Asia/Dhaka: slow
   // non-urgent quota sources a bit, never stop them completely (they
   // may still be needed); emergency thunder/lightning/
@@ -951,8 +1419,11 @@ async function runCheck(env, fast) {
   if (night) sources.nightTierDown = true;
 
   // Hourly silent location wake (data-only, no notification).
+  // Skipped when the app reports locationOff: saved dual places
+  // are the truth then, a live-fix wake would only be refused.
   const hourKey = new Date(now).toISOString().slice(0, 13);
-  if (new Date(now).getUTCMinutes() < 10 && token &&
+  if (!(sync && sync.locationOff) &&
+      new Date(now).getUTCMinutes() < 10 && token &&
       !(await cacheGet("locwake/" + hourKey))) {
     const wr = await sendPush(env, token, { data: { type: "loc", ts: String(now) } })
       .catch(() => null);
@@ -991,7 +1462,15 @@ async function runCheck(env, fast) {
   // Source-down episode: 2 consecutive main failures -> one sev2
   // alert + healthchecks /fail; first success after -> recovery.
   await noteMainSource(env, !!main, token, place, now).catch(() => {});
-  if (!main) { await saveLastRun(now, sources, []); return false; }
+  if (!main) {
+    // Primary source down: still light-check the other dual
+    // place (its own Open-Meteo call may answer) before giving up.
+    const secKeys = fast ? []
+      : await secondaryPlaceChecks(env, sync, token, now, sources,
+          locKey).catch(() => []);
+    await saveLastRun(now, sources, secKeys);
+    return false;
+  }
 
   let { temp, feels, code, precip, gust, cloudCover } = main;
   if (blend) {
@@ -1147,49 +1626,58 @@ async function runCheck(env, fast) {
   }
 
   let delivered = true;
-  if (fresh.length && token) {
-    const anyEmerg = fresh.some(a => a.sev >= 3);
-    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
-    const body = fresh.map(a => a.text).join("\n") +
-      `\n${place} - now ${Math.round(temp)}°C, ${condition(code)}`;
-    const alertId = fresh.map(a => a.key).join("+") + "-" +
-      Math.max(...fresh.map(a => a.sev)) + "-" + now.toString(36);
+  if (fresh.length) {
+    const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
+    const anyEmerg = maxSev >= 3;
+    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
+    // Route-only bundle is attributed to the route destination
+    // (its text already names it); anything else to the primary
+    // place. eventId scope follows that attribution.
+    const routeOnly = keys.every(k => k.startsWith("route_")) &&
+      sync && sync.route;
+    const bundlePlace = routeOnly ? sync.route.name : place;
+    const bundlePlaceId = routeOnly ? "route" : placeId;
+    const scope = bundlePlaceId + "@" + (routeOnly
+      ? locKeyOf(sync.route.lat, sync.route.lon) : locKey);
+    const eventId = await resolveEventId(scope, keys, maxSev, now)
+      .catch(() => makeEventId(scope, keys, maxSev, now));
+    const body = fresh.map(a => a.text).join("\n") +
+      `\n${bundlePlace} - now ${Math.round(temp)}°C, ${condition(code)}`;
+    // alertId stays the per-send row id (ack/repush ledger);
+    // eventId is the deterministic bundle identity for dedupe.
+    const alertId = keys.join("+") + "-" + maxSev + "-" +
+      now.toString(36);
     // Pending first: even if this push never arrives (screen
     // off / frozen), app open flushes it until expiry/ack.
-    const keptPending = await pendingStore({ alertId, key: fresh[0].key,
-      title, body, sev: maxSev, createdAt: now, lastPushAt: now })
-      .catch(() => false);
+    const keptPending = await pendingStore({ alertId, eventId,
+      key: keys[0], keys, place: bundlePlace, placeId: bundlePlaceId,
+      title, body, sev: maxSev, createdAt: now,
+      lastPushAt: token ? now : null }).catch(() => false);
     if (!keptPending) sources.pendingEvicted = true;
-    const r = await sendPush(env, token, {
-      title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
-      data: { type: "alert", alertId, key: fresh[0].key,
-        keys: fresh.map(a => a.key).join(","),
-        sev: String(Math.max(...fresh.map(a => a.sev))),
-        title, body, ts: String(now) },
-      tag: fresh[0].key,
-    }).catch(e => ({ ok: false, error: String(e) }));
-    delivered = !!r.ok;
-    sources.push = delivered ? "sent" : "failed";
-    await recordDelivery(alertId, { key: fresh[0].key, sev: maxSev,
-      createdAt: now, sentAt: Date.now(), fcmOk: delivered })
-      .catch(() => {});
-  } else if (fresh.length) {
-    // No token yet: still pending, app open after sync flushes.
-    const maxSev = Math.max(...fresh.map(a => a.sev));
-    const anyEmerg = fresh.some(a => a.sev >= 3);
-    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
-    const body = fresh.map(a => a.text).join("\n") +
-      `\n${place} - now ${Math.round(temp)}°C, ${condition(code)}`;
-    const alertId = fresh.map(a => a.key).join("+") + "-" +
-      maxSev + "-" + now.toString(36);
-    await pendingStore({ alertId, key: fresh[0].key, title, body,
-      sev: maxSev, createdAt: now }).catch(() => {});
-    delivered = true;
-    sources.push = "pending-no-token";
-    await recordDelivery(alertId, { key: fresh[0].key, sev: maxSev,
-      createdAt: now, sentAt: null, fcmOk: false, noToken: true })
-      .catch(() => {});
+    if (token) {
+      const r = await sendPush(env, token, {
+        title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
+        data: { type: "alert", alertId,
+          ...eventData(eventId, keys, bundlePlace, bundlePlaceId),
+          sev: String(maxSev), title, body, ts: String(now) },
+        tag: keys[0],
+      }).catch(e => ({ ok: false, error: String(e) }));
+      delivered = !!r.ok;
+      sources.push = delivered ? "sent" : "failed";
+      await recordDelivery(alertId, { eventId, keys, place: bundlePlace,
+        placeId: bundlePlaceId, key: keys[0], sev: maxSev,
+        createdAt: now, sentAt: Date.now(), fcmOk: delivered })
+        .catch(() => {});
+    } else {
+      // No token yet: still pending, app open after sync flushes.
+      delivered = true;
+      sources.push = "pending-no-token";
+      await recordDelivery(alertId, { eventId, keys, place: bundlePlace,
+        placeId: bundlePlaceId, key: keys[0], sev: maxSev,
+        createdAt: now, sentAt: null, fcmOk: false, noToken: true })
+        .catch(() => {});
+    }
   }
 
   // Baseline + dedupe written only after delivery (app rule), so a
@@ -1203,12 +1691,9 @@ async function runCheck(env, fast) {
         ? (sync ? sync.departure || 0 : 0)
         : (prev ? prev.departAlertFor || 0 : 0),
     }, 7 * 24 * 3600]);
-    for (const a of fresh) {
-      const window = (a.key === "rain_start" || a.key === "temp_swing") ? 6 * 3600
-        : a.key === "lightning" ? 20 * 60 : 2 * 3600;
+    for (const a of fresh)
       endWrites.push(["alert/" + locKey + "/" + a.key,
-        { sev: a.sev, at: now }, window]);
-    }
+        { sev: a.sev, at: now }, dedupeWindowSec(a.key)]);
   }
   // Arm/clear 1-min risk mode for the next cron minutes.
   const routeWindow = !!(sync && sync.route && sync.departure > now &&
@@ -1225,10 +1710,168 @@ async function runCheck(env, fast) {
   } else {
     endWrites.push(["riskmode", { until: 0 }, 60]);
   }
+  // Dual places: light-check every synced place that is not the
+  // primary, on this same 5-min NORMAL cadence only (never in
+  // 1-min fast risk mode, so primary cadence/quota is unchanged).
+  const secKeys = fast ? []
+    : await secondaryPlaceChecks(env, sync, token, now, sources,
+        locKey).catch(() => []);
   sources.subreqUsed = subreqUsed;
   await cachePutMany(endWrites).catch(() => {});
-  await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
+  await saveLastRun(now, sources,
+    [...fresh.map(a => a.key), ...secKeys],
+    { code, temp: Math.round(temp) });
   return true;
+}
+
+// Dual-place light check (v3.87): every synced place that is not
+// the primary gets Open-Meteo main + tiered AQI only, on the
+// primary 5-min NORMAL cadence. Deliberately NO blend, Rainbow,
+// Xweather, WeatherAPI, OpenWeather or Google here: those server
+// quota caps (Rainbow 5000, Xweather 900, ...) are sized for one
+// place and must not be starved by the second place. Open-Meteo
+// calls are counted in the same ledger as the primary. Thunder
+// needs real rain proof (same rule as fast mode, no blend vote),
+// model fog alone is not proof, lightning stays primary-only.
+// Baseline/dedupe are per-place (baseline/<locKey>,
+// alert/<locKey>/<key>), alert body + data name the place, and
+// the bundle carries the same eventId/keys shape as primary.
+// Returns the fresh alert keys (for lastrun diagnostics).
+async function secondaryPlaceChecks(env, sync, token, now, sources,
+    primaryLocKey) {
+  const places = sync && Array.isArray(sync.places) ? sync.places : [];
+  const out = [];
+  for (const p of places) {
+    const loc = locKeyOf(p.lat, p.lon);
+    if (loc === primaryLocKey) continue;
+    try {
+      const keys = await lightPlaceCheck(env, p, token, now, sources);
+      out.push(...keys.map(k => p.id + ":" + k));
+    } catch { sources["place_" + p.id] = "err"; }
+  }
+  return out;
+}
+async function lightPlaceCheck(env, p, token, now, sources) {
+  const loc = locKeyOf(p.lat, p.lon);
+  const night = ((new Date(now).getUTCHours() + 6) % 24) >= 2 &&
+    ((new Date(now).getUTCHours() + 6) % 24) < 4;
+  await ledgerCount("openmeteo", 1).catch(() => 0);
+  const [main, aqi] = await Promise.all([
+    fetchMain(p.lat, p.lon).catch(() => null),
+    tiered("aqi", loc, (night ? 60 : 15) * 60,
+      () => fetchAqi(p.lat, p.lon)).catch(() => null),
+  ]);
+  sources["place_" + p.id] = main ? "ok" : "err";
+  if (!main) return [];
+  let { temp, feels, code, precip } = main;
+  if (isThunder(code) && precip < 0.5) code = precip >= 0.1 ? 63 : 3;
+  if (code === 45 || code === 48) code = 3;
+  if (code <= 3 && main.cloudCover >= 0)
+    code = cloudCode(code, main.cloudCover);
+  const agg = aggregates(main, now);
+  const gustNext = Math.max(agg.gustNext, main.gust);
+  const prev = await cacheGet("baseline/" + loc).catch(() => null);
+  const hasPrev = !!prev;
+  const recent = hasPrev && now - prev.at <= 45 * 60 * 1000;
+  const wasRaining = hasPrev &&
+    (isRainCode(prev.code) || prev.precip >= 0.1);
+  const nowRaining = isRainCode(code) || precip >= 0.1;
+  const alerts = [];
+  if (isThunder(code))
+    alerts.push({ key: "thunder", sev: 3, text: "Thunderstorm happening now. If you are outside, go to a safe place." });
+  else if (agg.thunderNext)
+    alerts.push({ key: "thunder", sev: 2, text: "Thunderstorm may arrive within the next 2 hours." });
+  if (!nowRaining && (agg.rainProbNext >= 70 ||
+      (agg.minutelyRain >= 0.5 && agg.minutelyProbNext >= 50) ||
+      (agg.rainAmtNext >= 1.0 && agg.rainProbNext >= 50))) {
+    const sev = (agg.rainProbNext >= 80 || agg.rainAmtNext >= 5) ? 3 : 2;
+    alerts.push({ key: "rain_start", sev,
+      text: `Rain is coming suddenly. Chance of rain in the next 2 hours: ${agg.rainProbNext}%. Take an umbrella.` });
+  }
+  if (nowRaining && !wasRaining && recent)
+    alerts.push({ key: "rain_now", sev: 2, text: `Rain has started. Now: ${condition(code)}.` });
+  if (wasRaining && !nowRaining && agg.rainProbNext < 30 && recent)
+    alerts.push({ key: "rain_stop", sev: 1, text: `Rain has stopped. Sky now: ${condition(code)}.` });
+  if (code === 65 || code === 82)
+    alerts.push({ key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." });
+  if (recent && Math.abs(temp - prev.temp) >= 3.0) {
+    const dir = temp > prev.temp ? "risen" : "dropped";
+    alerts.push({ key: "temp_change", sev: 2,
+      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C.` });
+  } else if (Math.abs(agg.tempIn3h - temp) >= 6.0) {
+    const dir = agg.tempIn3h > temp ? "rise" : "drop";
+    alerts.push({ key: "temp_swing", sev: 1,
+      text: `Temperature will suddenly ${dir} in the next 3 hours. Now ${Math.round(temp)}°C, later about ${Math.round(agg.tempIn3h)}°C.` });
+  }
+  if (feels >= 40 && (!hasPrev || prev.feels < 40))
+    alerts.push({ key: "heat", sev: 3, text: `Extreme heat. Feels like ${Math.round(feels)}°C. Drink water, avoid the sun.` });
+  else if (feels >= 38 && (!hasPrev || prev.feels < 38))
+    alerts.push({ key: "heat", sev: 2, text: `Heat suddenly increased. Feels like ${Math.round(feels)}°C.` });
+  const lastGustNext = hasPrev ? prev.gustNext : -1;
+  if (gustNext >= 50 && lastGustNext < 50)
+    alerts.push({ key: "wind", sev: 3, text: `Stormy wind coming. Gusts about ${Math.round(gustNext)} km/h.` });
+  else if (gustNext >= 40 && lastGustNext < 40)
+    alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
+  const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
+  if (aqiVal > 200 && hasPrev && prev.aqi <= 200)
+    alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
+  else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
+    alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
+
+  const pool = (!hasPrev || !recent)
+    ? alerts.filter(a => a.sev >= 3) : alerts;
+  const fresh = [];
+  for (const a of pool) {
+    const seen = await cacheGet("alert/" + loc + "/" + a.key)
+      .catch(() => null);
+    if (seen && a.sev <= seen.sev) continue;
+    fresh.push(a);
+  }
+  let delivered = true;
+  if (fresh.length) {
+    const keys = fresh.map(a => a.key);
+    const maxSev = Math.max(...fresh.map(a => a.sev));
+    const title = maxSev >= 3 ? "Emergency" : "Weather suddenly changed";
+    const body = fresh.map(a => a.text).join("\n") +
+      `\n${p.name} - now ${Math.round(temp)}°C, ${condition(code)}`;
+    const scope = p.id + "@" + loc;
+    const eventId = await resolveEventId(scope, keys, maxSev, now)
+      .catch(() => makeEventId(scope, keys, maxSev, now));
+    const alertId = p.id + "-" + keys.join("+") + "-" + maxSev +
+      "-" + now.toString(36);
+    await pendingStore({ alertId, eventId, key: keys[0], keys,
+      place: p.name, placeId: p.id, title, body, sev: maxSev,
+      createdAt: now, lastPushAt: token ? now : null })
+      .catch(() => false);
+    if (token) {
+      const r = await sendPush(env, token, {
+        title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
+        data: { type: "alert", alertId,
+          ...eventData(eventId, keys, p.name, p.id),
+          sev: String(maxSev), title, body, ts: String(now) },
+        tag: keys[0],
+      }).catch(() => ({ ok: false }));
+      delivered = !!r.ok;
+      await recordDelivery(alertId, { eventId, keys, place: p.name,
+        placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
+        sentAt: Date.now(), fcmOk: delivered }).catch(() => {});
+    } else {
+      await recordDelivery(alertId, { eventId, keys, place: p.name,
+        placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
+        sentAt: null, fcmOk: false, noToken: true }).catch(() => {});
+    }
+  }
+  if (delivered) {
+    const writes = [["baseline/" + loc, {
+      temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
+      departAlertFor: prev ? prev.departAlertFor || 0 : 0,
+    }, 7 * 24 * 3600]];
+    for (const a of fresh)
+      writes.push(["alert/" + loc + "/" + a.key,
+        { sev: a.sev, at: now }, dedupeWindowSec(a.key)]);
+    await cachePutMany(writes).catch(() => {});
+  }
+  return fresh.map(a => a.key);
 }
 
 // Main-source episode tracker (kv "source-down" {fails, alertedAt,
@@ -1249,15 +1892,21 @@ async function noteMainSource(env, ok, token, place, now) {
       const title = "Weather source back";
       const body = "Open-Meteo is answering again. " +
         `Server weather checks are normal.\n${place}`;
-      await pendingStore({ alertId, key: "source_ok", title, body,
-        sev: 1, createdAt: now, lastPushAt: now }).catch(() => {});
+      const eventId = makeEventId("source@" + slugId(place, "primary"),
+        ["source_ok"], 1, now);
+      await pendingStore({ alertId, eventId, key: "source_ok",
+        keys: ["source_ok"], place, placeId: slugId(place, "primary"),
+        title, body, sev: 1, createdAt: now, lastPushAt: now })
+        .catch(() => {});
       if (st.alertId) await pendingAck(st.alertId).catch(() => {});
       await cachePut("source-down", { fails: 0, at: now },
         7 * 24 * 3600).catch(() => {});
       if (token) await sendPush(env, token, {
         title, body, ttlSec: 3600,
-        data: { type: "alert", alertId, key: "source_ok",
-          keys: "source_ok", sev: "1", title, body, ts: String(now) },
+        data: { type: "alert", alertId,
+          ...eventData(eventId, ["source_ok"], place,
+            slugId(place, "primary")),
+          sev: "1", title, body, ts: String(now) },
         tag: "source_ok",
       }).then(r => recordDelivery(alertId, { key: "source_ok", sev: 1,
         createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
@@ -1283,12 +1932,18 @@ async function noteMainSource(env, ok, token, place, now) {
   }
   await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
   if (!alertNow) return;
-  await pendingStore({ alertId, key: "source_down", title, body,
-    sev: 2, createdAt: now, lastPushAt: now }).catch(() => {});
+  const eventId = makeEventId("source@" + slugId(place, "primary"),
+    ["source_down"], 2, now);
+  await pendingStore({ alertId, eventId, key: "source_down",
+    keys: ["source_down"], place, placeId: slugId(place, "primary"),
+    title, body, sev: 2, createdAt: now, lastPushAt: now })
+    .catch(() => {});
   if (token) await sendPush(env, token, {
     title, body, ttlSec: pendingExpiryMs(2) / 1000,
-    data: { type: "alert", alertId, key: "source_down",
-      keys: "source_down", sev: "2", title, body, ts: String(now) },
+    data: { type: "alert", alertId,
+      ...eventData(eventId, ["source_down"], place,
+        slugId(place, "primary")),
+      sev: "2", title, body, ts: String(now) },
     tag: "source_down",
   }).then(r => recordDelivery(alertId, { key: "source_down", sev: 2,
       createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
@@ -2082,7 +2737,7 @@ function pointInPolygon(lat, lon, poly) {
 }
 // Pure validator (self-check mirrors these rules): returns
 // {ok, sev, headline...} or {ok:false, why}. Never throws.
-function validateBmdCap(xml, lat, lon, now, extraLat, extraLon) {
+function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
   try {
     const sender = xmlTag(xml, "sender").toLowerCase();
     const senderName = xmlTag(xml, "senderName");
@@ -2100,8 +2755,12 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon) {
     const polys = xmlTags(xml, "polygon");
     // Optional second relevance point (e.g. a regular travel
     // destination) comes from BMD_EXTRA_LAT/LON env, not code.
+    // Dual synced places are relevance points too; the first
+    // place inside a polygon is named on the alert.
+    const matched = (places || []).find(pl =>
+      polys.some(p => pointInPolygon(pl.lat, pl.lon, p))) || null;
     const relevant = areas.some(a => /dhaka/i.test(a)) ||
-      polys.some(p => pointInPolygon(lat, lon, p)) ||
+      polys.some(p => pointInPolygon(lat, lon, p)) || !!matched ||
       (extraLat != null && extraLon != null &&
         polys.some(p => pointInPolygon(extraLat, extraLon, p)));
     if (!relevant) return { ok: false, why: "area" };
@@ -2111,7 +2770,9 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon) {
       event: xmlTag(xml, "event"), headline,
       description: xmlTag(xml, "description"),
       instruction: xmlTag(xml, "instruction"),
-      expires, areas };
+      expires, areas,
+      place: matched ? matched.name : "",
+      placeId: matched ? matched.id : "" };
   } catch { return { ok: false, why: "parse" }; }
 }
 const BMD_QUEUE_CAP = 50;
@@ -2226,16 +2887,22 @@ async function pollBmdCapLocked(env, maxItems) {
     if (!capRes || !capRes.ok) { await retryLater(); continue; }
     const xml = await capRes.text().catch(() => "");
     if (!xml || xml.length > 512 * 1024) { await retryLater(); continue; }
-    const v = validateBmdCap(xml, lat, lon, now, extraLat, extraLon);
+    const v = validateBmdCap(xml, lat, lon, now, extraLat, extraLon,
+      sync && Array.isArray(sync.places) ? sync.places : []);
     if (!v.ok) { await dropTerminal(); continue; } // terminal reject
     const alertId = "bmd-" + item.guid.slice(0, 64);
+    // Deterministic from the CAP GUID: same warning, same event.
+    const eventId = "ev-bmd-" + hashStr(item.guid);
     const title = v.sev >= 3 ? "Emergency" : "BMD warning";
     const body = (v.headline +
       (v.instruction ? "\n" + v.instruction : "") +
+      (v.place ? "\n" + v.place : "") +
       "\nSource: Bangladesh Meteorological Department (BMD)")
       .slice(0, 900);
     // Enqueue first; only a successful enqueue earns seen+push.
-    const enqueued = await pendingStore({ alertId, key: "bmd_cap",
+    const enqueued = await pendingStore({ alertId, eventId,
+      key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
+      placeId: v.placeId || "",
       title, body, sev: v.sev, createdAt: now, lastPushAt: now })
       .catch(() => false);
     if (!enqueued) { await retryLater(); continue; }
@@ -2250,14 +2917,15 @@ async function pollBmdCapLocked(env, maxItems) {
     if (token) {
       const r = await sendPush(env, token, {
         title, body, ttlSec: pendingExpiryMs(v.sev) / 1000,
-        data: { type: "alert", alertId, key: "bmd_cap",
-          keys: "bmd_cap", sev: String(v.sev), title, body,
-          ts: String(now) },
+        data: { type: "alert", alertId,
+          ...eventData(eventId, ["bmd_cap"], v.place, v.placeId),
+          sev: String(v.sev), title, body, ts: String(now) },
         tag: "bmd_cap",
       }).catch(() => ({ ok: false }));
       fcmOk = !!r.ok;
     }
-    await recordDelivery(alertId, { key: "bmd_cap", sev: v.sev,
+    await recordDelivery(alertId, { eventId, keys: ["bmd_cap"],
+      place: v.place, placeId: v.placeId, key: "bmd_cap", sev: v.sev,
       createdAt: now, sentAt: token ? Date.now() : null,
       fcmOk, noToken: !token }).catch(() => {});
     alerted++;
@@ -2282,6 +2950,11 @@ async function recordDelivery(alertId, patch) {
   const now = Date.now();
   const cur = (await cacheGet("delivery/" + alertId).catch(() => null)) || {};
   const next = { ...cur, alertId,
+    eventId: patch.eventId || cur.eventId || alertId,
+    keys: patch.keys ? cleanKeys(patch.keys).join(",")
+      : (cur.keys || patch.key || cur.key || ""),
+    place: patch.place || cur.place || "",
+    placeId: patch.placeId || cur.placeId || "",
     key: patch.key || cur.key || "", sev: patch.sev || cur.sev || 1,
     createdAt: cur.createdAt || patch.createdAt || now,
     sentAt: patch.sentAt !== undefined ? patch.sentAt : (cur.sentAt || null),

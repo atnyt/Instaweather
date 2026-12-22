@@ -1068,9 +1068,10 @@ public class MainActivity extends Activity{
               java.util.Locale.US).format(new java.util.Date(shAt)):"")
           .append(pr.getString("serverHealthError","").length()>0
               ?" err "+pr.getString("serverHealthError",""):"");
+        sb.append("\n").append(Outage.statusLine(this));
         long sdAt=pr.getLong("serverDownAt",0);
         sb.append("\nServer down: ")
-          .append(ServerWatch.isServerDown(this)?"fresh":"no")
+          .append(ServerWatch.isServerDown(this)?"BACKUP":"no")
           .append(sdAt>0?" since "+new java.text.SimpleDateFormat("HH:mm:ss",
               java.util.Locale.US).format(new java.util.Date(sdAt)):"")
           .append(" via ").append(pr.getString("serverDownSource","-"));
@@ -1813,6 +1814,34 @@ public class MainActivity extends Activity{
         testsBox.addView(menuRow("Sound test",new View.OnClickListener(){
             public void onClick(View v){ openSound(); }}));
         testsBox.addView(menuDivider());
+        // v3.87 simulate server down/up: state machine only,
+        // no fake emergency, no sound. Down = BACKUP (app
+        // primary + BMD poll), up = RECOVERING -> journal
+        // sync -> ack -> NORMAL. Auto-expires in 30 min.
+        testsBox.addView(menuRow("Simulate server down (state only)",
+            new View.OnClickListener(){public void onClick(View v){
+                Outage.simulateDown(MainActivity.this);
+                showPopup("Simulated BACKUP. "
+                    +Outage.statusLine(MainActivity.this));
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Simulate server up (recover)",
+            new View.OnClickListener(){public void onClick(View v){
+                Outage.simulateUp(MainActivity.this);
+                showPopup("Recovering: journal sync, then NORMAL. "
+                    +Outage.statusLine(MainActivity.this));
+            }}));
+        testsBox.addView(menuDivider());
+        final TextView outageTv=tv(Outage.statusLine(this),12,SUB,1);
+        outageTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        outageTv.setLineSpacing(dp(4),1f);
+        outageTv.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                outageTv.setText(Outage.statusLine(
+                    MainActivity.this));
+            }});
+        testsBox.addView(outageTv);
+        testsBox.addView(menuDivider());
         page.addView(testsBox);
         page.addView(sectionHeader("PHONE SETTINGS"));
         LinearLayout phoneBox=card();
@@ -2491,6 +2520,7 @@ public class MainActivity extends Activity{
             ? "\nAlways-on: starting/stale"+aoBeatTxt
             : "\nAlways-on: off (normal)";
         ao+="\n"+EmergencyCoordinator.statusLine(this);
+        ao+="\n"+Outage.statusLine(this);
         ao+=bgTestResultText(pr);
         ao+=alarmTestResultText(pr);
         if(pr.getString("fcmToken","").length()>0){
@@ -3652,6 +3682,9 @@ public class MainActivity extends Activity{
                         d.add(Calendar.DAY_OF_YEAR,1);
                     pr.edit().putLong("routeDepartAt",d.getTimeInMillis())
                         .remove("departAlertFor").apply();
+                    Outage.journalAdd(MainActivity.this,"route","",0,"",
+                        "departure set");
+                    PushReceiver.syncAsync(MainActivity.this,true,false);
                     refreshRouteLines();
                     showPopup("Departure set: "+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
                         .format(d.getTime()));

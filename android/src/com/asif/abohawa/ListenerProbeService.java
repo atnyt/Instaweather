@@ -288,7 +288,7 @@ public class ListenerProbeService extends NotificationListenerService {
                                 screenOffSinceMs=now2;
                             boolean urgent=
                                 EmergencyCoordinator.isWindowOpen(app)
-                                ||ServerWatch.isServerDown(app);
+                                ||Outage.fullSpeed(app);
                             delay=heartbeatDelayMs(
                                 currentRisk(prefs(app)),
                                 lowBattery(app),interactive,
@@ -309,48 +309,29 @@ public class ListenerProbeService extends NotificationListenerService {
     // prefetch songe songe resume; DOWN dubar spaced hole
     // confirm (panel na). Sobsomoy self-heal.
     private volatile boolean healthChecking = false;
+    // v3.87: listener tick drives the outage probe in EVERY
+    // state (NORMAL detection 5 min, SUSPECT confirm 40 s,
+    // BACKUP/RECOVERING recovery 60 s; cadence inside
+    // ServerWatch). Emergency window keeps its 60 s health
+    // cadence too. BMD CAP poll tick: BACKUP only, inside
+    // Outage. No panel Always-on, no fake emergency.
     private void maybeEmergencyHealth(final Context app) {
         try {
-            if (!EmergencyCoordinator.isWindowOpen(app)
-                    && !ServerWatch.isServerDown(app)) return;
             if (healthChecking) return;
             SharedPreferences pr = prefs(app);
             long now = System.currentTimeMillis();
-            if (now - pr.getLong("emergHealthAt", 0) < 60 * 1000L)
+            boolean emerg = EmergencyCoordinator.isWindowOpen(app);
+            long interval = emerg ? 60 * 1000L
+                : ServerWatch.probeIntervalMsPure(Outage.state(app));
+            if (now - pr.getLong("outageLastProbeAt", 0) < interval)
                 return;
             healthChecking = true;
-            pr.edit().putLong("emergHealthAt", now).apply();
             new Thread(new Runnable() { public void run() {
                 try {
-                    int state = ServerWatch.healthState(app,
-                        "listener-emergency");
-                    SharedPreferences pr2 = prefs(app);
-                    long t = System.currentTimeMillis();
-                    if (state == ServerWatch.HEALTHY) {
-                        int streak = pr2.getInt(
-                            "emergHealthyStreak", 0) + 1;
-                        pr2.edit().putInt("emergHealthyStreak",
-                                streak)
-                            .putInt("emergDownStreak", 0).apply();
-                        if (streak >= 2) {
-                            ServerWatch.clearServerDown(app);
-                            PendingAlerts.prefetchAsync(app);
-                        }
-                    } else if (state == ServerWatch.DOWN) {
-                        long lastDown = pr2.getLong(
-                            "emergDownAt", 0);
-                        int streak = (lastDown > 0
-                                && t - lastDown >= 45 * 1000L
-                                && t - lastDown <= 5 * 60 * 1000L)
-                            ? pr2.getInt("emergDownStreak", 0) + 1
-                            : 1;
-                        pr2.edit().putInt("emergDownStreak", streak)
-                            .putInt("emergHealthyStreak", 0)
-                            .putLong("emergDownAt", t).apply();
-                        if (streak >= 2)
-                            ServerWatch.confirmServerDown(app,
-                                "listener-emergency");
-                    }
+                    ServerWatch.maybeProbe(app, "listener", true);
+                    Outage.maybeBmdPoll(app);
+                    if (Outage.state(app) == Outage.RECOVERING)
+                        Outage.maybeRecoverSync(app);
                 } catch (Throwable ignored) {
                 } finally { healthChecking = false; }
             }}).start();
@@ -369,6 +350,16 @@ public class ListenerProbeService extends NotificationListenerService {
             if (!shouldOffscreenCheck(pr.getLong("lastCheck", 0),
                     pr.getLong("listenerCheckAt", 0), now,
                     interactive, lowBattery(app), currentRisk(pr))) return;
+            // v3.87 NORMAL shadow: do not even wake a check
+            // thread before the shadow cadence (engine gate is
+            // the backstop for alarm/screen-on paths).
+            if (Outage.state(app) == Outage.NORMAL
+                    && !EmergencyCoordinator.isWindowOpen(app)
+                    && now - pr.getLong("lastCheck", 0)
+                        < Outage.shadowIntervalMs(currentRisk(pr),
+                            lowBattery(app))
+                    && !PushReceiver.syncStaleForDualRoute(app))
+                return;
             offscreenChecking = true;
             pr.edit().putLong("listenerCheckAt", now)
                 .putLong("listenerCheckStartAt", now).apply();

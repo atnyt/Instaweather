@@ -108,6 +108,9 @@ public class NetJobService extends JobService{
                 }catch(Exception e){}
                 // v3.56 net-return wake: pending first, then check.
                 try{ Reconcile.wake(app,"net-return"); }catch(Exception e){}
+                // Net return is the recovery moment: probe now
+                // (BACKUP -> RECOVERING -> journal ack path).
+                try{ ServerWatch.maybeProbeAsync(app,"net-return",true); }catch(Exception e){}
                 try{ PendingAlerts.flush(app,"net wake"); }
                 catch(Exception e){}
                 if(System.currentTimeMillis()-fetchedAt>2*60*1000L){

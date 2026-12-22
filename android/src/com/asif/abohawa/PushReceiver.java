@@ -159,6 +159,14 @@ public class PushReceiver extends BroadcastReceiver {
             return new String[]{"route_emergency"};
         if (t.equals("route_departure"))
             return new String[]{"route_departure"};
+        if (t.equals("dual_thunder"))
+            return new String[]{"dual_thunder"};
+        if (t.equals("dual_heavy_rain"))
+            return new String[]{"dual_heavy_rain"};
+        if (t.equals("dual_rain_start"))
+            return new String[]{"dual_rain_start"};
+        if (t.equals("bmd_cap") || t.equals("bmd"))
+            return new String[]{"bmd_cap"};
         return new String[0];
     }
 
@@ -179,12 +187,205 @@ public class PushReceiver extends BroadcastReceiver {
         return normalizeServerType(head);
     }
 
+    // v3.87 bundle: a server alert carries every key it covers
+    // (keys="thunder,heavy_rain"), not only the first. Expand
+    // each to its local keys; unknown keys suppress nothing.
+    static String[] bundleLocalKeys(String keysCsv, String fallbackType) {
+        java.util.LinkedHashSet<String> out =
+            new java.util.LinkedHashSet<>();
+        String csv = keysCsv != null && keysCsv.trim().length() > 0
+            ? keysCsv : (fallbackType == null ? "" : fallbackType);
+        for (String part : csv.split("[,+]")) {
+            String t = normalizeServerType(part);
+            if (t.length() == 0) continue;
+            for (String k : serverLocalKeys(t)) out.add(k);
+            // A raw local key name also records itself, so a
+            // future key the map does not know still dedupes
+            // against the identical local key.
+            if (t.matches("[a-z][a-z0-9_]{2,40}")) out.add(t);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    // Deterministic local event identity: same key inside the
+    // same clock hour is the same event. The server is asked
+    // to send eventId in this same "<key>:<hourEpoch>" shape;
+    // when it sends its own shape, the key-window dedupe below
+    // still gives one sound per event.
+    static String eventIdFor(String key, long nowMs) {
+        return key + ":" + (nowMs / 3600000L);
+    }
+
+    static boolean eventSeen(SharedPreferences pr, String pref,
+            String eventId, long now) {
+        if (eventId == null || eventId.length() == 0) return false;
+        for (String e : pr.getString(pref, "").split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0) continue;
+            if (e.substring(0, at).equals(encId(eventId))) {
+                try {
+                    long ts = Long.parseLong(e.substring(at + 1));
+                    if (serverSuppresses(ts, now)) return true;
+                } catch (Exception ignored) {}
+            }
+        }
+        return false;
+    }
+
+    static String eventSetAdd(String all, String eventId, long now,
+            int cap) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(encId(eventId)).append('@').append(now);
+        int kept = 1;
+        for (String e : all.split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0 || kept >= cap) continue;
+            if (e.substring(0, at).equals(encId(eventId))) continue;
+            try {
+                long ts = Long.parseLong(e.substring(at + 1));
+                if (now - ts >= 0 && now - ts < SERVER_DEDUPE_MS) {
+                    sb.append(';').append(e); kept++;
+                }
+            } catch (Exception ignored) {}
+        }
+        return sb.toString();
+    }
+
+    // Local already buzzed this event: every bundle key has a
+    // recent local alert at >= this severity, or the exact
+    // eventId was fired locally. A severity escalation or a
+    // genuinely new key in the bundle still buzzes.
+    static boolean localAlreadyBuzzed(SharedPreferences pr,
+            String[] localKeys, String eventId, int sev, long now) {
+        if (eventSeen(pr, "localEventIds", eventId, now)) return true;
+        if (localKeys == null || localKeys.length == 0) return false;
+        for (String k : localKeys) {
+            long at = pr.getLong("alert_" + k, 0);
+            int localSev = pr.getInt("alertsev_" + k, 0);
+            if (!serverSuppresses(at, now) || localSev < sev)
+                return false;
+        }
+        return true;
+    }
+
     static String syncBody(double lat, double lon, String token) {
         String t = token == null ? "" : token
             .replace("\\", "\\\\").replace("\"", "\\\"");
         return "{\"lat\":" + String.format(Locale.US, "%.6f", lat)
             + ",\"lon\":" + String.format(Locale.US, "%.6f", lon)
             + ",\"token\":\"" + t + "\"}";
+    }
+
+    static String jsonEsc(String v) {
+        return v == null ? "" : v.replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", " ").replace("\r", " ");
+    }
+
+    // v3.87 full /sync payload (backward compatible: old fields
+    // lat/lon/token unchanged, everything else is additive).
+    // Sends dual place(s), route + departure, place name,
+    // locationOff, outage state/epoch and, when present, the
+    // outage journal for this epoch. Body stays under the
+    // server's 8 KB limit: journal entries are trimmed oldest
+    // first and the trim count is reported, never silent.
+    static String syncBodyFull(Context ctx, double lat, double lon,
+            String token) {
+        SharedPreferences pr = prefs(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"lat\":").append(String.format(Locale.US, "%.6f", lat))
+            .append(",\"lon\":").append(String.format(Locale.US, "%.6f", lon))
+            .append(",\"token\":\"").append(jsonEsc(token)).append("\"");
+        String name = pr.getString("place", "");
+        sb.append(",\"name\":\"").append(jsonEsc(name)).append("\"")
+            .append(",\"placeName\":\"").append(jsonEsc(name)).append("\"")
+            .append(",\"locationOff\":")
+            .append(WeatherEngine.locationOff(ctx))
+            .append(",\"manualPlace\":")
+            .append(pr.getBoolean("manualPlace", false))
+            .append(",\"syncVer\":2")
+            .append(",\"ts\":").append(System.currentTimeMillis())
+            .append(",\"state\":\"")
+            .append(Outage.stateName(Outage.state(ctx))).append("\"")
+            .append(",\"epoch\":").append(Outage.epoch(ctx));
+        // Dual place(s): exact saved second place, or the
+        // generic other centre the local dual check would use.
+        double[] dual = WeatherEngine.dualTarget(ctx, lat, lon);
+        if (dual != null) {
+            String dualName = WeatherEngine.dualTargetName(ctx, lat, lon);
+            String dualJson = "{\"lat\":" + String.format(Locale.US, "%.6f", dual[0])
+                + ",\"lon\":" + String.format(Locale.US, "%.6f", dual[1])
+                + ",\"name\":\"" + jsonEsc(dualName) + "\"}";
+            sb.append(",\"dual\":").append(dualJson)
+                .append(",\"dualPlaces\":[").append(dualJson).append("]");
+        } else {
+            sb.append(",\"dual\":null,\"dualPlaces\":[]");
+        }
+        if (pr.contains("routeLat") && pr.contains("routeLon")
+                && !WeatherEngine.routeExpired(pr,
+                    System.currentTimeMillis())) {
+            sb.append(",\"route\":{\"lat\":")
+                .append(String.format(Locale.US, "%.6f",
+                    (double) pr.getFloat("routeLat", 0)))
+                .append(",\"lon\":")
+                .append(String.format(Locale.US, "%.6f",
+                    (double) pr.getFloat("routeLon", 0)))
+                .append(",\"name\":\"")
+                .append(jsonEsc(pr.getString("routeName",
+                    "destination")))
+                .append("\"}")
+                .append(",\"departure\":")
+                .append(pr.getLong("routeDepartAt", 0))
+                .append(",\"routeSetAt\":")
+                .append(pr.getLong("routeSetAt", 0));
+        } else {
+            sb.append(",\"route\":null,\"departure\":0");
+        }
+        org.json.JSONArray journal = Outage.journal(ctx);
+        if (journal.length() > 0) {
+            int trimmed = 0;
+            org.json.JSONArray send = journal;
+            while (send.length() > 1
+                    && sb.length() + send.toString().length() > 7000) {
+                org.json.JSONArray smaller = new org.json.JSONArray();
+                for (int i = 1; i < send.length(); i++)
+                    smaller.put(send.optJSONObject(i));
+                send = smaller; trimmed++;
+            }
+            sb.append(",\"journalEpoch\":").append(Outage.epoch(ctx))
+                .append(",\"journal\":").append(send.toString())
+                .append(",\"journalTrimmed\":").append(trimmed);
+        }
+        sb.append("}");
+        return sb.toString();
+    }
+
+    // Signature of everything dual/route sync must carry; a
+    // change forces a sync, and a mismatch means the server
+    // copy is stale (app keeps checking dual/route locally).
+    static String syncSignature(Context ctx, double lat, double lon) {
+        SharedPreferences pr = prefs(ctx);
+        double[] dual = WeatherEngine.dualTarget(ctx, lat, lon);
+        return (dual == null ? "-"
+                : dual[0] + "," + dual[1] + ","
+                    + WeatherEngine.dualTargetName(ctx, lat, lon))
+            + "|" + (pr.contains("routeLat")
+                ? pr.getFloat("routeLat", 0) + ","
+                    + pr.getFloat("routeLon", 0) + ","
+                    + pr.getString("routeName", "") + ","
+                    + pr.getLong("routeDepartAt", 0)
+                : "-")
+            + "|" + pr.getString("place", "")
+            + "|" + WeatherEngine.locationOff(ctx);
+    }
+
+    static boolean syncStaleForDualRoute(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        if (pr.getLong("syncLastOkAt", 0) <= 0) return true;
+        double[] coords = savedPlace(ctx);
+        if (coords == null) return true;
+        return !syncSignature(ctx, coords[0], coords[1])
+            .equals(pr.getString("syncSig", ""));
     }
 
     static String ackBody(String controlId, String type, long ts) {
@@ -322,6 +523,13 @@ public class PushReceiver extends BroadcastReceiver {
             if (coords == null) return false;
             // A rotated token must reach the server at once.
             if (pr.getInt("syncTokenHash", 0) != token.hashCode()) force = true;
+            // v3.87: journal waiting, RECOVERING, or a changed
+            // dual/route/name/locationOff signature always syncs.
+            final String sig = syncSignature(ctx, coords[0], coords[1]);
+            if (Outage.journalCount(ctx) > 0
+                    || Outage.state(ctx) == Outage.RECOVERING
+                    || !sig.equals(pr.getString("syncSig", "")))
+                force = true;
             if (!syncDue(System.currentTimeMillis(),
                     pr.getLong("syncLastOkAt", 0), coords[0], coords[1],
                     pr.getFloat("syncLat", 0), pr.getFloat("syncLon", 0),
@@ -335,18 +543,29 @@ public class PushReceiver extends BroadcastReceiver {
                 con.setDoOutput(true);
                 con.setRequestProperty("Content-Type", "application/json");
                 con.setRequestProperty("x-app-secret", token);
-                byte[] body = syncBody(coords[0], coords[1], token)
-                    .getBytes("UTF-8");
+                byte[] body = syncBodyFull(ctx, coords[0], coords[1],
+                    token).getBytes("UTF-8");
                 con.setFixedLengthStreamingMode(body.length);
                 OutputStream out = con.getOutputStream();
                 out.write(body);
                 out.close();
                 int rc = con.getResponseCode();
+                String resp = "";
                 try {
                     java.io.InputStream in = rc >= 400
                         ? con.getErrorStream() : con.getInputStream();
-                    if (in != null) { byte[] buf = new byte[1024];
-                        while (in.read(buf) > 0) {} in.close(); }
+                    if (in != null) {
+                        java.io.BufferedReader br =
+                            new java.io.BufferedReader(
+                                new java.io.InputStreamReader(in, "UTF-8"));
+                        StringBuilder rsb = new StringBuilder();
+                        String line;
+                        while ((line = br.readLine()) != null
+                                && rsb.length() < 4000)
+                            rsb.append(line);
+                        br.close();
+                        resp = rsb.toString();
+                    }
                 } catch (Exception ignored) {}
                 if (rc >= 200 && rc < 300) {
                     pr.edit().putLong("syncLastOkAt",
@@ -354,7 +573,19 @@ public class PushReceiver extends BroadcastReceiver {
                         .putFloat("syncLat", (float) coords[0])
                         .putFloat("syncLon", (float) coords[1])
                         .putInt("syncTokenHash", token.hashCode())
+                        .putString("syncSig", sig)
                         .remove("syncLastErr").apply();
+                    // Journal ack: expect
+                    // {"ok":true,"journalAckEpoch":<epoch>};
+                    // ackEpoch/journalAck:true also accepted.
+                    long ackEpoch = ServerWatch.jsonLong(resp,
+                        "journalAckEpoch");
+                    if (ackEpoch < 0)
+                        ackEpoch = ServerWatch.jsonLong(resp, "ackEpoch");
+                    if (ackEpoch < 0 && resp.contains(
+                            "\"journalAck\":true"))
+                        ackEpoch = Outage.epoch(ctx);
+                    Outage.onSyncResult(ctx, true, ackEpoch);
                     return true;
                 }
                 pr.edit().putLong("syncLastErrAt", System.currentTimeMillis())
@@ -535,32 +766,31 @@ public class PushReceiver extends BroadcastReceiver {
                     && serverSuppresses(prefs(ctx)
                         .getLong("lastControlAt", 0), now);
                 if (!staleControl && normType.equals("server_down")) {
-                    prefs(ctx).edit().putBoolean("serverDown", true)
-                        .putLong("serverDownAt", now)
-                        .putString("serverDownSource", "push")
+                    prefs(ctx).edit()
                         .putLong("serverControlAt",
                             pushTs > 0 ? pushTs : now).apply();
-                    AlwaysOnService.start(ctx);
+                    // v3.87: watchdog push = BACKUP at once, no
+                    // 20-min expiry; panel Always-on never auto.
+                    ServerWatch.confirmServerDown(ctx, "push");
                 } else if (!staleControl
                         && normType.equals("server_ok")) {
                     prefs(ctx).edit()
                         .putLong("serverControlAt",
                             pushTs > 0 ? pushTs : now).apply();
-                    // Do not stop on the push alone: verify health
-                    // (twice) first, so a false/stale ok cannot end
-                    // local alerts while the server is still down.
-                    // Emergency window: service loop ends it anyway.
+                    // Do not recover on the push alone: probe
+                    // health twice through the state machine, so
+                    // a false/stale ok cannot end local alerts
+                    // while the server is still down. Proven
+                    // healthy -> RECOVERING -> journal ack ->
+                    // NORMAL (dwell/flap rules in Outage).
                     final Context app = ctx.getApplicationContext();
                     new Thread(new Runnable() { public void run() {
-                        if (ServerWatch.serverHealthy(app)) {
-                            try { Thread.sleep(5000); }
-                            catch (Exception ignored) {}
-                            if (ServerWatch.serverHealthy(app)
-                                    && System.currentTimeMillis()
-                                        >= prefs(app).getLong(
-                                            "alwaysOnEmergencyUntil", 0))
-                                AlwaysOnService.stop(app);
-                        }
+                        ServerWatch.maybeProbe(app, "server-ok-push",
+                            true);
+                        try { Thread.sleep(30000); }
+                        catch (Exception ignored) {}
+                        ServerWatch.maybeProbe(app, "server-ok-push",
+                            true);
                     }}).start();
                 }
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
@@ -616,6 +846,9 @@ public class PushReceiver extends BroadcastReceiver {
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");
+            // v3.87 bundle identity: every key covered + eventId.
+            String bundleKeys = firstOf(intent, "keys", "alertKeys");
+            String eventId = firstOf(intent, "eventId", "event_id");
             // Alert type: explicit type wins; generic type=alert
             // falls back to tag, then to the alertId prefix.
             String serverType = normType;
@@ -632,8 +865,9 @@ public class PushReceiver extends BroadcastReceiver {
                 // alert for dedupe, but never post a blank alert.
                 // Control pushes (server_down/ok/test/sim) must not
                 // evict the weather-alert dedupe slot.
-                if (serverLocalKeys(serverType).length > 0)
-                    recordServerAlert(ctx, alertId, serverType, now, false);
+                if (bundleLocalKeys(bundleKeys, serverType).length > 0)
+                    recordServerAlert(ctx, alertId, serverType,
+                        bundleKeys, eventId, now, false);
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
                 return;
             }
@@ -646,6 +880,20 @@ public class PushReceiver extends BroadcastReceiver {
             if (alertId != null && alertId.length() > 0
                     && recentAlertSeen(pr, alertId, now)) {
                 pr.edit().putLong("fcmLastPushAt", now).apply();
+                return;
+            }
+            // v3.87 one sound per event: the local check already
+            // buzzed this exact event (same eventId, or every
+            // bundle key locally at >= sev within 2 h), so this
+            // push copy is recorded + acked, never buzzed again.
+            // A severity escalation still buzzes below.
+            String[] localKeys = bundleLocalKeys(bundleKeys, serverType);
+            if (localAlreadyBuzzed(pr, localKeys, eventId, sev, now)) {
+                recordServerAlert(ctx, alertId, serverType,
+                    bundleKeys, eventId, now, true);
+                pr.edit().putLong("fcmLastPushAt", now).apply();
+                try { PendingAlerts.ackStageAsync(ctx, alertId,
+                    "shown"); } catch (Exception ignored) {}
                 return;
             }
             pr.edit().putLong("fcmLastPushAt", now).apply();
@@ -669,7 +917,8 @@ public class PushReceiver extends BroadcastReceiver {
                 .apply(); } catch (Exception ignored) {}
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServer(ctx, alertId, serverType,
-                title, body, sev, pushCreatedAt, false);
+                bundleKeys, eventId, title, body, sev,
+                pushCreatedAt, false);
             android.os.PowerManager pm=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
             int shownNow = PendingAlerts.flushLocal(ctx, now, PendingAlerts.interactive(ctx));
             boolean delivered = (alertId != null && alertId.length() > 0)
@@ -678,9 +927,11 @@ public class PushReceiver extends BroadcastReceiver {
             // Suppression record even when blocked (server did
             // send it); delivered flag truthful.
             if (!delivered)
-                recordServerAlert(ctx, alertId, serverType, now, false);
+                recordServerAlert(ctx, alertId, serverType,
+                    bundleKeys, eventId, now, false);
             else if (alertId == null || alertId.length() == 0)
-                recordServerAlert(ctx, alertId, serverType, now, true);
+                recordServerAlert(ctx, alertId, serverType,
+                    bundleKeys, eventId, now, true);
         }
     }
 
@@ -720,6 +971,16 @@ public class PushReceiver extends BroadcastReceiver {
 
     static void recordServerAlert(Context ctx, String alertId,
             String serverType, long now, boolean delivered) {
+        recordServerAlert(ctx, alertId, serverType, null, null,
+            now, delivered);
+    }
+
+    // Records EVERY bundle key (not only the first) plus the
+    // eventId, so a local check minutes later suppresses each
+    // covered key and the same event never sounds twice.
+    static void recordServerAlert(Context ctx, String alertId,
+            String serverType, String bundleKeys, String eventId,
+            long now, boolean delivered) {
         SharedPreferences.Editor ed = prefs(ctx).edit();
         if (alertId != null && alertId.length() > 0) {
             ed.putString("serverAlertId", alertId);
@@ -744,8 +1005,16 @@ public class PushReceiver extends BroadcastReceiver {
         ed.putString("serverAlertType", serverType == null ? "" : serverType)
           .putLong("serverAlertAt", now)
           .putBoolean("serverAlertDelivered", delivered);
-        for (String key : serverLocalKeys(serverType))
+        for (String key : bundleLocalKeys(bundleKeys, serverType))
             ed.putLong("serverAlert_" + key, now);
+        // Event identity blocks re-queue only once delivered;
+        // a blocked first copy must stay retryable via pending.
+        if (delivered && eventId != null && eventId.length() > 0) {
+            ed.putString("serverEventIds", eventSetAdd(
+                prefs(ctx).getString("serverEventIds", ""),
+                eventId, now, 24));
+            ed.putString("serverEventId", eventId);
+        }
         ed.commit();
     }
 

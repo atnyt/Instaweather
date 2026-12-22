@@ -7,22 +7,24 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-// App-side server watch. v3.62 tri-state health fix: a fetch
-// exception / non-200 / unparseable body / no validated
-// internet is UNKNOWN, never "down" - one net blip must not
-// start Always-on or keep a stale serverDown flag alive.
-// Down is confirmed only by two server-reported stale-health
-// answers 45s apart with validated internet (v3.56 flag fix:
-// confirmed down records serverDown so revival agrees).
-// serverDown has a 20-minute TTL: without a fresh confirmed
-// reconfirmation it expires by itself. Healthy clears the
-// flag always, even inside an emergency window (the service
-// then runs on the emergency deadline alone, reason live).
-// Diagnostics (last health time/result/HTTP/error/ages/source)
-// are recorded so a screenshot proves what happened.
+// App-side server watch, v3.87: probes feed the Outage
+// 4-state machine (NORMAL/SUSPECT/BACKUP/RECOVERING). The old
+// UNKNOWN gap is fixed: an unreachable server is no longer
+// "decides nothing" - with internet proven through a
+// non-Cloudflare endpoint, 3 spaced failures confirm BACKUP
+// (Cloudflare/worker down while the phone net is fine). A
+// stale-health answer proves internet by itself. No validated
+// internet at all proves nothing and changes no streak.
+// The 20-minute serverDown expiry is gone: BACKUP ends only
+// on proven recovery + journal ack (see Outage), never on a
+// timer. Diagnostics stay recorded for screenshots.
 public class ServerWatch {
     static final String HEALTH_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/health";
+    // Non-Cloudflare internet proof: Google's tiny 204 endpoint.
+    // Only fetched when the server probe just failed.
+    static final String INTERNET_PROOF_URL =
+        "https://connectivitycheck.gstatic.com/generate_204";
     static final long THROTTLE_MS = 60 * 1000L;
     static final long BG_THROTTLE_MS = 12 * 60 * 1000L;
     static final long SERVER_DOWN_TTL_MS = 20 * 60 * 1000L;
@@ -30,6 +32,12 @@ public class ServerWatch {
     static final int HEALTHY = 0;
     static final int DOWN = 1;
     static final int UNKNOWN = 2;
+    // Probe results for Outage.onProbe.
+    static final int PROBE_HEALTHY = 0;
+    static final int PROBE_STALE = 1;
+    static final int PROBE_UNREACHABLE = 2;
+    static final int PROBE_NO_NET = 3;
+    static final int PROBE_UNKNOWN_BODY = 4;
     private static final java.util.concurrent.atomic.AtomicBoolean CHECKING =
         new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -38,9 +46,7 @@ public class ServerWatch {
             WeatherEngine.PREFS, Context.MODE_PRIVATE);
     }
 
-    // Pure tri-state decision (unit-tested). Only a 200 answer
-    // with stale ages is DOWN; unreachable/non-200/no ages is
-    // UNKNOWN, never down.
+    // Pure tri-state decision (unit-tested, legacy mapping).
     static int healthStatePure(boolean reachable, int httpCode,
             long heartbeatAgeSec, long lastRunAgeSec) {
         if (!reachable || httpCode != 200) return UNKNOWN;
@@ -48,6 +54,19 @@ public class ServerWatch {
         if (heartbeatAgeSec > 90) return DOWN;
         if (lastRunAgeSec > 720) return DOWN;
         return HEALTHY;
+    }
+
+    // Pure probe decision: stale ages = server up but its cron
+    // is dead (a failure); unreachable/non-200/no ages = failure
+    // of unknown side until internet is proven separately.
+    static int probeStatePure(boolean reachable, int httpCode,
+            long heartbeatAgeSec, long lastRunAgeSec) {
+        if (!reachable || httpCode != 200) return PROBE_UNREACHABLE;
+        if (heartbeatAgeSec < 0 && lastRunAgeSec < 0)
+            return PROBE_UNKNOWN_BODY;
+        if (heartbeatAgeSec > 90 || lastRunAgeSec > 720)
+            return PROBE_STALE;
+        return PROBE_HEALTHY;
     }
 
     // Legacy pure decision kept for old self-checks.
@@ -61,40 +80,41 @@ public class ServerWatch {
         return false;
     }
 
-    // Pure TTL decision (unit-tested): flag fresh only inside
-    // 20 min of its confirmation time.
+    // Legacy pure TTL decision kept for old self-checks. The
+    // live flag no longer expires (v3.87): isServerDown below
+    // reads the Outage state, not this TTL.
     static boolean serverDownFreshPure(boolean flag, long at, long now) {
         return flag && at > 0 && now >= at
             && now - at <= SERVER_DOWN_TTL_MS;
     }
 
-    // Fresh server-down truth; a stale flag is cleared here so
-    // no reader can keep it alive past the TTL.
+    // Server-down truth = BACKUP or RECOVERING, no expiry.
+    // Migration: a pre-v3.87 fresh serverDown flag with no
+    // outage state yet becomes BACKUP once, so an upgrade
+    // mid-outage never drops to NORMAL by itself.
     static boolean isServerDown(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        boolean fresh = serverDownFreshPure(
-            pr.getBoolean("serverDown", false),
-            pr.getLong("serverDownAt", 0), System.currentTimeMillis());
-        if (!fresh && pr.getBoolean("serverDown", false))
-            pr.edit().putBoolean("serverDown", false)
-                .putLong("alwaysOnServerUntil", 0).apply();
-        return fresh;
+        if (!pr.contains("outageState")
+                && pr.getBoolean("serverDown", false)
+                && serverDownFreshPure(true,
+                    pr.getLong("serverDownAt", 0),
+                    System.currentTimeMillis())) {
+            Outage.onWatchdogDown(ctx, "upgrade-migration");
+        }
+        return Outage.isBackup(ctx);
     }
 
     static void clearServerDown(Context ctx) {
+        // Recovery now goes through RECOVERING + journal ack;
+        // this only clears the legacy flag mirror.
         prefs(ctx).edit().putBoolean("serverDown", false)
             .putLong("alwaysOnServerUntil", 0).apply();
     }
 
-    // The ONLY renewal path: a fresh confirmed-down transition
-    // (two spaced DOWN answers, or a watchdog push handled in
-    // PushReceiver). Generic AlwaysOnService.start never renews
-    // the server deadline from a stale flag.
+    // Confirmed down (watchdog push / migration): straight to
+    // BACKUP. No panel Always-on auto-launch, as before.
     static void confirmServerDown(Context ctx, String source) {
-        long now = System.currentTimeMillis();
-        prefs(ctx).edit().putBoolean("serverDown", true)
-            .putLong("serverDownAt", now)
-            .putString("serverDownSource", source).apply();
+        Outage.onWatchdogDown(ctx, source);
         AlwaysOnService.startServerConfirmed(ctx);
     }
 
@@ -115,14 +135,16 @@ public class ServerWatch {
     }
 
     private static void recordDiag(Context ctx, String source,
-            int state, int http, String error, long hb, long run) {
+            int probe, int http, String error, long hb, long run) {
         try {
             prefs(ctx).edit()
                 .putLong("serverCheckAt", System.currentTimeMillis())
                 .putLong("serverHealthAt", System.currentTimeMillis())
                 .putString("serverHealthResult",
-                    state == HEALTHY ? "healthy"
-                        : state == DOWN ? "down" : "unknown")
+                    probe == PROBE_HEALTHY ? "healthy"
+                        : probe == PROBE_STALE ? "down"
+                        : probe == PROBE_NO_NET ? "no-net"
+                        : "unreachable")
                 .putInt("serverHealthHttp", http)
                 .putString("serverHealthError", error == null ? "" : error)
                 .putLong("serverHealthHeartbeatAge", hb)
@@ -132,14 +154,14 @@ public class ServerWatch {
         } catch (Exception ignored) {}
     }
 
-    // Blocking tri-state health fetch; call off the UI thread.
-    // Healthy clears serverDown always. Down/unknown here never
-    // set the flag: confirmation is evaluate()'s job.
-    static int healthState(Context ctx, String source) {
+    // Blocking probe; call off the UI thread. Does NOT move the
+    // state machine by itself: evaluate()/maybeProbe() feed the
+    // result to Outage.onProbe. Legacy healthState() wraps it.
+    static int probe(Context ctx, String source) {
         if (!NetJobService.hasValidatedInternet(ctx)) {
-            recordDiag(ctx, source, UNKNOWN, 0, "no validated internet",
-                -1, -1);
-            return UNKNOWN;
+            recordDiag(ctx, source, PROBE_NO_NET, 0,
+                "no validated internet", -1, -1);
+            return PROBE_NO_NET;
         }
         int http = 0;
         try {
@@ -150,9 +172,9 @@ public class ServerWatch {
                 con.setReadTimeout(8000);
                 http = con.getResponseCode();
                 if (http != 200) {
-                    recordDiag(ctx, source, UNKNOWN, http,
+                    recordDiag(ctx, source, PROBE_UNREACHABLE, http,
                         "http " + http, -1, -1);
-                    return UNKNOWN;
+                    return PROBE_UNREACHABLE;
                 }
                 BufferedReader r = new BufferedReader(
                     new InputStreamReader(con.getInputStream(), "UTF-8"));
@@ -164,52 +186,102 @@ public class ServerWatch {
                 String s = sb.toString();
                 long hb = jsonLong(s, "heartbeatAgeSec");
                 long run = jsonLong(s, "lastRunAgeSec");
-                int state = healthStatePure(true, http, hb, run);
+                int state = probeStatePure(true, http, hb, run);
                 recordDiag(ctx, source, state, http, "", hb, run);
-                if (state == HEALTHY) clearServerDown(ctx);
                 return state;
             } finally { con.disconnect(); }
         } catch (Exception e) {
-            recordDiag(ctx, source, UNKNOWN, http,
+            recordDiag(ctx, source, PROBE_UNREACHABLE, http,
                 e.getClass().getSimpleName(), -1, -1);
-            return UNKNOWN;
+            return PROBE_UNREACHABLE;
         }
     }
 
-    static boolean serverHealthy(Context ctx) {
-        return healthState(ctx, "verify") == HEALTHY;
+    // Internet proof through a non-Cloudflare endpoint, cached
+    // 60 s. True only on a real 204/200 answer.
+    static boolean internetProof(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long now = System.currentTimeMillis();
+        if (now - pr.getLong("internetProofAt", 0) < 60 * 1000L)
+            return pr.getBoolean("internetProofOk", false);
+        boolean ok = false;
+        try {
+            HttpURLConnection con = (HttpURLConnection)
+                new URL(INTERNET_PROOF_URL).openConnection();
+            try {
+                con.setConnectTimeout(4000);
+                con.setReadTimeout(5000);
+                int rc = con.getResponseCode();
+                ok = rc == 204 || rc == 200;
+            } finally { con.disconnect(); }
+        } catch (Exception ignored) {}
+        pr.edit().putLong("internetProofAt", now)
+            .putBoolean("internetProofOk", ok).apply();
+        return ok;
     }
 
-    // One full evaluation: DOWN needs a second DOWN 45s later
-    // (same blip cannot count twice); HEALTHY already cleared
-    // the flag, service stops after a second healthy and only
-    // with no emergency window; UNKNOWN decides nothing, the
-    // TTL expires any stale flag and a server-only Always-on
-    // then stops itself via shouldBeOn.
+    // Legacy tri-state wrapper for Always-on loop / server_ok
+    // verification. Healthy here no longer clears BACKUP by
+    // itself: recovery is Outage's job (dwell + journal ack).
+    static int healthState(Context ctx, String source) {
+        int p = probe(ctx, source);
+        return p == PROBE_HEALTHY ? HEALTHY
+            : p == PROBE_STALE ? DOWN : UNKNOWN;
+    }
+
+    static boolean serverHealthy(Context ctx) {
+        return probe(ctx, "verify") == PROBE_HEALTHY;
+    }
+
+    // Probe cadence by state: NORMAL 5 min (detection), SUSPECT
+    // 40 s (3 fails inside ~90-120 s), BACKUP/RECOVERING 60 s
+    // (recovery). Pure.
+    static long probeIntervalMsPure(int state) {
+        if (state == Outage.SUSPECT) return 45 * 1000L;
+        if (state == Outage.BACKUP || state == Outage.RECOVERING)
+            return 60 * 1000L;
+        return 5 * 60 * 1000L;
+    }
+
+    // One probe fed into the state machine. Internet proof is
+    // fetched only after a failure that does not prove it
+    // itself (stale/unknown-body answers already prove the
+    // phone can reach the internet).
+    static int evaluateOnce(Context ctx, String source) {
+        int p = probe(ctx, source);
+        boolean internetOk = p == PROBE_STALE
+            || p == PROBE_UNKNOWN_BODY
+            || (p == PROBE_UNREACHABLE && internetProof(ctx));
+        int after = Outage.onProbe(ctx, p, internetOk, source);
+        prefs(ctx).edit()
+            .putLong("outageLastProbeAt", System.currentTimeMillis())
+            .apply();
+        return after;
+    }
+
+    // Full evaluation for alarm/app-open wakes: in SUSPECT it
+    // keeps probing spaced 45 s inside this wake, so BACKUP
+    // confirmation does not depend on the listener surviving.
+    // Bounded: at most 3 probes. Healthy in BACKUP only counts
+    // toward recovery; the service stop stays with the
+    // emergency/manual windows as before.
     private static void evaluate(Context ctx, String source) {
-        int state = healthState(ctx, source);
-        SharedPreferences pr = prefs(ctx);
-        if (state == DOWN) {
+        int after = evaluateOnce(ctx, source);
+        int tries = 1;
+        while (tries < 3 && (after == Outage.SUSPECT
+                || (after == Outage.BACKUP
+                    && prefs(ctx).getInt("outageHealthyStreak", 0)
+                        == 1))) {
             try { Thread.sleep(CONFIRM_GAP_MS); }
             catch (InterruptedException e) { return; }
-            if (healthState(ctx, source) == DOWN)
-                confirmServerDown(ctx, source);
-        } else if (state == HEALTHY) {
+            after = evaluateOnce(ctx, source);
+            tries++;
+        }
+        if (after == Outage.NORMAL) {
+            SharedPreferences pr = prefs(ctx);
             if (pr.getBoolean("alwaysOn", false)
                     && System.currentTimeMillis() >= pr.getLong(
-                        "alwaysOnEmergencyUntil", 0)) {
-                try { Thread.sleep(5000); }
-                catch (InterruptedException e) { return; }
-                if (healthState(ctx, source) == HEALTHY
-                        && System.currentTimeMillis() >= prefs(ctx)
-                            .getLong("alwaysOnEmergencyUntil", 0))
-                    AlwaysOnService.stop(ctx);
-            }
-        } else {
-            // Unknown: expire stale flag; stop a server-only
-            // service whose window is no longer open.
-            if (!isServerDown(ctx)
-                    && pr.getBoolean("alwaysOn", false)
+                        "alwaysOnEmergencyUntil", 0)
                     && !AlwaysOnService.shouldBeOn(ctx))
                 AlwaysOnService.stop(ctx);
         }
@@ -219,14 +291,18 @@ public class ServerWatch {
         return lastBgMs <= 0 || nowMs - lastBgMs >= BG_THROTTLE_MS;
     }
 
+    // Background probe (alarm chain): cadence follows the
+    // state, not the old flat 12 min, so a Cloudflare outage
+    // is detected within ~5 min + confirm time even with the
+    // app closed and the listener dead.
     public static void backgroundHealthCheck(Context ctx) {
         final Context app = ctx.getApplicationContext();
         SharedPreferences pr = prefs(app);
         long now = System.currentTimeMillis();
-        isServerDown(app); // expire stale flag first
-        if (!bgHealthDue(now, pr.getLong("bgServerHealthAt", 0)))
+        isServerDown(app); // upgrade migration, if any
+        long interval = probeIntervalMsPure(Outage.state(app));
+        if (now - pr.getLong("bgServerHealthAt", 0) < interval)
             return;
-        if (!NetJobService.hasValidatedInternet(app)) return;
         if (!CHECKING.compareAndSet(false, true)) return;
         try {
             pr.edit().putLong("bgServerHealthAt", now).apply();
@@ -234,13 +310,41 @@ public class ServerWatch {
         } finally { CHECKING.set(false); }
     }
 
+    // Listener-tick probe: single probe, no sleeping; the
+    // streak lives in prefs so ticks 40-60 s apart confirm.
+    public static void maybeProbe(Context ctx, String source) {
+        maybeProbe(ctx, source, false);
+    }
+
+    public static void maybeProbe(Context ctx, String source,
+            boolean force) {
+        final Context app = ctx.getApplicationContext();
+        SharedPreferences pr = prefs(app);
+        long now = System.currentTimeMillis();
+        if (!force && now - pr.getLong("outageLastProbeAt", 0)
+                < probeIntervalMsPure(Outage.state(app)))
+            return;
+        if (!CHECKING.compareAndSet(false, true)) return;
+        try { evaluateOnce(app, source); }
+        finally { CHECKING.set(false); }
+    }
+
+    public static void maybeProbeAsync(final Context ctx,
+            final String source, final boolean force) {
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { public void run() {
+            try { maybeProbe(app, source, force); }
+            catch (Throwable ignored) {}
+        }}).start();
+    }
+
     public static void checkAsync(final Context ctx) {
         final Context app = ctx.getApplicationContext();
         SharedPreferences pr = prefs(app);
         long now = System.currentTimeMillis();
-        boolean alwaysOn = pr.getBoolean("alwaysOn", false);
-        boolean downKnown = isServerDown(app);
-        if (!alwaysOn && !downKnown
+        // App open: probe unless one just ran; in any non-NORMAL
+        // state always probe (recovery/confirm must not wait).
+        if (Outage.state(app) == Outage.NORMAL
                 && now - pr.getLong("serverCheckAt", 0) < THROTTLE_MS)
             return;
         if (!CHECKING.compareAndSet(false, true)) return;

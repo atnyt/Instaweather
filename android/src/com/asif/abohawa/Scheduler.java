@@ -24,8 +24,19 @@ public class Scheduler{
         boolean emerg=false;
         try{ emerg=EmergencyCoordinator.isWindowOpen(ctx); }
         catch(Exception e){}
-        return alarmIntervalMs(risk,
+        long iv=alarmIntervalMs(risk,
             ListenerProbeService.lowBattery(ctx),emerg);
+        // v3.87 SUSPECT/BACKUP/RECOVERING: app is primary or
+        // confirming, so the chain stays full speed (3 min,
+        // 5 low battery) even in calm weather. NORMAL keeps
+        // the adaptive cadence; the shadow gate inside the
+        // engine saves the fetch quota.
+        try{
+            if(Outage.fullSpeed(ctx))
+                iv=Math.min(iv,ListenerProbeService.lowBattery(ctx)
+                    ?5*60*1000L:3*60*1000L);
+        }catch(Exception e){}
+        return iv;
     }
     // Keep the existing cadence: opening the app must NOT push the next
     // check into the future every time. A stored trigger still ahead

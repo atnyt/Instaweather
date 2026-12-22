@@ -136,6 +136,10 @@ function newControl(down, simulate) {
 async function getOrCreateControl(env, down) {
   const type = down ? "server_down" : "server_ok";
   const now = Date.now();
+  // Stamp the current handover epoch so the app can ignore a
+  // stale control from an older epoch (v3.87).
+  const ho = await kvGet(env, "handover").catch(() => null);
+  const epoch = ho && ho.epoch != null ? ho.epoch : null;
   let reused = false;
   const { value } = await updateControl(env, cur => {
     if (cur && cur.type === type && !cur.ackedAt &&
@@ -144,7 +148,8 @@ async function getOrCreateControl(env, down) {
       return { ...cur, lastAttemptAt: now };
     }
     reused = false;
-    return { ...newControl(down, false), lastAttemptAt: now };
+    return { ...newControl(down, false), lastAttemptAt: now,
+      ...(epoch != null ? { epoch } : {}) };
   });
   return { control: value, reused };
 }
@@ -202,8 +207,11 @@ async function sendDirect(env, control) {
   const message = {
     token,
     data: { type: control.type, controlId: control.controlId,
-      alertId: control.controlId, title: control.title, body: control.body,
-      ts: String(control.ts) },
+      alertId: control.controlId, eventId: control.controlId,
+      title: control.title, body: control.body,
+      ts: String(control.ts),
+      ...(control.epoch != null
+        ? { epoch: String(control.epoch) } : {}) },
     android: { priority: control.type === "server_down" ? "HIGH" : "NORMAL",
       ttl: CONTROL_TTL, collapse_key: "control" },
   };
@@ -236,6 +244,7 @@ async function sendControl(env, control, reason, simulate) {
           "content-type": "application/json" },
         body: JSON.stringify({ reason, controlId: control.controlId,
           ts: control.ts, title: control.title, body: control.body,
+          ...(control.epoch != null ? { epoch: control.epoch } : {}),
           simulate: !!simulate }),
         signal: AbortSignal.timeout(10000),
       });
@@ -423,7 +432,17 @@ export default {
         (sync && sync.token && safeEq(header, sync.token));
       if (!authed)
         return Response.json({ ok: true, down: st ? !!st.down : null });
+      // Auth-only diagnostics (v3.87): state/epoch/last handover
+      // and synced place names only — never coordinates/token.
+      const ho = await kvGet(env, "handover");
+      const sy = await kvGet(env, "sync");
       return Response.json({ ok: true, ...(st || {}),
+        state: (ho && ho.state) || "NORMAL",
+        epoch: ho && ho.epoch != null ? ho.epoch : null,
+        lastHandoverAt: (ho && ho.lastHandoverAt) || null,
+        places: sy && Array.isArray(sy.places)
+          ? sy.places.map(p => ({ id: p.id, name: p.name })) : [],
+        locationOff: !!(sy && sy.locationOff),
         control: controlSummary(await kvGet(env, "control-last")),
         directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) });
     }
