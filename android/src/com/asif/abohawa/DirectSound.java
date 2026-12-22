@@ -76,6 +76,16 @@ public class DirectSound {
         if(playingSev<=0) return true;
         return newSev>=3&&playingSev<3;
     }
+    // Pure v3.80: phone mode naam, default system bojha jay.
+    static String ringerModeName(int mode){
+        if(mode==AudioManager.RINGER_MODE_SILENT)
+            return "silent";
+        if(mode==AudioManager.RINGER_MODE_VIBRATE)
+            return "vibrate";
+        if(mode==AudioManager.RINGER_MODE_NORMAL)
+            return "normal";
+        return "unknown";
+    }
     static String usageName(int sev){
         return sev>=3?"alarm":"notification";
     }
@@ -692,7 +702,7 @@ public class DirectSound {
                     :" (URI will be used for emergency)");
             }else
                 sb.append("\nEmergency sound: same as chosen sound (fallback)");
-            sb.append("\n").append(statusLine(app));
+            sb.append("\n").append(detailsLine(app));
             sb.append("\nPlayer: ").append(playerState());
             return sb.toString();
         }catch(Exception e){ return "Sound check failed"; }
@@ -731,7 +741,9 @@ public class DirectSound {
         }catch(Exception ignored){}
         return false;
     }
-    // Stop button / reset: stop player + vibration, clear status.
+    // Stop button / reset: stop player + vibration.
+    // v3.80 last play details history thake, screenshot-e
+    // karon bojha jay; stop-e muche fela hoy na.
     public static synchronized void stopAndReset(Context ctx){
         stopLocked();
         try{
@@ -739,14 +751,7 @@ public class DirectSound {
             Vibrator v=(Vibrator)app.getSystemService(
                 Context.VIBRATOR_SERVICE);
             if(v!=null) v.cancel();
-            app.getSharedPreferences(WeatherEngine.PREFS,
-                Context.MODE_PRIVATE).edit()
-                .remove("directPlayAt").remove("directResult")
-                .remove("directUsage").remove("directSource")
-                .remove("directVolume").remove("directMs")
-                .remove("directVolumePct").remove("directVolumeMax")
-                .remove("directCandidateError")
-                .remove("directChosenTitle").apply();
+            // Details history rakha holo (v3.80).
         }catch(Exception ignored){}
     }
     // Bundled tone ships as base64 text resource (repo push is
@@ -838,12 +843,27 @@ public class DirectSound {
             long t0,String source){
         try{
             long now=System.currentTimeMillis();
+            int max=-1; String mode="unknown";
+            try{
+                AudioManager am=(AudioManager)app.getSystemService(
+                    Context.AUDIO_SERVICE);
+                if(am!=null){
+                    max=am.getStreamMaxVolume(directStream(sev));
+                    mode=ringerModeName(am.getRingerMode());
+                }
+            }catch(Exception ignored){}
+            int pct=(vol>=0&&max>0)
+                ?Math.round(volumeFraction(vol,max)*100):-1;
             app.getSharedPreferences(WeatherEngine.PREFS,
                 Context.MODE_PRIVATE).edit()
                 .putLong("directPlayAt",now)
                 .putString("directUsage",usageName(sev))
                 .putString("directResult",result)
                 .putInt("directVolume",vol)
+                .putInt("directVolumeMax",max)
+                .putInt("directVolumePct",pct)
+                .putInt("directSev",sev)
+                .putString("directRingerMode",mode)
                 .putLong("directMs",now-t0)
                 .putString("directSource",source)
                 .apply();
@@ -900,8 +920,60 @@ public class DirectSound {
                 +" ("+pr.getInt("directVolumePct",-1)+"%)"
                 +" in "+pr.getLong("directMs",0)+"ms at "
                 +f.format(new java.util.Date(at))
+                +" mode="+pr.getString("directRingerMode","?")
                 +" chosen="+pr.getString("directChosenTitle","")
                 +" candErr="+pr.getString("directCandidateError","");
         }catch(Exception e){ return "Direct sound: unknown"; }
+    }
+
+    // v3.80 sound details, pending page-er moto: source,
+    // volume, phone silent/vibrate/normal, play time.
+    // Phone default system-i thake, app volume baray na.
+    public static String detailsLine(Context ctx){
+        try{
+            SharedPreferences pr=ctx.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            long at=pr.getLong("directPlayAt",0);
+            if(at<=0) return "Sound last play: not played yet"
+                +"\nPhone mode now: "+currentRingerMode(ctx)
+                +", phone default system";
+            java.text.SimpleDateFormat f=
+                new java.text.SimpleDateFormat("HH:mm:ss",
+                    java.util.Locale.US);
+            StringBuilder sb=new StringBuilder();
+            sb.append("Sound last play: ")
+              .append(f.format(new java.util.Date(at)))
+              .append(", sev").append(pr.getInt("directSev",0))
+              .append(" ").append(pr.getString("directUsage","?"))
+              .append(" ").append(pr.getString("directResult","?"))
+              .append(" in ").append(pr.getLong("directMs",0))
+              .append("ms");
+            sb.append("\nSound source: ")
+              .append(pr.getString("directSource","bundled"));
+            String chosen=pr.getString("directChosenTitle","");
+            if(chosen!=null&&chosen.length()>0)
+                sb.append(" (").append(chosen).append(")");
+            sb.append("\nSound volume: ")
+              .append(pr.getInt("directVolume",-1)).append("/")
+              .append(pr.getInt("directVolumeMax",-1))
+              .append(" (").append(pr.getInt("directVolumePct",-1))
+              .append("%), phone default, app baray na");
+            sb.append("\nPhone mode at play: ")
+              .append(pr.getString("directRingerMode","unknown"))
+              .append(", now: ").append(currentRingerMode(ctx));
+            String err=pr.getString("directCandidateError","");
+            if(err!=null&&err.length()>0)
+                sb.append("\nSound candidate error: ").append(err);
+            sb.append("\nPlayer: ").append(playerState());
+            return sb.toString();
+        }catch(Exception e){ return "Sound details: unknown"; }
+    }
+    static String currentRingerMode(Context ctx){
+        try{
+            AudioManager am=(AudioManager)ctx.getSystemService(
+                Context.AUDIO_SERVICE);
+            if(am!=null) return ringerModeName(am.getRingerMode());
+        }catch(Exception ignored){}
+        return "unknown";
     }
 }

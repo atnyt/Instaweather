@@ -812,6 +812,31 @@ public class SelfCheck{
         ok((Float)vf.invoke(null,7,7)==1.0f,"volume max follows system v3.69");
         ok(Math.abs((Float)vf.invoke(null,1,7)-1.0f/7)<0.001f,"volume low is quiet not max v3.69");
 
+        // v3.80 details pure tests: delay second, phone mode.
+        Class<?> et=Class.forName(
+            "com.asif.abohawa.EmergencyTest");
+        Method dsec=et.getDeclaredMethod("delaySec",
+            long.class,long.class);
+        dsec.setAccessible(true);
+        ok((Long)dsec.invoke(null,pt0,pt0+40000L)==40L,
+           "emergency delay +40s v3.80");
+        ok((Long)dsec.invoke(null,pt0,pt0)==0L,
+           "emergency delay on time v3.80");
+        ok((Long)dsec.invoke(null,0L,pt0)==0L,
+           "emergency delay no due v3.80");
+        Method rmn=ds.getDeclaredMethod("ringerModeName",
+            int.class);
+        rmn.setAccessible(true);
+        ok("silent".equals(rmn.invoke(null,
+            android.media.AudioManager.RINGER_MODE_SILENT)),
+           "sound mode silent v3.80");
+        ok("vibrate".equals(rmn.invoke(null,
+            android.media.AudioManager.RINGER_MODE_VIBRATE)),
+           "sound mode vibrate v3.80");
+        ok("normal".equals(rmn.invoke(null,
+            android.media.AudioManager.RINGER_MODE_NORMAL)),
+           "sound mode normal v3.80");
+
         // v3.72 emergency coordinator pure tests.
         Class<?> ec=Class.forName(
             "com.asif.abohawa.EmergencyCoordinator");

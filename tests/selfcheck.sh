@@ -659,4 +659,10 @@ grep -qF 'EmergencyTest.ensureDelayWindow' android/src/com/asif/abohawa/PendingA
 grep -qF 'EmergencyTest.ensureDelayWindow' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.79 reconnect rearm"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.79 wake lock delayed tick exact due"
+# v3.80 emergency + sound details status
+for pat in 'delaySec' 'emergTestLastDueAt' 'emergTestScheduledAt' 'Listener heartbeat:' 'DirectSound.detailsLine' 'phone default system'; do grep -qF "$pat" android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.80 emergency details $pat"; exit 1; }; done
+for pat in 'ringerModeName' 'detailsLine' 'directRingerMode' 'Sound last play:' 'Sound source:' 'Sound volume:' 'Phone mode at play:'; do grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.80 sound details $pat"; exit 1; }; done
+grep -qF 'details status background' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.80 async details"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.80 emergency sound details status"
 echo "ALL_SELFCHECKS_OK"

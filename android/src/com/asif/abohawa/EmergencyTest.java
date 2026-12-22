@@ -36,6 +36,11 @@ public class EmergencyTest {
         if (due <= now) return 0;
         return Math.min(TICK_MS, due - now);
     }
+    // Pure v3.80: fired-due delay second-e, round kore.
+    static long delaySec(long due, long fired) {
+        if (due <= 0 || fired <= 0) return 0;
+        return Math.round((fired - due) / 1000.0);
+    }
     static long wakeHoldMs(long now, long due) {
         return Math.max(0, due - now) + 75 * 1000L;
     }
@@ -80,7 +85,8 @@ public class EmergencyTest {
         try {
             prefs(app).edit()
                 .putBoolean("emergTestWakeLockHeld", false)
-                .putLong("emergTestWakeLockUntil", 0).apply();
+                .putLong("emergTestWakeLockReleasedAt",
+                    System.currentTimeMillis()).apply();
         } catch (Exception ignored) {}
     }
     static synchronized void startDelayTicker(final Context app) {
@@ -163,6 +169,8 @@ public class EmergencyTest {
             .putString("emergTestStatus", "running")
             .putLong("emergTestStartedAt", now)
             .putLong("emergTestDueAt", 0)
+            .putLong("emergTestLastDueAt", now)
+            .putLong("emergTestScheduledAt", now)
             .putLong("emergTestFiredAt", now)
             .putString("emergTestFiredSource", "manual")
             .commit();
@@ -182,6 +190,10 @@ public class EmergencyTest {
             .putString("emergTestId", id)
             .putString("emergTestStatus", "scheduled")
             .putLong("emergTestDueAt", due)
+            .putLong("emergTestLastDueAt", due)
+            .putLong("emergTestScheduledAt", now)
+            .putLong("emergTestFiredAt", 0)
+            .putString("emergTestFiredSource", "")
             .commit();
         // v3.78 listener tick primary, staggered exact alarm
         // backup due/+15s/+45s same canonical ID.
@@ -270,7 +282,9 @@ public class EmergencyTest {
         if (!"scheduled".equals(pr.getString("emergTestStatus","")))
             return;
         long now = System.currentTimeMillis();
+        long dueAt = pr.getLong("emergTestDueAt", 0);
         pr.edit().putBoolean("emergTestOn", true)
+            .putLong("emergTestLastDueAt", dueAt)
             .putString("emergTestStatus", "running")
             .putLong("emergTestStartedAt", now)
             .putLong("emergTestFiredAt", now)
@@ -313,29 +327,82 @@ public class EmergencyTest {
         EmergencyCoordinator.clearIfTest(app, id);
     }
 
+    // v3.80 details status, pending page-er moto: due,
+    // fired, delay second, wake lock, listener heartbeat,
+    // kon path-e fire, sound source/volume/silent/play time.
+    // Sob phone default system, volume app baray na.
     public static String statusLine(Context ctx) {
         SharedPreferences pr = prefs(ctx);
         String st = pr.getString("emergTestStatus", "");
         SimpleDateFormat tf = new SimpleDateFormat("HH:mm:ss",
             Locale.US);
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
         if (isOn(ctx) && "running".equals(st))
-            return "Emergency test: RUNNING since " + tf.format(
-                new Date(pr.getLong("emergTestStartedAt", 0)))
-                + " fired via " + pr.getString(
-                    "emergTestFiredSource", "manual")
-                + " - OFF korlei sabhabik";
+            sb.append("Emergency test: RUNNING since ")
+              .append(tf.format(new Date(
+                  pr.getLong("emergTestStartedAt", 0))))
+              .append(" - OFF korlei sabhabik");
+        else if (isScheduled(ctx))
+            sb.append("Emergency test: scheduled, "
+                + "remove + lock koro");
+        else if ("stopped".equals(st))
+            sb.append("Emergency test: stopped - sabhabik");
+        else if ("failed".equals(st))
+            sb.append("Emergency test: failed - "
+                + "exact alarm allow koro");
+        else sb.append("Emergency test: off - sabhabik");
+        long schedAt = pr.getLong("emergTestScheduledAt", 0);
+        long due = pr.getLong("emergTestDueAt", 0);
+        if (due <= 0) due = pr.getLong("emergTestLastDueAt", 0);
+        sb.append("\nScheduled: ").append(schedAt > 0
+            ? tf.format(new Date(schedAt)) : "-");
+        sb.append("\nDue: ").append(due > 0
+            ? tf.format(new Date(due)) : "-");
         if (isScheduled(ctx))
-            return "Emergency test: scheduled " + tf.format(
-                new Date(pr.getLong("emergTestDueAt", 0)))
-                + (pr.getBoolean("emergTestWakeLockHeld", false)
-                    && pr.getLong("emergTestWakeLockUntil", 0)
-                        > System.currentTimeMillis()
-                    ? ", wake lock held" : ", wake lock re-arming")
-                + " - remove + lock koro";
-        if ("stopped".equals(st))
-            return "Emergency test: stopped - sabhabik";
-        if ("failed".equals(st))
-            return "Emergency test: failed - exact alarm allow koro";
-        return "Emergency test: off - sabhabik";
+            sb.append(" (").append(Math.max(0,
+                (due - now + 999) / 1000)).append("s baki)");
+        long fired = pr.getLong("emergTestFiredAt", 0);
+        String src = pr.getString("emergTestFiredSource", "");
+        sb.append("\nFired: ").append(fired > 0
+            ? tf.format(new Date(fired)) : "not yet");
+        if (fired > 0) {
+            sb.append(" via ").append(src.length() > 0
+                ? src : "?");
+            long d = delaySec(due, fired);
+            sb.append(", delay ").append(d > 0
+                ? "+" + d + "s late"
+                : d < 0 ? d + "s early" : "on time");
+        }
+        boolean wlHeld = pr.getBoolean(
+            "emergTestWakeLockHeld", false)
+            && pr.getLong("emergTestWakeLockUntil", 0) > now;
+        long wlAt = pr.getLong("emergTestWakeLockAt", 0);
+        long wlUntil = pr.getLong("emergTestWakeLockUntil", 0);
+        long wlRel = pr.getLong(
+            "emergTestWakeLockReleasedAt", 0);
+        sb.append("\nWake lock: ").append(wlHeld
+            ? "wake lock held until "
+                + tf.format(new Date(wlUntil))
+            : "not held");
+        if (wlAt > 0) sb.append(", acquired ")
+            .append(tf.format(new Date(wlAt)));
+        if (!wlHeld && wlRel > 0) sb.append(", released ")
+            .append(tf.format(new Date(wlRel)));
+        long hb = pr.getLong("listenerHeartbeatAt", 0);
+        sb.append("\nListener heartbeat: ");
+        if (hb > 0) sb.append(Math.max(0, (now - hb) / 1000))
+            .append("s ago, count ")
+            .append(pr.getLong("listenerHeartbeatCount", 0))
+            .append(", max gap ")
+            .append(pr.getLong("listenerMaxGapMs", 0) / 1000)
+            .append("s");
+        else sb.append("none yet");
+        sb.append("\nEmergency min volume: ")
+          .append(pr.getBoolean("emergMinVolume", false)
+              ? "ON (tomar choice)" : "OFF")
+          .append(", phone default system");
+        sb.append("\n").append(DirectSound.detailsLine(ctx));
+        return sb.toString();
     }
 }

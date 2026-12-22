@@ -799,9 +799,18 @@ public class MainActivity extends Activity{
             emergTestLabel.setText(EmergencyTest.isOn(this)
                 ? "Emergency test: ON - tap to turn OFF"
                 : "Emergency test: OFF - tap to turn ON");
-        if(emergTestStatusTv!=null)
-            emergTestStatusTv.setText(
-                EmergencyTest.statusLine(this));
+        if(emergTestStatusTv!=null){
+            // v3.80 details status background-e compute,
+            // pending page-er moto screen atke na.
+            new Thread(new Runnable(){public void run(){
+                final String txt=
+                    EmergencyTest.statusLine(MainActivity.this);
+                runOnUiThread(new Runnable(){public void run(){
+                    if(emergTestStatusTv!=null)
+                        emergTestStatusTv.setText(txt);
+                }});
+            }}).start();
+        }
         boolean ge=emergBase||EmergencyTest.graphEmergency(this);
         if(ringView!=null) ringView.setEmergency(ge);
         // v3.78 EMERGENCY pill instant update, refresh chara.
@@ -1718,6 +1727,7 @@ public class MainActivity extends Activity{
         emergBox.addView(menuDivider());
         emergTestStatusTv=tv(EmergencyTest.statusLine(this),12,SUB,1);
         emergTestStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        emergTestStatusTv.setLineSpacing(dp(4),1f);
         emergBox.addView(emergTestStatusTv);
         emergBox.addView(menuDivider());
         emergBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
