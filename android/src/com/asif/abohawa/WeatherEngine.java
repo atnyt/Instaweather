@@ -791,19 +791,25 @@ public class WeatherEngine {
     }
     public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev){
         try{
-        if(Build.VERSION.SDK_INT>=33
-           && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
-            return false;
         boolean emerg=sev>=3;
         ensureDirectChannels(ctx);
         if(emerg) ensureEmergencyChannel(ctx); else ensureChannel(ctx);
         NotificationManager nm0=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if(nm0==null||!nm0.areNotificationsEnabled()) return false;
         String directId=emerg?EMERGENCY_DIRECT_CHANNEL:DIRECT_CHANNEL;
-        if(Build.VERSION.SDK_INT>=26){
+        // v3.72 sev3 sound notification permission theke
+        // alada: notification blocked/channel namano thakleo
+        // emergency sound+vibration bajbe, status-e sotorkota.
+        boolean notifBlocked=nm0==null
+            ||!nm0.areNotificationsEnabled()
+            ||(Build.VERSION.SDK_INT>=33
+               &&ctx.checkSelfPermission(android.Manifest
+                   .permission.POST_NOTIFICATIONS)
+                   !=PackageManager.PERMISSION_GRANTED);
+        if(!notifBlocked&&Build.VERSION.SDK_INT>=26){
             NotificationChannel ch0=nm0.getNotificationChannel(directId);
             if(ch0!=null&&ch0.getImportance()
-                <NotificationManager.IMPORTANCE_DEFAULT) return false;
+                <NotificationManager.IMPORTANCE_DEFAULT)
+                notifBlocked=true;
         }
         long nowMs=System.currentTimeMillis();
         String hash=alertHash(title,body);
@@ -812,8 +818,22 @@ public class WeatherEngine {
                 pr.getString("lastNotifyHash",""),
                 pr.getLong("lastNotifyAt",0),hash,nowMs))
             return true; // already buzzed once, duplicate sunno
+        if(notifBlocked){
+            if(!emerg) return false;
+            EmergencyCoordinator.onSev3(ctx,hash,"blocked-notif");
+            pr.edit().putString("emergNotifBlockedAt",
+                String.valueOf(nowMs)).apply();
+            boolean ok=DirectSound.play(ctx,sev);
+            pr.edit().putString("lastNotifyHash",hash)
+                .putLong("lastNotifyAt",nowMs).apply();
+            return ok;
+        }
+        // v3.72 central sev3 window: sob path (push/local/
+        // pending-prefetch/offline queue) ekhanei ashe.
+        if(emerg) EmergencyCoordinator.onSev3(ctx,hash,"notify");
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if(emerg) i.putExtra("emergency_ack",true);
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         // v3.65 direct sound first, same moment as post. Only
         // definite failure falls back to old sounding channel,
@@ -835,6 +855,16 @@ public class WeatherEngine {
          .setVisibility(Notification.VISIBILITY_PUBLIC)
          .setWhen(nowMs)
          .setShowWhen(true);
+        if(emerg){
+            // Stop action: sound thame, monitoring chole.
+            Intent stopI=new Intent(ctx,AlarmReceiver.class);
+            stopI.setAction(EmergencyCoordinator.ACTION_STOP);
+            PendingIntent stopPi=PendingIntent.getBroadcast(ctx,
+                id+50000,stopI,PendingIntent.FLAG_UPDATE_CURRENT
+                |PendingIntent.FLAG_IMMUTABLE);
+            b.addAction(android.R.drawable.ic_media_pause,
+                "Stop",stopPi);
+        }
         if(!directOk){
             Uri sound=RingtoneManager.getDefaultUri(emerg
                 ?RingtoneManager.TYPE_ALARM:RingtoneManager.TYPE_NOTIFICATION);
@@ -2341,7 +2371,7 @@ public class WeatherEngine {
                 // and the dedupe timestamps below are not burned
                 // when undelivered, so the alert can still fire.
                 if(anyEmerg){
-                    try{ AlwaysOnService.start(ctx,"emergency"); }
+                    try{ EmergencyCoordinator.onSev3(ctx,alertHash(anyEmerg?"Emergency":"Weather suddenly changed",body.toString()),"local"); }
                     catch(Exception ignored){}
                 }
             }

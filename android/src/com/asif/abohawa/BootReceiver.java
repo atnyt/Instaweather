@@ -4,6 +4,7 @@ import android.os.PowerManager;
 public class BootReceiver extends BroadcastReceiver{
     public void onReceive(Context ctx,Intent intent){
         PendingAlerts.ensureRegistered(ctx);
+        try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         String action=intent!=null?intent.getAction():null;
         if(!Intent.ACTION_BOOT_COMPLETED.equals(action)
            &&!"android.intent.action.MY_PACKAGE_REPLACED".equals(action)) return;

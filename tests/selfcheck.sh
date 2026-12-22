@@ -258,7 +258,7 @@ grep -q 'Always-on: ON' android/src/com/asif/abohawa/MainActivity.java \
 echo "PASS always-on/heartbeat v3.39 wiring present"
 
 # v3.40 emergency auto-on + DO heartbeat 20s/watchdog 10s/90s.
-grep -q 'start(ctx, "emergency")' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL emergency auto-on missing"; exit 1; }
+grep -q "EmergencyCoordinator.onSev3" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL emergency listener auto-on missing v3.72"; exit 1; }
 grep -q 'alwaysOnEmergencyUntil' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL emergency window missing"; exit 1; }
 grep -q 'loopMs' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL low-battery loop missing"; exit 1; }
 grep -q 'Date.now() + 20000' server-push/worker/src/index.js || { echo "FAIL heartbeat 20s missing"; exit 1; }
@@ -483,7 +483,7 @@ if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock p
 echo "PASS smooth v3.60 wiring present, no WifiLock"
 # Always-on auto-off v3.61 wiring: hard deadline, no revival
 # beyond window, heartbeat/loop/onStart gates, truthful status.
-for pat in 'alwaysOnUntil' 'windowOpen' 'ensureDeadline' 'WINDOW_MS = 60' 'no revival beyond the deadline' 'auto-off at deadline even if the loop' 'started past the deadline' 'sleep never crosses the hard'; do
+for pat in 'alwaysOnUntil' 'windowOpen' 'ensureDeadline' 'WINDOW_MS = 60' 'automatic revival panel na' 'auto-off at deadline even if the loop' 'started past the deadline' 'sleep never crosses the hard'; do
   grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.61 always-on missing: $pat"; exit 1; }
 done
 for pat in 'Always-on reason: ' 'auto-off at ' 'window ended - auto-off in progress'; do
@@ -497,7 +497,7 @@ echo "PASS always-on auto-off v3.61 wiring present, no WifiLock"
 for pat in 'healthStatePure' 'SERVER_DOWN_TTL_MS = 20' 'CONFIRM_GAP_MS = 45' 'serverDownFreshPure' 'isServerDown' 'confirmServerDown' 'serverHealthResult' 'serverDownSource' 'no validated internet'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.62 serverwatch missing: $pat"; exit 1; }
 done
-for pat in 'alwaysOnServerUntil' 'startServerConfirmed' 'liveReason' 'migrationServerUntilPure' 'syncUntil' 'never grants a fresh 60 min from a stale'; do
+for pat in 'alwaysOnServerUntil' 'startServerConfirmed' 'liveReason' 'migrationServerUntilPure' 'syncUntil' 'panel Always-on automatic bad'; do
   grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.62 always-on missing: $pat"; exit 1; }
 done
 for pat in 'Server health: ' 'Server down: ' 'liveReason(this)'; do
@@ -606,4 +606,9 @@ for pat in 'sysScreenOffSound' 'Screen-off sound' 'prefetchHold' 'releaseHeldAsy
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.71 screen-off sound toggle, no WifiLock"
+for pat in 'EmergencyCoordinator' 'emergWakeLock' 'setWakeMode' 'ACTION_STOP' 'minVolumeTarget' 'dndStatusLine' 'maybeRebind' 'requestRebind' 'manualOrTestOpen' 'maybeEmergencyHealth' 'emergMinVolume' 'heartbeatStalePure'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.72 emergency missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.72 emergency listener stack, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

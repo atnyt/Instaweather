@@ -604,7 +604,9 @@ public class PendingAlerts {
                     if (holdEligible(sev,
                             a.optBoolean("hold", false),
                             screenOn, queuedAt, now,
-                            screenOffSoundOn(app))) claim.add(a);
+                            screenOffSoundOn(app)
+                                || EmergencyCoordinator
+                                    .isWindowOpen(app))) claim.add(a);
                     else keep.put(a);
                 }
                 if (claim.isEmpty()) {

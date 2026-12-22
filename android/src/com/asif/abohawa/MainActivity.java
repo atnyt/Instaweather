@@ -308,6 +308,11 @@ public class MainActivity extends Activity{
         else PushReceiver.syncAsync(this,false,false); // app open -> server
         requestPerms();
         Scheduler.schedule(this);
+        // v3.72 tap emergency notification: sound thame.
+        try{ if(getIntent()!=null&&getIntent()
+                .getBooleanExtra("emergency_ack",false))
+            EmergencyCoordinator.ack(this,"tap"); }catch(Exception e){}
+        try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
 
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BLACK));
         getWindow().setStatusBarColor(BLACK);
@@ -432,6 +437,7 @@ public class MainActivity extends Activity{
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
         PendingAlerts.ensureRegistered(this);
+        try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
         PendingAlerts.flushAsync(this,"app open"); // pending + new
         PushReceiver.syncAsync(this,false,false); // app open -> server
         ServerWatch.checkAsync(this); // app open -> server health, Always-on auto
@@ -1602,6 +1608,16 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         actionBox.addView(toggleRow("Screen-off sound","sysScreenOffSound"));
         actionBox.addView(menuDivider());
+        actionBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("DND access settings",new View.OnClickListener(){
+            public void onClick(View v){
+                try{ startActivity(new Intent(
+                    android.provider.Settings
+                    .ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); }
+                catch(Exception e){ showPopup("DND settings khula gelo na"); }
+            }}));
+        actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Self-test",new View.OnClickListener(){
             public void onClick(View v){ openSelfTest(); }}));
         actionBox.addView(menuDivider());
@@ -2227,6 +2243,7 @@ public class MainActivity extends Activity{
                 || pr.getBoolean("alwaysOn",false)
             ? "\nAlways-on: starting/stale"+aoBeatTxt
             : "\nAlways-on: off (normal)";
+        ao+="\n"+EmergencyCoordinator.statusLine(this);
         ao+=bgTestResultText(pr);
         ao+=alarmTestResultText(pr);
         if(pr.getString("fcmToken","").length()>0){

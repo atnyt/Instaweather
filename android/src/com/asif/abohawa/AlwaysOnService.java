@@ -64,49 +64,38 @@ public class AlwaysOnService extends Service {
     private BroadcastReceiver screenReceiver;
 
     public static void start(Context ctx) { start(ctx, "server"); }
-    public static void start(Context ctx, String reason) {
+    // v3.72 panel Always-on automatic bad: emergency/server
+    // automatic pothe panel service kokhonoi launch hobe na.
+    // Emergency listener coordinator-e, server-down listener
+    // health-e chole. Manual/test dormant rollback thake.
+    static boolean manualOrTestOpen(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        long now = System.currentTimeMillis();
-        // v3.62 separate deadlines: emergency start renews only
-        // the emergency window, never the server deadline; a
-        // server start never grants a fresh 60 min from a stale
-        // flag (capped at serverDownAt + 60 min). Renewal is
-        // only startServerConfirmed() on fresh confirmation.
-        if ("emergency".equals(reason)) {
-            long emerg = now + WINDOW_MS;
-            pr.edit().putLong("alwaysOnEmergencyUntil", emerg).apply();
-            syncUntil(ctx);
-            pr.edit().putString("alwaysOnReason", liveReason(ctx)).apply();
-            launch(ctx);
-            return;
+        String r = pr.getString("alwaysOnReason", "");
+        return ("manual".equals(r) || "test".equals(r))
+            && pr.getLong("alwaysOnEmergencyUntil", 0)
+                > System.currentTimeMillis();
+    }
+    public static void start(Context ctx, String reason) {
+        if ("emergency".equals(reason))
+            EmergencyCoordinator.onSev3(ctx, "", "alwayson-redirect");
+        if (!manualOrTestOpen(ctx)) {
+            // Automatic window prefs porishkar: stale shouldBeOn
+            // jeno bar bar revival/panel na chay.
+            prefs(ctx).edit()
+                .putLong("alwaysOnServerUntil", 0)
+                .putLong("alwaysOnUntil", 0).apply();
+            stop(ctx);
         }
-        if (!ServerWatch.isServerDown(ctx)) {
-            // Stale/unknown down state: no server window. An
-            // open emergency window still revives.
-            syncUntil(ctx);
-            if (pr.getLong("alwaysOnEmergencyUntil", 0) > now) launch(ctx);
-            else stop(ctx);
-            return;
-        }
-        long cap = pr.getLong("serverDownAt", now) + WINDOW_MS;
-        long serverUntil = pr.getLong("alwaysOnServerUntil", 0);
-        if (serverUntil <= 0 || serverUntil > cap) serverUntil = cap;
-        pr.edit().putLong("alwaysOnServerUntil", serverUntil).apply();
-        syncUntil(ctx);
-        pr.edit().putString("alwaysOnReason", liveReason(ctx)).apply();
-        launch(ctx);
     }
 
-    // Fresh confirmed-down transition only (ServerWatch two
-    // spaced DOWN answers): the one place the server deadline
-    // renews to now + 60 min.
+    // Fresh confirmed-down: panel na, listener health dayitto.
     public static void startServerConfirmed(Context ctx) {
-        SharedPreferences pr = prefs(ctx);
-        long serverUntil = System.currentTimeMillis() + WINDOW_MS;
-        pr.edit().putLong("alwaysOnServerUntil", serverUntil)
-            .putString("alwaysOnReason", "server").apply();
-        syncUntil(ctx);
-        launch(ctx);
+        if (!manualOrTestOpen(ctx)) {
+            prefs(ctx).edit()
+                .putLong("alwaysOnServerUntil", 0)
+                .putLong("alwaysOnUntil", 0).apply();
+            stop(ctx);
+        }
     }
 
     // alwaysOnUntil stays as the display/back-compat deadline:
@@ -190,9 +179,13 @@ public class AlwaysOnService extends Service {
     // would make the bounded 60-min emergency window endless,
     // because the 3-minute alarm chain revives forever.
     public static void revive(Context ctx) {
-        // v3.61: no revival beyond the deadline. Past it, clear
-        // the flag and stop any zombie service instead.
-        if (!shouldBeOn(ctx)) { stop(ctx); return; }
+        // v3.72: automatic revival panel na. Shudhu manual/test
+        // window khola thakle dormant rollback service jagbe.
+        // Listener self-heal prottek wake-e try hoy, jate hut
+        // kore bondho kahini na shunte hoy.
+        try { EmergencyCoordinator.maybeRebind(ctx); }
+        catch (Exception ignored) {}
+        if (!manualOrTestOpen(ctx)) { stop(ctx); return; }
         launch(ctx);
     }
 
@@ -212,6 +205,15 @@ public class AlwaysOnService extends Service {
     // flag is capped at serverDownAt + 60 min.
     static void ensureDeadline(Context ctx) {
         SharedPreferences pr = prefs(ctx);
+        // v3.72 automatic panel bad: server window migrate/
+        // revive hobe na, listener-i dayitto.
+        if (!manualOrTestOpen(ctx)) {
+            if (pr.getLong("alwaysOnServerUntil", 0) != 0
+                    || pr.getLong("alwaysOnUntil", 0) != 0)
+                pr.edit().putLong("alwaysOnServerUntil", 0)
+                    .putLong("alwaysOnUntil", 0).apply();
+            return;
+        }
         boolean fresh = ServerWatch.isServerDown(ctx);
         if (fresh && pr.getLong("alwaysOnServerUntil", 0) <= 0) {
             long serverUntil = migrationServerUntilPure(true,
@@ -226,12 +228,8 @@ public class AlwaysOnService extends Service {
     // Should Always-on be running right now? Emergency window
     // open, or fresh server-down inside its own deadline.
     static boolean shouldBeOn(Context ctx) {
-        ensureDeadline(ctx);
-        SharedPreferences pr = prefs(ctx);
-        long now = System.currentTimeMillis();
-        return pr.getLong("alwaysOnEmergencyUntil", 0) > now
-            || (ServerWatch.isServerDown(ctx)
-                && pr.getLong("alwaysOnServerUntil", 0) > now);
+        // v3.72 shudhu manual/test panel window.
+        return manualOrTestOpen(ctx);
     }
 
     // Truth for Safe/Self-test: really ON only when the service

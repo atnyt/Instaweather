@@ -597,7 +597,7 @@ public class PushReceiver extends BroadcastReceiver {
             try { sev = Integer.parseInt(sevS == null ? "0" : sevS); }
             catch (Exception ignored) {}
             if (sev >= 3 && !normType.equals("sim"))
-                AlwaysOnService.start(ctx, "emergency");
+                EmergencyCoordinator.onSev3(ctx, firstOf(intent, "alertId", "alert_id", "id"), "push");
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");

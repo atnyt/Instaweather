@@ -5,7 +5,14 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 public class AlarmReceiver extends BroadcastReceiver{
     public void onReceive(Context ctx,Intent intent){
+        // v3.72 emergency Stop action: sound thame, monitoring chole.
+        if(intent!=null&&EmergencyCoordinator.ACTION_STOP
+                .equals(intent.getAction())){
+            EmergencyCoordinator.ack(ctx,"stop-action");
+            return;
+        }
         PendingAlerts.ensureRegistered(ctx);
+        try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
         final boolean bgFinal=intent!=null && (intent.getBooleanExtra("bgtest_final",false)

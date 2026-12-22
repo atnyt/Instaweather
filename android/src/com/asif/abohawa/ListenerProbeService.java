@@ -117,6 +117,7 @@ public class ListenerProbeService extends NotificationListenerService {
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
+        rebindAttempts = 0;
         final Context app = getApplicationContext();
         prefs(app).edit()
             .putLong("listenerConnectedAt",
@@ -154,9 +155,35 @@ public class ListenerProbeService extends NotificationListenerService {
         startHeartbeat(app);
     }
 
+    private int rebindAttempts = 0;
     @Override public void onListenerDisconnected() {
         super.onListenerDisconnected();
         beating = false;
+        // v3.72 death self-heal: backoff diye rebind chao,
+        // hut kore bondho thakbe na. Grant na thakle na.
+        try {
+            final Context app = getApplicationContext();
+            if (isGranted(app)) {
+                rebindAttempts++;
+                long delay = Math.min(5 * 60 * 1000L,
+                    5000L << Math.min(6, rebindAttempts - 1));
+                prefs(app).edit()
+                    .putLong("listenerRebindAt",
+                        System.currentTimeMillis())
+                    .putLong("listenerRebindCount",
+                        prefs(app).getLong(
+                            "listenerRebindCount", 0) + 1)
+                    .apply();
+                handler.postDelayed(new Runnable() {
+                    public void run() {
+                        try {
+                            if (android.os.Build.VERSION.SDK_INT >= 24)
+                                requestRebind(new ComponentName(app,
+                                    ListenerProbeService.class));
+                        } catch (Exception ignored) {}
+                    }}, delay);
+            }
+        } catch (Exception ignored) {}
         try {
             prefs(getApplicationContext()).edit()
                 .putLong("listenerDisconnectedAt",
@@ -184,15 +211,73 @@ public class ListenerProbeService extends NotificationListenerService {
                     .putLong("listenerMaxGapMs",
                         Math.max(maxGap, gap)).apply();
             } catch (Exception ignored) {}
+            EmergencyCoordinator.checkSoundDeadline(app);
+            maybeEmergencyHealth(app);
             maybeOffscreenCheck(app);
             maybePrefetch(app);
             handler.postDelayed(this, 20 * 1000L);
         }});
     }
 
+    // v3.72 server down/recovery listener-e: emergency ba
+    // confirmed-down obosthay 60s porpor health, timestamp
+    // state machine (thread ghum na). Healthy dubar hole
+    // prefetch songe songe resume; DOWN dubar spaced hole
+    // confirm (panel na). Sobsomoy self-heal.
+    private boolean healthChecking = false;
+    private void maybeEmergencyHealth(final Context app) {
+        try {
+            if (!EmergencyCoordinator.isWindowOpen(app)
+                    && !ServerWatch.isServerDown(app)) return;
+            if (healthChecking) return;
+            SharedPreferences pr = prefs(app);
+            long now = System.currentTimeMillis();
+            if (now - pr.getLong("emergHealthAt", 0) < 60 * 1000L)
+                return;
+            healthChecking = true;
+            pr.edit().putLong("emergHealthAt", now).apply();
+            new Thread(new Runnable() { public void run() {
+                try {
+                    int state = ServerWatch.healthState(app,
+                        "listener-emergency");
+                    SharedPreferences pr2 = prefs(app);
+                    long t = System.currentTimeMillis();
+                    if (state == ServerWatch.HEALTHY) {
+                        int streak = pr2.getInt(
+                            "emergHealthyStreak", 0) + 1;
+                        pr2.edit().putInt("emergHealthyStreak",
+                                streak)
+                            .putInt("emergDownStreak", 0).apply();
+                        if (streak >= 2) {
+                            ServerWatch.clearServerDown(app);
+                            PendingAlerts.prefetchAsync(app);
+                        }
+                    } else if (state == ServerWatch.DOWN) {
+                        long lastDown = pr2.getLong(
+                            "emergDownAt", 0);
+                        int streak = (lastDown > 0
+                                && t - lastDown >= 45 * 1000L
+                                && t - lastDown <= 5 * 60 * 1000L)
+                            ? pr2.getInt("emergDownStreak", 0) + 1
+                            : 1;
+                        pr2.edit().putInt("emergDownStreak", streak)
+                            .putInt("emergHealthyStreak", 0)
+                            .putLong("emergDownAt", t).apply();
+                        if (streak >= 2)
+                            ServerWatch.confirmServerDown(app,
+                                "listener-emergency");
+                    }
+                } catch (Throwable ignored) {
+                } finally { healthChecking = false; }
+            }}).start();
+        } catch (Exception ignored) { healthChecking = false; }
+    }
+
     private void maybeOffscreenCheck(final Context app) {
         try {
-            if (!prefs(app).getBoolean("sysScreenOff", true)) return;
+            if (!prefs(app).getBoolean("sysScreenOff", true)
+                    && !EmergencyCoordinator.isWindowOpen(app)
+                    && !ServerWatch.isServerDown(app)) return;
             if (offscreenChecking) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -277,7 +362,9 @@ public class ListenerProbeService extends NotificationListenerService {
     private boolean prefetching = false;
     private void maybePrefetch(final Context app) {
         try {
-            if (!prefs(app).getBoolean("sysPrefetch", true)) return;
+            if (!prefs(app).getBoolean("sysPrefetch", true)
+                    && !EmergencyCoordinator.isWindowOpen(app)
+                    && !ServerWatch.isServerDown(app)) return;
             if (prefetching) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -408,6 +495,17 @@ public class ListenerProbeService extends NotificationListenerService {
         if (pf > 0) sb.append(", last ")
             .append(tf.format(new java.util.Date(pf)))
             .append(", ").append(pr.getString("prefetchResult", ""));
+        long hbAge = hb > 0
+            ? (System.currentTimeMillis() - hb) / 1000 : -1;
+        if (EmergencyCoordinator.heartbeatStalePure(hb,
+                System.currentTimeMillis()))
+            sb.append("\nWARNING: listener heartbeat stale ")
+              .append(hbAge)
+              .append("s, self-heal rebind cholche (")
+              .append(pr.getLong("listenerRebindCount", 0))
+              .append(" tries). Grant ON ache kina dekho.");
+        sb.append("\n").append(
+            EmergencyCoordinator.statusLine(ctx));
         sb.append("\nPrivacy: other apps' notifications are "
             + "never read or stored. Only Instaweather's own "
             + "notification time is kept.");

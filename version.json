@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.71: Screen-off sound toggle (default ON) - prefetch hold off, screen off-ei songe songe sound; OFF thakle ager hold.",
- "versionCode": 91,
- "versionName": "3.71"
+ "notes": "v3.72: Emergency listener stack - panel Always-on automatic bad, wake-lock 60s loop, Stop action, min volume, DND status, listener self-heal rebind + stale warning.",
+ "versionCode": 92,
+ "versionName": "3.72"
 }

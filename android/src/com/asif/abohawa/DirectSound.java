@@ -22,6 +22,13 @@ public class DirectSound {
     private static android.os.ParcelFileDescriptor openPfd;
     private static Context appCtx;
     private static String playingSource="";
+    // v3.72 emergency wake lock: sev3 loop screen-off-e
+    // majhpothe thambe na. Manual partial lock prepare/
+    // vibration/timer dhake, MediaPlayer setWakeMode playing
+    // obosthay CPU jagay. Sob stop path-e release.
+    private static PowerManager.WakeLock emergWakeLock;
+    private static int raisedFromVol=-1;
+    private static int raisedToVol=-1;
 
     // Pure: sev3 alarm usage, sev1/2 notification usage.
     static int directUsage(int sev){
@@ -77,6 +84,38 @@ public class DirectSound {
                 }
                 stopLocked();
             } else if(player!=null) stopLocked();
+            if(sev>=3){
+                // Wake lock sound shurur agei, 75s timeout.
+                try{
+                    PowerManager pm=(PowerManager)app
+                        .getSystemService(Context.POWER_SERVICE);
+                    if(pm!=null){
+                        emergWakeLock=pm.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "abohawa:emergency-sound");
+                        emergWakeLock.setReferenceCounted(false);
+                        emergWakeLock.acquire(75000);
+                    }
+                }catch(Exception ignored){ emergWakeLock=null; }
+                // Emergency min volume: alarm volume 0/kom
+                // thakle loop-er somoy 40% floor, pore ferot.
+                try{
+                    if(audioMgr!=null
+                            &&EmergencyCoordinator
+                                .minVolumeEnabled(app)){
+                        int mx=audioMgr.getStreamMaxVolume(
+                            AudioManager.STREAM_ALARM);
+                        int target=EmergencyCoordinator
+                            .minVolumeTarget(vol,mx,true);
+                        if(target>vol){
+                            raisedFromVol=vol; raisedToVol=target;
+                            audioMgr.setStreamVolume(
+                                AudioManager.STREAM_ALARM,target,0);
+                            vol=target;
+                        }
+                    }
+                }catch(Exception ignored){}
+            }
             AudioAttributes aa=new AudioAttributes.Builder()
                 .setUsage(directUsage(sev))
                 .setContentType(
@@ -84,7 +123,8 @@ public class DirectSound {
                 .build();
             if(audioMgr!=null&&Build.VERSION.SDK_INT>=26){
                 focusReq=new AudioFocusRequest.Builder(
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    sev>=3?AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                    :AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(aa).build();
                 audioMgr.requestAudioFocus(focusReq);
             }
@@ -109,6 +149,9 @@ public class DirectSound {
                 MediaPlayer trial=new MediaPlayer();
                 try{
                     trial.setAudioAttributes(aa);
+                    if(sev>=3) try{ trial.setWakeMode(app,
+                        PowerManager.PARTIAL_WAKE_LOCK); }
+                        catch(Exception ignored){}
                     try{ trial.setDataSource(app,candUris[ci]); }
                     catch(Exception e1){
                         // Container content URIs sometimes need
@@ -119,6 +162,9 @@ public class DirectSound {
                         if(pfd==null) throw e1;
                         openPfd=pfd; // closed in stopLocked
                         trial.reset(); trial.setAudioAttributes(aa);
+                    if(sev>=3) try{ trial.setWakeMode(app,
+                        PowerManager.PARTIAL_WAKE_LOCK); }
+                        catch(Exception ignored){}
                         trial.setDataSource(pfd.getFileDescriptor());
                     }
                     trial.prepare();
@@ -141,6 +187,9 @@ public class DirectSound {
                 .apply(); }catch(Exception ignored){}
             if(mp==null){
                 mp=new MediaPlayer(); mp.setAudioAttributes(aa);
+                if(sev>=3) try{ mp.setWakeMode(app,
+                    PowerManager.PARTIAL_WAKE_LOCK); }
+                    catch(Exception ignored){}
                 mp.setDataSource(toneFile(app).getAbsolutePath());
                 mp.prepare(); source="bundled";
             }
@@ -168,6 +217,9 @@ public class DirectSound {
                 try{ mp.release(); }catch(Exception ignored){}
                 if("bundled".equals(source)) throw startErr;
                 mp=new MediaPlayer(); mp.setAudioAttributes(aa);
+                if(sev>=3) try{ mp.setWakeMode(app,
+                    PowerManager.PARTIAL_WAKE_LOCK); }
+                    catch(Exception ignored){}
                 mp.setDataSource(toneFile(app).getAbsolutePath());
                 mp.setLooping(sev>=3); mp.setVolume(vfrac,vfrac);
                 mp.prepare(); mp.start(); source="bundled";
@@ -392,6 +444,19 @@ public class DirectSound {
                 audioMgr.abandonAudioFocusRequest(focusReq);
         }catch(Exception ignored){}
         focusReq=null;
+        try{ if(emergWakeLock!=null&&emergWakeLock.isHeld())
+            emergWakeLock.release(); }catch(Exception ignored){}
+        emergWakeLock=null;
+        // Min-volume ferot: user majhe volume bodle thakle
+        // tar notun level-e hat na.
+        try{
+            if(raisedFromVol>=0&&audioMgr!=null
+                    &&audioMgr.getStreamVolume(
+                        AudioManager.STREAM_ALARM)==raisedToVol)
+                audioMgr.setStreamVolume(
+                    AudioManager.STREAM_ALARM,raisedFromVol,0);
+        }catch(Exception ignored){}
+        raisedFromVol=-1; raisedToVol=-1;
     }
     public static synchronized void stop(){
         stopLocked();

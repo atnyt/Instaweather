@@ -810,6 +810,42 @@ public class SelfCheck{
         ok((Float)vf.invoke(null,7,7)==1.0f,"volume max follows system v3.69");
         ok(Math.abs((Float)vf.invoke(null,1,7)-1.0f/7)<0.001f,"volume low is quiet not max v3.69");
 
+        // v3.72 emergency coordinator pure tests.
+        Class<?> ec=Class.forName(
+            "com.asif.abohawa.EmergencyCoordinator");
+        Method sr=ec.getDeclaredMethod("shouldRenew",
+            String.class,String.class,long.class,long.class);
+        sr.setAccessible(true);
+        ok(!(Boolean)sr.invoke(null,"a","a",pt0+3600000L,pt0),
+           "emergency duplicate no renew v3.72");
+        ok((Boolean)sr.invoke(null,"a","b",pt0+3600000L,pt0),
+           "emergency new sev3 renews v3.72");
+        ok((Boolean)sr.invoke(null,"a","a",pt0-1,pt0),
+           "emergency expired window renews v3.72");
+        Method ewo=ec.getDeclaredMethod("windowOpenPure",
+            long.class,long.class);
+        ewo.setAccessible(true);
+        ok((Boolean)ewo.invoke(null,pt0+1000,pt0),
+           "emergency window open v3.72");
+        ok(!(Boolean)ewo.invoke(null,pt0,pt0),
+           "emergency window closed at deadline v3.72");
+        Method mv=ec.getDeclaredMethod("minVolumeTarget",
+            int.class,int.class,boolean.class);
+        mv.setAccessible(true);
+        ok((Integer)mv.invoke(null,0,10,true)==4,
+           "emergency min volume 40pct floor v3.72");
+        ok((Integer)mv.invoke(null,7,10,true)==7,
+           "emergency min volume keeps higher v3.72");
+        ok((Integer)mv.invoke(null,0,10,false)==0,
+           "emergency min volume OFF respects user v3.72");
+        Method ehs=ec.getDeclaredMethod("heartbeatStalePure",
+            long.class,long.class);
+        ehs.setAccessible(true);
+        ok((Boolean)ehs.invoke(null,pt0,pt0+91000L),
+           "listener heartbeat stale warning v3.72");
+        ok(!(Boolean)ehs.invoke(null,pt0,pt0+60000L),
+           "listener heartbeat fresh no warning v3.72");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
