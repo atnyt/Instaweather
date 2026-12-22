@@ -594,9 +594,10 @@ public class PushReceiver extends BroadcastReceiver {
             // Emergency (sev 3: thunder/heavy rain/lightning/route):
             // Always-on auto-on for a bounded window, auto-off after.
             String sevS = firstOf(intent, "sev", "severity");
-            int sev = 0;
-            try { sev = Integer.parseInt(sevS == null ? "0" : sevS); }
+            int sev = 1;
+            try { sev = Integer.parseInt(sevS == null ? "1" : sevS); }
             catch (Exception ignored) {}
+            sev=clampSev(sev);
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");
@@ -642,16 +643,15 @@ public class PushReceiver extends BroadcastReceiver {
             long pushCreatedAt = now;
             try {
                 long ts = Long.parseLong(firstOf(intent, "ts", "sentAt"));
-                if (ts > 0) pushCreatedAt = ts;
+                pushCreatedAt = normalizeTsMs(ts,now);
             } catch (Exception ignored) {}
             PendingAlerts.enqueueServer(ctx, alertId, serverType,
                 title, body, sev, pushCreatedAt, false);
             android.os.PowerManager pm=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
-            int shownNow = PendingAlerts.flushLocal(ctx, now, sev>=3||(pm!=null&&pm.isInteractive())||screenOffSoundPush(ctx));
-            boolean delivered = shownNow > 0
-                || (alertId != null && alertId.length() > 0
-                    && !PendingAlerts.queueContains(ctx, alertId)
-                    && recentAlertSeen(pr, alertId, now));
+            int shownNow = PendingAlerts.flushLocal(ctx, now, PendingAlerts.interactive(ctx));
+            boolean delivered = (alertId != null && alertId.length() > 0)
+                ? recentAlertSeen(pr, alertId, now)
+                : shownNow > 0;
             // Suppression record even when blocked (server did
             // send it); delivered flag truthful.
             if (!delivered)
@@ -666,13 +666,23 @@ public class PushReceiver extends BroadcastReceiver {
     // server stays silent). Stored even when the notification
     // could not be shown: the server did send it, and the local
     // path uses the same channel/permission.
+    static int clampSev(int sev){return sev<1?1:Math.min(sev,3);}
+    static long normalizeTsMs(long ts,long now){
+        if(ts<=0) return now;
+        if(ts<100000000000L) ts*=1000L;
+        return Math.min(ts,now+5*60*1000L);
+    }
+    static String encId(String id){
+        try{return java.net.URLEncoder.encode(id,"UTF-8");}
+        catch(Exception e){return id;}
+    }
     static boolean screenOffSoundPush(Context ctx){ try{return prefs(ctx).getBoolean("sysScreenOffSound",true);}catch(Exception e){return true;} }
     static boolean recentAlertSeen(SharedPreferences pr, String alertId, long now) {
         String all = pr.getString("serverAlertIds", "");
         for (String e : all.split(";")) {
             int at = e.lastIndexOf('@');
             if (at <= 0) continue;
-            if (e.substring(0, at).equals(alertId)) {
+            if (e.substring(0, at).equals(encId(alertId))) {
                 try {
                     long ts = Long.parseLong(e.substring(at + 1));
                     if (serverSuppresses(ts, now)) return true;
@@ -692,12 +702,12 @@ public class PushReceiver extends BroadcastReceiver {
             ed.putString("serverAlertId", alertId);
             if (delivered) {
                 StringBuilder sb = new StringBuilder();
-                sb.append(alertId).append('@').append(now);
+                sb.append(encId(alertId)).append('@').append(now);
                 int kept = 1;
                 for (String e : prefs(ctx).getString("serverAlertIds", "").split(";")) {
                     int at = e.lastIndexOf('@');
                     if (at <= 0 || kept >= 12) continue;
-                    if (e.substring(0, at).equals(alertId)) continue;
+                    if (e.substring(0, at).equals(encId(alertId))) continue;
                     try {
                         long ts = Long.parseLong(e.substring(at + 1));
                         if (now - ts >= 0 && now - ts < SERVER_DEDUPE_MS) {
@@ -713,7 +723,7 @@ public class PushReceiver extends BroadcastReceiver {
           .putBoolean("serverAlertDelivered", delivered);
         for (String key : serverLocalKeys(serverType))
             ed.putLong("serverAlert_" + key, now);
-        ed.apply();
+        ed.commit();
     }
 
     static String first(Intent intent, String a, String b) {

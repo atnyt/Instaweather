@@ -672,4 +672,16 @@ if grep -qF 'Emergency test delayed (2 min)' android/src/com/asif/abohawa/MainAc
 for pat in 'acquireDelayWakeLock' 'startDelayTicker' 'wake lock held' 'Listener heartbeat:' 'DirectSound.detailsLine'; do grep -qF "$pat" android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.81 status $pat"; exit 1; }; done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.81 delayed emergency 30 second"
+# v3.82 audit bug fix wiring
+for pat in 'playAsync' 'stopIfOwner' 'pauseIfOwner'; do grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.82 direct $pat"; exit 1; }; done
+for pat in 'notifyHashSeen' 'claimNotifyHash' 'emergency_id' 'notifyAlertSevInner'; do grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.82 weather $pat"; exit 1; }; done
+for pat in 'onNewIntent' 'handleEmergencyTap' 'manual-sound'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.82 main $pat"; exit 1; }; done
+grep -qF 'AUTO_OFF_MS' android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.82 auto-off"; exit 1; }
+for pat in 'clampSev' 'normalizeTsMs' 'encId'; do grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.82 push $pat"; exit 1; }; done
+for pat in 'heartbeatGen' 'stopHeartbeat'; do grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.82 listener $pat"; exit 1; }; done
+for pat in 'claimRunCheck' 'runcheck-lock' 'cacheGetRO' 'GET only'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.82 worker $pat"; exit 1; }; done
+if grep -qF 'pendingCount: (await pendingRows()' server-push/worker/src/index.js; then echo "FAIL v3.82 health pendingRows"; exit 1; fi
+grep -qF '.test-secret' .gitignore || { echo "FAIL v3.82 gitignore secret"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.82 audit bug fix"
 echo "ALL_SELFCHECKS_OK"

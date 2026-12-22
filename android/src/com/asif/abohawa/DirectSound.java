@@ -29,6 +29,27 @@ public class DirectSound {
     private static android.os.ParcelFileDescriptor openPfd;
     private static Context appCtx;
     private static String playingSource="";
+    private static String playingOwner="";
+    private static final java.util.concurrent.ExecutorService SOUND_EXEC=
+        java.util.concurrent.Executors.newSingleThreadExecutor();
+    // v3.82 audit: sound copy/prepare kokhono main thread-e na.
+    public static void playAsync(final Context ctx,final int sev,
+            final String owner){
+        final Context app=ctx.getApplicationContext();
+        SOUND_EXEC.execute(new Runnable(){public void run(){
+            play(app,sev,owner);}});
+    }
+    public static synchronized boolean stopIfOwner(String owner){
+        if(owner==null||owner.length()==0) return false;
+        if(!owner.equals(playingOwner)) return false;
+        stopLocked(); return true;
+    }
+    public static synchronized boolean pauseIfOwner(String owner){
+        return owner!=null&&owner.equals(playingOwner)&&pause();
+    }
+    public static synchronized boolean resumeIfOwner(String owner){
+        return owner!=null&&owner.equals(playingOwner)&&resume();
+    }
     // v3.72 emergency wake lock: sev3 loop screen-off-e
     // majhpothe thambe na. Manual partial lock prepare/
     // vibration/timer dhake, MediaPlayer setWakeMode playing
@@ -103,6 +124,10 @@ public class DirectSound {
     }
 
     public static synchronized boolean play(Context ctx,int sev){
+        return play(ctx,sev,"");
+    }
+    public static synchronized boolean play(Context ctx,int sev,String owner){
+        playingOwner=owner==null?"":owner;
         long t0=System.currentTimeMillis();
         String result="fail";
         String source="bundled";
@@ -812,7 +837,7 @@ public class DirectSound {
         cancelVibration(appCtx);
         try{ if(player!=null){ player.stop(); player.release(); } }
         catch(Exception ignored){}
-        player=null; playingSev=0; paused=false; generation++;
+        player=null; playingSev=0; paused=false; generation++; playingOwner="";
         playingSource="";
         if(openPfd!=null){ try{ openPfd.close(); }
             catch(Exception ignored){} openPfd=null; }

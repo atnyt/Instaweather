@@ -55,7 +55,13 @@ public class PendingAlerts {
             boolean screenOn, long queuedAt, long now,
             boolean screenOffSoundOn) {
         if (screenOffSoundOn || sev >= 3 || screenOn) return true;
-        return !hold; // OFF absolute: sev1/2 wait for screen-on
+        return false; // v3.82 OFF absolute: sev1/2 screen-on porjonto
+    }
+    static boolean interactive(Context ctx){
+        try{android.os.PowerManager pm=(android.os.PowerManager)
+            ctx.getSystemService(Context.POWER_SERVICE);
+            return pm!=null&&pm.isInteractive();
+        }catch(Exception e){return false;}
     }
     static boolean screenOffSoundOn(Context ctx) {
         return prefs(ctx).getBoolean("sysScreenOffSound", true);
@@ -324,6 +330,11 @@ public class PendingAlerts {
     // enqueue: ack only after shown, so a dead phone never
     // loses the server copy. retry=false = one attempt.
     static int flushServer(Context app, String why, boolean retry) {
+        if(!interactive(app)
+                &&!prefs(app).getBoolean("sysPrefetch",true)
+                &&why!=null&&(why.startsWith("prefetch")
+                    ||why.equals("alarm wake")||why.equals("push wake")))
+            return flushLocal(app,System.currentTimeMillis(),false);
         return flushServerHold(app, why, retry,
             why != null && why.startsWith("prefetch")
                 && prefetchHold(screenOffSoundOn(app)));
@@ -426,8 +437,8 @@ public class PendingAlerts {
                 if (a == null) continue;
                 String alertId = a.optString("alertId", "");
                 if (alertId.length() == 0) continue;
-                int sev = a.optInt("sev", 1);
-                long createdAt = a.optLong("createdAt", 0);
+                int sev = PushReceiver.clampSev(a.optInt("sev", 1));
+                long createdAt = a.has("createdAt")?PushReceiver.normalizeTsMs(a.optLong("createdAt",0),now):0;
                 if (pendingExpired(createdAt, sev, now)) {
                     ackAlertAsync(app, alertId); // drop stale
                     continue;
@@ -442,7 +453,7 @@ public class PendingAlerts {
                         a.optString("body", ""), sev, createdAt,
                         hold)) queued++;
             }
-            shown = flushLocal(app, now, !hold);
+            shown = flushLocal(app, now, interactive(app));
             prefs(app).edit().putLong("pendingFlushAt", now)
                 .putInt("pendingLastCount", total)
                 .putInt("pendingLastShown", shown)
@@ -492,7 +503,10 @@ public class PendingAlerts {
         synchronized (SHOW_LOCK) {
             try {
                 long now = System.currentTimeMillis();
-                if (createdAt <= 0) createdAt = now;
+                sev=PushReceiver.clampSev(sev);
+                createdAt=PushReceiver.normalizeTsMs(createdAt,now);
+                if(title!=null&&title.length()>120)title=title.substring(0,120);
+                if(body!=null&&body.length()>1000)body=body.substring(0,1000);
                 if (pendingExpired(createdAt, sev, now)) return false;
                 SharedPreferences pr = prefs(app);
                 if (alertId != null && alertId.length() > 0
@@ -516,7 +530,7 @@ public class PendingAlerts {
                         if (!hold && a.optBoolean("hold", false)) {
                             a.put("hold", false);
                             pr.edit().putString("localPending",
-                                arr.toString()).apply();
+                                arr.toString()).commit();
                         }
                         return false;
                     }
@@ -536,7 +550,7 @@ public class PendingAlerts {
                 keep.put(a);
                 while (keep.length() > 20) keep.remove(0);
                 pr.edit().putString("localPending",
-                    keep.toString()).apply();
+                    keep.toString()).commit();
                 return true;
             } catch (Exception e) { return false; }
         }
@@ -621,7 +635,7 @@ screenOffSoundOn(app))) claim.add(a);
                 }
                 // Commit before show.
                 pr.edit().putString("localPending",
-                    keep.toString()).apply();
+                    keep.toString()).commit();
                 JSONArray requeue = new JSONArray();
                 for (JSONObject a : claim) {
                     int sev = a.optInt("sev", 1);
@@ -662,7 +676,9 @@ screenOffSoundOn(app))) claim.add(a);
     }
 
     static void storeLocal(Context ctx, String title, String body,
-            int sev, int nid) {
+            int sev, int nid) { storeLocal(ctx,title,body,sev,nid,false); }
+    static void storeLocal(Context ctx, String title, String body,
+            int sev, int nid, boolean hold) {
         synchronized (SHOW_LOCK) {
             try {
                 SharedPreferences pr = prefs(ctx);
@@ -670,16 +686,23 @@ screenOffSoundOn(app))) claim.add(a);
                 try { arr = new JSONArray(
                     pr.getString("localPending", "[]")); }
                 catch (Exception e) { arr = new JSONArray(); }
+                String hash=WeatherEngine.alertHash(title,body);
+                for(int i=0;i<arr.length();i++){
+                    JSONObject q=arr.optJSONObject(i);
+                    if(q!=null&&hash.equals(WeatherEngine.alertHash(
+                        q.optString("title",""),q.optString("body",""))))
+                        return;
+                }
                 JSONObject a = new JSONObject();
                 a.put("title", title); a.put("body", body);
                 a.put("sev", sev); a.put("nid", nid);
                 long now = System.currentTimeMillis();
                 a.put("createdAt", now); a.put("queuedAt", now);
-                a.put("hold", false);
+                a.put("hold", hold&&sev<3);
                 arr.put(a);
                 while (arr.length() > 20) arr.remove(0);
                 pr.edit().putString("localPending",
-                    arr.toString()).apply();
+                    arr.toString()).commit();
             } catch (Exception ignored) {}
         }
     }

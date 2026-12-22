@@ -25,8 +25,11 @@ import android.service.notification.StatusBarNotification;
 public class ListenerProbeService extends NotificationListenerService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver screenReceiver;
-    private boolean beating = false;
-    private boolean offscreenChecking = false;
+    private volatile boolean beating = false;
+    private Runnable heartbeatTask;
+    private int heartbeatGen = 0;
+    private Runnable rebindTask;
+    private volatile boolean offscreenChecking = false;
     // v3.60 listener off-screen check, v3.64 interval 3 min:
     // listener beche thake remove+lock-e, tai Always-on chara
     // screen off-e weather check + alert. 3 min = app alarm
@@ -133,7 +136,7 @@ public class ListenerProbeService extends NotificationListenerService {
     private int rebindAttempts = 0;
     @Override public void onListenerDisconnected() {
         super.onListenerDisconnected();
-        beating = false;
+        stopHeartbeat();
         // v3.72 death self-heal: backoff diye rebind chao,
         // hut kore bondho thakbe na. Grant na thakle na.
         try {
@@ -149,14 +152,16 @@ public class ListenerProbeService extends NotificationListenerService {
                         prefs(app).getLong(
                             "listenerRebindCount", 0) + 1)
                     .apply();
-                handler.postDelayed(new Runnable() {
+                if(rebindTask!=null) handler.removeCallbacks(rebindTask);
+                rebindTask=new Runnable() {
                     public void run() {
                         try {
                             if (android.os.Build.VERSION.SDK_INT >= 24)
                                 requestRebind(new ComponentName(app,
                                     ListenerProbeService.class));
                         } catch (Exception ignored) {}
-                    }}, delay);
+                    }};
+                handler.postDelayed(rebindTask, delay);
             }
         } catch (Exception ignored) {}
         try {
@@ -169,11 +174,23 @@ public class ListenerProbeService extends NotificationListenerService {
 
     // Heartbeat every 20s while connected: proof the listener
     // process stayed alive through remove + lock (gap = death).
-    private void startHeartbeat(final Context app) {
-        if (beating) return;
+    private synchronized void stopHeartbeat(){
+        beating=false; heartbeatGen++;
+        if(heartbeatTask!=null) handler.removeCallbacks(heartbeatTask);
+        heartbeatTask=null;
+    }
+    public void onDestroy(){
+        stopHeartbeat();
+        if(rebindTask!=null) handler.removeCallbacks(rebindTask);
+        super.onDestroy();
+    }
+    private synchronized void startHeartbeat(final Context app) {
+        stopHeartbeat();
         beating = true;
-        handler.post(new Runnable() { public void run() {
-            if (!beating) return;
+        final int gen=++heartbeatGen;
+        heartbeatTask=new Runnable() { public void run() {
+            if (!beating||gen!=heartbeatGen) return;
+            try{
             try {
                 SharedPreferences pr = prefs(app);
                 long now = System.currentTimeMillis();
@@ -191,10 +208,14 @@ public class ListenerProbeService extends NotificationListenerService {
             maybeEmergencyHealth(app);
             maybeOffscreenCheck(app);
             maybePrefetch(app);
-            // v3.79 scheduled emergency delayed: tick 5s/exact due
-            handler.postDelayed(this,
-                EmergencyTest.nextHeartbeatDelayMs(app));
-        }});
+            }catch(Throwable ignored){}
+            finally{
+                if(beating&&gen==heartbeatGen)
+                    handler.postDelayed(this,
+                        EmergencyTest.nextHeartbeatDelayMs(app));
+            }
+        }};
+        handler.post(heartbeatTask);
     }
 
     // v3.72 server down/recovery listener-e: emergency ba
@@ -202,7 +223,7 @@ public class ListenerProbeService extends NotificationListenerService {
     // state machine (thread ghum na). Healthy dubar hole
     // prefetch songe songe resume; DOWN dubar spaced hole
     // confirm (panel na). Sobsomoy self-heal.
-    private boolean healthChecking = false;
+    private volatile boolean healthChecking = false;
     private void maybeEmergencyHealth(final Context app) {
         try {
             if (!EmergencyCoordinator.isWindowOpen(app)
@@ -335,7 +356,7 @@ public class ListenerProbeService extends NotificationListenerService {
         } catch (Exception ignored) { offscreenChecking = false; }
     }
 
-    private boolean prefetching = false;
+    private volatile boolean prefetching = false;
     private void maybePrefetch(final Context app) {
         try {
             if (!prefs(app).getBoolean("sysPrefetch", true)) return; // OFF absolute

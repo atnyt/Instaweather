@@ -4,3 +4,14 @@ build/
 *.apk
 *.aab
 local.properties
+# Secrets / local state - never publish
+server-push/.test-secret
+**/.test-secret
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+*.pem
+.wrangler/
+**/.wrangler/

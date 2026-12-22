@@ -8,7 +8,7 @@ public class AlarmReceiver extends BroadcastReceiver{
         // v3.72 emergency Stop action: sound thame, monitoring chole.
         if(intent!=null&&EmergencyCoordinator.ACTION_STOP
                 .equals(intent.getAction())){
-            EmergencyCoordinator.ack(ctx,"stop-action");
+            EmergencyCoordinator.ack(ctx,"stop-action",intent.getStringExtra("emergency_id"));
             return;
         }
         // v3.77 delayed Emergency test exact alarm.
@@ -102,7 +102,11 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // Skip duplicate fetch if a check just ran (watchdog overlap).
                     long last=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
                         .getLong("lastCheck",0);
-                    if(System.currentTimeMillis()-last>2*60*1000){
+                    boolean checkAllowed=PendingAlerts.interactive(app)
+                        ||app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
+                            .getBoolean("sysScreenOff",true)
+                        ||EmergencyCoordinator.isWindowOpen(app);
+                    if(checkAllowed&&System.currentTimeMillis()-last>2*60*1000){
                         try{ WeatherEngine.check(app,true); }catch(Exception e){}
                     }
                     // Background local watchdog (~12-min throttle,
@@ -116,7 +120,7 @@ public class AlarmReceiver extends BroadcastReceiver{
                     try{ ServerWatch.backgroundHealthCheck(app); }
                     catch(Exception e){}
                     // Update check last: weather + health first.
-                    try{ UpdateManager.check(app,false); }catch(Exception e){}
+                    try{ if(PendingAlerts.interactive(app)||app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE).getBoolean("sysScreenOff",true)) UpdateManager.check(app,false); }catch(Exception e){}
                 }
             }catch(Exception e){
             }finally{

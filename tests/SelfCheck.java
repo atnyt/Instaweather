@@ -760,6 +760,21 @@ public class SelfCheck{
            "toggle OFF sev2 screen-on instant v3.71");
         ok(!(Boolean)he2.invoke(null,2,true,false,pt0,pt0+16*60*1000L,false),
            "toggle OFF absolute sev2 waits past 15min v3.75");
+        ok(!(Boolean)he2.invoke(null,2,false,false,pt0,pt0,false),
+           "toggle OFF non-held sev2 waits v3.82");
+        ok((Boolean)he2.invoke(null,3,false,false,pt0,pt0,false),
+           "toggle OFF sev3 buzzes v3.82");
+        Class<?> push2=Class.forName("com.asif.abohawa.PushReceiver");
+        Method cs=push2.getDeclaredMethod("clampSev",int.class);
+        cs.setAccessible(true);
+        ok((Integer)cs.invoke(null,99)==3,"clampSev 99 v3.82");
+        ok((Integer)cs.invoke(null,0)==1,"clampSev 0 v3.82");
+        Method nt=push2.getDeclaredMethod("normalizeTsMs",long.class,long.class);
+        nt.setAccessible(true);
+        ok((Long)nt.invoke(null,1700000000L,1700000000000L)==1700000000000L,
+           "normalizeTs seconds v3.82");
+        ok((Long)nt.invoke(null,9999999999999L,1700000000000L)==1700000300000L,
+           "normalizeTs future clamp v3.82");
         Method pi=lp.getDeclaredMethod("prefetchIntervalMs",
             boolean.class,int.class);
         pi.setAccessible(true);

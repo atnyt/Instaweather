@@ -313,6 +313,19 @@ public class MainActivity extends Activity{
         return id>0?getResources().getDimensionPixelSize(id):dp(24);
     }
 
+    protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent); setIntent(intent);
+        handleEmergencyTap(intent);
+    }
+    void handleEmergencyTap(Intent intent){
+        try{
+            if(intent==null||!intent.getBooleanExtra("emergency_ack",false)) return;
+            String owner=intent.getStringExtra("emergency_id");
+            intent.removeExtra("emergency_ack");
+            intent.removeExtra("emergency_id");
+            EmergencyCoordinator.ack(this,"tap",owner);
+        }catch(Exception e){}
+    }
     protected void onCreate(Bundle saved){
         super.onCreate(saved);
         pr=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
@@ -323,9 +336,7 @@ public class MainActivity extends Activity{
         requestPerms();
         Scheduler.schedule(this);
         // v3.72 tap emergency notification: sound thame.
-        try{ if(getIntent()!=null&&getIntent()
-                .getBooleanExtra("emergency_ack",false))
-            EmergencyCoordinator.ack(this,"tap"); }catch(Exception e){}
+        handleEmergencyTap(getIntent());
         try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
 
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BLACK));
@@ -1843,9 +1854,9 @@ public class MainActivity extends Activity{
         Button play=btn("Play");
         play.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
-                if(!DirectSound.resume()){
-                    boolean ok=DirectSound.play(MainActivity.this,2);
-                    showPopup(ok?"Playing":"Sound failed");
+                if(!DirectSound.resumeIfOwner("manual-sound")){
+                    DirectSound.playAsync(MainActivity.this,2,"manual-sound");
+                    showPopup("Playing");
                 } else showPopup("Playing");
                 refreshSoundStatus();
             }});
@@ -1853,14 +1864,14 @@ public class MainActivity extends Activity{
         Button pause=btn("Pause");
         pause.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
-                showPopup(DirectSound.pause()?"Paused":"Nothing playing");
+                showPopup(DirectSound.pauseIfOwner("manual-sound")?"Paused":"Nothing playing");
                 refreshSoundStatus();
             }});
         page.addView(pause);
         Button stop=btn("Stop");
         stop.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
-                DirectSound.stopAndReset(MainActivity.this);
+                DirectSound.stopIfOwner("manual-sound");
                 showPopup("Stopped");
                 refreshSoundStatus();
             }});
@@ -1929,8 +1940,8 @@ public class MainActivity extends Activity{
         Button playEmerg=btn("Play emergency");
         playEmerg.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
-                boolean ok=DirectSound.play(MainActivity.this,3);
-                showPopup(ok?"Emergency playing - Stop to end":"Sound failed");
+                DirectSound.playAsync(MainActivity.this,3,"manual-sound");
+                showPopup("Emergency playing - Stop to end");
                 refreshSoundStatus();
             }});
         page.addView(playEmerg);

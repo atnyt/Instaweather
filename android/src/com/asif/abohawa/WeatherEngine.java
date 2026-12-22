@@ -209,6 +209,8 @@ public class WeatherEngine {
             int kind=moonNotifyKind(now,hour,
                 pr.getLong("moonFullKey",0),pr.getLong("moonNewKey",0));
             if(kind==0) return;
+            if(!PendingAlerts.interactive(ctx)
+                    &&!PendingAlerts.screenOffSoundOn(ctx)) return;
             long ev=moonEventInstantNear(now,kind);
             if(ev==0) return;
             String title=kind==1?"Full Moon tonight":"New Moon tonight";
@@ -784,7 +786,32 @@ public class WeatherEngine {
     static boolean isTestAlert(String title,String body){
         String s=((title==null?"":title)+" "+(body==null?"":body))
             .toLowerCase(java.util.Locale.US);
-        return s.contains("test");
+        return s.contains(" test")||s.startsWith("test ")||s.contains("test alert")||s.contains("emergency test");
+    }
+    static boolean notifyHashSeen(SharedPreferences pr,String hash,long now){
+        for(String e:pr.getString("lastNotifyHashes","").split(";")){
+            int at=e.lastIndexOf('@'); if(at<=0) continue;
+            if(!e.substring(0,at).equals(hash)) continue;
+            try{long ts=Long.parseLong(e.substring(at+1));
+                if(now-ts>=0&&now-ts<DUPLICATE_WINDOW_MS) return true;
+            }catch(Exception ignored){}
+        }
+        return duplicateSuppressed(pr.getString("lastNotifyHash",""),
+            pr.getLong("lastNotifyAt",0),hash,now);
+    }
+    static void claimNotifyHash(SharedPreferences pr,String hash,long now){
+        StringBuilder sb=new StringBuilder(hash).append('@').append(now);
+        int kept=1;
+        for(String e:pr.getString("lastNotifyHashes","").split(";")){
+            int at=e.lastIndexOf('@');
+            if(at<=0||kept>=12) continue;
+            if(e.substring(0,at).equals(hash)) continue;
+            try{long ts=Long.parseLong(e.substring(at+1));
+                if(now-ts>=0&&now-ts<DUPLICATE_WINDOW_MS){sb.append(';').append(e);kept++;}
+            }catch(Exception ignored){}
+        }
+        pr.edit().putString("lastNotifyHashes",sb.toString())
+          .putString("lastNotifyHash",hash).putLong("lastNotifyAt",now).commit();
     }
     public static boolean notifyAlert(Context ctx,String title,String body,int id){
         return notifyAlertSev(ctx,title,body,id,1);
@@ -792,7 +819,18 @@ public class WeatherEngine {
     public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev){
         return notifyAlertSev(ctx,title,body,id,sev,null);
     }
-    public static synchronized boolean notifyAlertSev(Context ctx,String title,String body,int id,int sev,String canonicalId){
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId){
+        // v3.82 audit: main thread-e sound copy/prepare na.
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
+            final Context app=ctx.getApplicationContext();
+            new Thread(new Runnable(){public void run(){
+                notifyAlertSevInner(app,title,body,id,sev,canonicalId);
+            }}).start();
+            return true;
+        }
+        return notifyAlertSevInner(ctx,title,body,id,sev,canonicalId);
+    }
+    static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId){
         try{
         boolean emerg=sev>=3;
         ensureDirectChannels(ctx);
@@ -817,16 +855,16 @@ public class WeatherEngine {
         long nowMs=System.currentTimeMillis();
         String hash=alertHash(title,body);
         SharedPreferences pr=p(ctx);
-        if(!isTestAlert(title,body)&&duplicateSuppressed(
-                pr.getString("lastNotifyHash",""),
-                pr.getLong("lastNotifyAt",0),hash,nowMs))
+        boolean testAlert=isTestAlert(title,body);
+        if(!testAlert&&notifyHashSeen(pr,hash,nowMs))
             return true; // already buzzed once, duplicate sunno
+        if(!testAlert) claimNotifyHash(pr,hash,nowMs);
         if(notifBlocked){
             if(!emerg) return false;
             EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
                 String.valueOf(nowMs)).apply();
-            boolean ok=DirectSound.play(ctx,sev);
+            boolean ok=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
             pr.edit().putString("lastNotifyHash",hash)
                 .putLong("lastNotifyAt",nowMs).apply();
             return ok;
@@ -835,13 +873,13 @@ public class WeatherEngine {
         // pending-prefetch/offline queue) ekhanei ashe.
         if(emerg) EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"notify");
         Intent i=new Intent(ctx,MainActivity.class);
-        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if(emerg) i.putExtra("emergency_ack",true);
+        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if(emerg){i.putExtra("emergency_ack",true);i.putExtra("emergency_id",canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);}
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         // v3.65 direct sound first, same moment as post. Only
         // definite failure falls back to old sounding channel,
         // so never double sound, never silent.
-        boolean directOk=DirectSound.play(ctx,sev);
+        boolean directOk=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
         String channelId=directOk?directId
             :(emerg?EMERGENCY_CHANNEL:CHANNEL);
         Notification.Builder b;
@@ -862,6 +900,7 @@ public class WeatherEngine {
             // Stop action: sound thame, monitoring chole.
             Intent stopI=new Intent(ctx,AlarmReceiver.class);
             stopI.setAction(EmergencyCoordinator.ACTION_STOP);
+            stopI.putExtra("emergency_id",canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
             PendingIntent stopPi=PendingIntent.getBroadcast(ctx,
                 id+50000,stopI,PendingIntent.FLAG_UPDATE_CURRENT
                 |PendingIntent.FLAG_IMMUTABLE);
@@ -2357,12 +2396,15 @@ public class WeatherEngine {
                 boolean anyEmerg=false;
                 for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
                 int maxSev0=1; for(Alert a:fresh) if(a.sev>maxSev0) maxSev0=a.sev;
-                delivered=notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0);
+                boolean mayBuzz=anyEmerg||PendingAlerts.interactive(ctx)
+                    ||PendingAlerts.screenOffSoundOn(ctx);
+                delivered=mayBuzz?notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0):false;
                 if(!delivered){
                     int maxSev=1; for(Alert a:fresh) if(a.sev>maxSev) maxSev=a.sev;
                     PendingAlerts.storeLocal(ctx,
                         anyEmerg?"Emergency":"Weather suddenly changed",
-                        body.toString(),maxSev,nid);
+                        body.toString(),maxSev,nid,!mayBuzz);
+                    if(!mayBuzz) delivered=true;
                 }
                 // Local emergency (sev 3, already deduped above:
                 // server-suppressed and repeat alerts never reach

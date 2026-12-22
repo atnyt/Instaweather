@@ -139,16 +139,16 @@ export default {
         if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
       }
       if (due) {
-        // Success ping only when the check actually ran with the
-        // main source up; otherwise it would clear a source-down
-        // /fail ping (or mask a crashed check) at healthchecks.
-        let ok = false;
-        try { ok = await runCheck(env, fast) !== false; }
-        catch (e) {
-          await saveLastRun(Date.now(), { runCheck: "err:" +
-            String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
+        const lock = await claimRunCheck().catch(() => null);
+        if (lock) {
+          let ok = false;
+          try { ok = await runCheck(env, fast) !== false; }
+          catch (e) {
+            await saveLastRun(Date.now(), { runCheck: "err:" +
+              String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
+          } finally { await releaseRunCheck(lock).catch(() => {}); }
+          if (ok) await pingHealth(env);
         }
-        if (ok) await pingHealth(env);
       }
     })().catch(() => {}));
   },
@@ -156,7 +156,10 @@ export default {
     ENV = env;
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/health") return health(env);
+      if (url.pathname === "/health") {
+        if (req.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
+        return health(env);
+      }
       if (url.pathname === "/simulate") {
         // Fake rain/thunder through the same alert text/title path.
         // No source calls (no quota), no state writes (no dedupe or
@@ -219,49 +222,64 @@ export default {
 
 // ---------------- endpoints ----------------
 
+async function cacheGetRO(name) {
+  if (ENV && ENV.DB) {
+    try {
+      const row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
+        .bind(name).first();
+      if (row) return row.exp > Date.now() ? JSON.parse(row.v) : null;
+    } catch {}
+  }
+  try {
+    const r = await caches.default.match(cacheKey(name));
+    return r ? await r.json() : null;
+  } catch { return null; }
+}
 async function health(env) {
-  const last = await cacheGet("lastrun");
-  const hb = await cacheGet("heartbeat");
-  const sync = await cacheGet("sync");
-  const quota = await quotaReport().catch(() => null);
+  const last = await cacheGetRO("lastrun").catch(() => null);
+  const hb = await cacheGetRO("heartbeat").catch(() => null);
   const lastRunAgeSec = last && last.at
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
   const heartbeatAgeSec = hb && hb.at
     ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null;
   return json({
     ok: true,
-    // Explicit down flag (ok kept for compatibility): heartbeat
-    // >90s or weather run >12min, same rule as app/watchdog.
     down: (heartbeatAgeSec == null && lastRunAgeSec == null)
       || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
       || (lastRunAgeSec != null && lastRunAgeSec > 720),
     time: new Date().toISOString(),
-    // Dead-man signal: cron runs every 5 min, so age >900s = server
-    // check chain is down (external watcher alerts Asif).
     lastRunAgeSec,
     heartbeatAgeSec,
     healthcheckConfigured: !!(env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL),
-    healthcheckLast: await cacheGet("healthcheck-last").catch(() => null),
-    tokenDead: !!(await cacheGet("token-dead").catch(() => null)),
-    // Last server_down/server_ok control + ack state (no token).
-    control: controlSummary(await cacheGet("control-last").catch(() => null)),
-    pendingCount: (await pendingRows().catch(() => [])).length,
-    sourceDown: await cacheGet("source-down").catch(() => null),
-    riskMode: await cacheGet("riskmode").catch(() => null),
-    quota,
-    configured: {
-      fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
-      deviceToken: !!env.DEVICE_TOKEN,
-      synced: !!sync,
-      weatherapi: !!env.WEATHERAPI_KEY,
-      openweather: !!env.OPENWEATHER_KEY,
-      rainbow: !!env.RAINBOW_KEY,
-      xweather: !!(env.XWEATHER_CLIENT_ID && env.XWEATHER_CLIENT_SECRET),
-      googleWeather: !!env.GOOGLE_WEATHER_KEY,
-      storage: env.DB ? "d1" : "cache",
-    },
-    lastRun: last || null,
   });
+}
+const RUNCHECK_LOCK_MS = 240 * 1000;
+let runCheckInFlight = false;
+async function claimRunCheck() {
+  if (!ENV || !ENV.DB) {
+    if (runCheckInFlight) return null;
+    runCheckInFlight = true; return { mem: true };
+  }
+  await dbInit();
+  const now = Date.now();
+  const row = await ENV.DB.prepare("SELECT v FROM kv WHERE k = ?")
+    .bind("runcheck-lock").first();
+  if (row) { try { if ((JSON.parse(row.v).until || 0) > now) return null; } catch {} }
+  const v = JSON.stringify({ owner: crypto.randomUUID(), until: now + RUNCHECK_LOCK_MS });
+  const exp = now + RUNCHECK_LOCK_MS + 60000;
+  const r = row
+    ? await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
+        .bind(v, exp, "runcheck-lock", row.v).run()
+    : await ENV.DB.prepare("INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO NOTHING")
+        .bind("runcheck-lock", v, exp).run();
+  return (r && r.meta && r.meta.changes === 1) ? { v } : null;
+}
+async function releaseRunCheck(lock) {
+  if (!lock) return;
+  if (lock.mem) { runCheckInFlight = false; return; }
+  await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
+    .bind(JSON.stringify({ owner: null, until: 0 }), Date.now() + 60000,
+      "runcheck-lock", lock.v).run();
 }
 
 // ---------------- control push (server_down / server_ok) ----------------

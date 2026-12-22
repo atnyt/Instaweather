@@ -141,7 +141,20 @@ public class EmergencyTest {
         return ctx.getSharedPreferences(WeatherEngine.PREFS,
             Context.MODE_PRIVATE);
     }
+    static final long AUTO_OFF_MS=120*1000L;
     static boolean isOn(Context ctx) {
+        SharedPreferences pr=prefs(ctx);
+        if(pr.getBoolean("emergTestOn",false)
+                &&"running".equals(pr.getString("emergTestStatus",""))){
+            long started=pr.getLong("emergTestStartedAt",0);
+            long autoOff=pr.getLong("emergTestAutoOffAt",
+                started>0?started+AUTO_OFF_MS:0);
+            if(autoOff>0&&System.currentTimeMillis()>=autoOff){
+                stop(ctx);
+                prefs(ctx).edit().putString("emergTestStatus","auto-off").commit();
+                return false;
+            }
+        }
         return prefs(ctx).getBoolean("emergTestOn", false);
     }
     static boolean isScheduled(Context ctx) {
@@ -172,6 +185,7 @@ public class EmergencyTest {
             .putLong("emergTestLastDueAt", now)
             .putLong("emergTestScheduledAt", now)
             .putLong("emergTestFiredAt", now)
+            .putLong("emergTestAutoOffAt", now+AUTO_OFF_MS)
             .putString("emergTestFiredSource", "manual")
             .commit();
         return fire(app, id);
@@ -288,6 +302,7 @@ public class EmergencyTest {
             .putString("emergTestStatus", "running")
             .putLong("emergTestStartedAt", now)
             .putLong("emergTestFiredAt", now)
+            .putLong("emergTestAutoOffAt", now+AUTO_OFF_MS)
             .putString("emergTestFiredSource", source)
             .putLong("emergTestDueAt", 0).commit();
         cancelAlarm(app);
@@ -317,7 +332,7 @@ public class EmergencyTest {
             .putLong("emergTestDueAt", 0)
             .putLong("emergTestStoppedAt",
                 System.currentTimeMillis()).commit();
-        try { DirectSound.stopAndReset(app); }
+        try { DirectSound.stopIfOwner(id); }
         catch (Exception ignored) {}
         try {
             NotificationManager nm = (NotificationManager)

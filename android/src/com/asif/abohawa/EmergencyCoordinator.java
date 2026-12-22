@@ -95,13 +95,21 @@ public class EmergencyCoordinator {
     // Stop action / tap: sound thame, ack hoy, kintu 60 minute
     // monitoring window chole.
     public static void ack(Context ctx, String how) {
+        ack(ctx,how,null);
+    }
+    public static boolean ack(Context ctx,String how,String owner){
+        String current=prefs(ctx).getString("emergAlertId","");
+        if(owner==null||owner.length()==0) owner=current;
+        if(current.length()>0&&!owner.equals(current)) return false;
         try {
             prefs(ctx).edit().putBoolean("emergAcked", true)
                 .putLong("emergAckedAt", System.currentTimeMillis())
                 .putString("emergAckHow", how).apply();
         } catch (Exception ignored) {}
-        try { DirectSound.stopAndReset(ctx); }
+        try { if(!DirectSound.stopIfOwner(owner))
+            DirectSound.stopIfOwner(current); }
         catch (Exception ignored) {}
+        return true;
     }
 
     // Listener heartbeat watchdog: sound deadline par hole
@@ -114,7 +122,7 @@ public class EmergencyCoordinator {
                     && !prefs(ctx).getBoolean("emergAcked", false)
                     && DirectSound.playerState()
                         .startsWith("playing sev3")) {
-                DirectSound.stop();
+                DirectSound.stopIfOwner(prefs(ctx).getString("emergAlertId",""));
                 prefs(ctx).edit()
                     .putBoolean("emergAcked", true)
                     .putString("emergAckHow", "deadline").apply();
