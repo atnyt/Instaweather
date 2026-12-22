@@ -681,6 +681,42 @@ public class SelfCheck{
         ok(!(Boolean)wo.invoke(null,true,pt0+600000L,0L,pt0),
            "always-on no deadline closed");
 
+        // v3.62 serverDown false fix pure tests: tri-state
+        // unknown != down, TTL expiry, migration cap.
+        Class<?> sw362=Class.forName("com.asif.abohawa.ServerWatch");
+        Method hs=sw362.getDeclaredMethod("healthStatePure",
+            boolean.class,int.class,long.class,long.class);
+        hs.setAccessible(true);
+        ok((Integer)hs.invoke(null,true,200,14L,26L)==0,
+           "health healthy hb14 run26");
+        ok((Integer)hs.invoke(null,true,200,91L,26L)==1,
+           "health down hb91");
+        ok((Integer)hs.invoke(null,false,0,-1L,-1L)==2,
+           "health unknown unreachable not down");
+        ok((Integer)hs.invoke(null,true,500,-1L,-1L)==2,
+           "health unknown http500 not down");
+        ok((Integer)hs.invoke(null,true,200,-1L,-1L)==2,
+           "health unknown no ages not down");
+        Method ttl=sw362.getDeclaredMethod("serverDownFreshPure",
+            boolean.class,long.class,long.class);
+        ttl.setAccessible(true);
+        ok((Boolean)ttl.invoke(null,true,pt0,pt0+19*60*1000L),
+           "serverDown fresh inside TTL");
+        ok(!(Boolean)ttl.invoke(null,true,pt0,pt0+21*60*1000L),
+           "serverDown expired past TTL");
+        ok(!(Boolean)ttl.invoke(null,true,0L,pt0),
+           "serverDown no time not fresh");
+        Method mig=ao361.getDeclaredMethod("migrationServerUntilPure",
+            boolean.class,long.class,long.class,long.class);
+        mig.setAccessible(true);
+        ok((Long)mig.invoke(null,false,pt0-7200000L,0L,pt0)==0L,
+           "migration stale flag no fresh 60min");
+        ok((Long)mig.invoke(null,true,pt0,pt0+7200000L,pt0)
+               ==pt0+3600000L,
+           "migration fresh capped at downAt+60min");
+        ok((Long)mig.invoke(null,true,pt0,0L,pt0)==pt0+3600000L,
+           "migration fresh no existing capped");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

@@ -106,7 +106,7 @@ public class BgTest {
         long start = pr.getLong("bgTestStartAt", 0);
         return active(ctx) && start > 0
             && System.currentTimeMillis() - start < 60000
-            && !pr.getBoolean("serverDown", false);
+            && !ServerWatch.isServerDown(ctx);
     }
 
     static void beat(Context ctx) {
@@ -304,7 +304,7 @@ public class BgTest {
         long now = System.currentTimeMillis();
         pr.edit().putLong("alwaysOnEmergencyUntil",
             prev > now ? prev : 0).commit();
-        if (!pr.getBoolean("serverDown", false) && prev <= now)
+        if (!ServerWatch.isServerDown(ctx) && prev <= now)
             AlwaysOnService.stop(ctx);
     }
 }

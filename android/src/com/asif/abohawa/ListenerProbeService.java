@@ -173,7 +173,7 @@ public class ListenerProbeService extends NotificationListenerService {
                     PendingAlerts.flushLocal(app,
                         System.currentTimeMillis());
                     String r = WeatherEngine.check(app, true);
-                    if (!prefs(app).getBoolean("serverDown", false))
+                    if (!ServerWatch.isServerDown(app))
                         PendingAlerts.flushServer(app,
                             "listener off-screen", false);
                     prefs(app).edit()

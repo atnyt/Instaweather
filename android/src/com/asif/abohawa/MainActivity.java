@@ -166,6 +166,7 @@ public class MainActivity extends Activity{
     }
     // Premium serial menu row: tiny dot, label, chevron, hairline divider.
     TextView menuRowLabel;
+    TextView alwaysOnLabel;
     LinearLayout menuRow(String text,View.OnClickListener click){
         LinearLayout r=new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
@@ -747,8 +748,18 @@ public class MainActivity extends Activity{
             else lastAlertTv.setText("No alert yet");
         }
     }
+    void refreshAlwaysOnBtn(){
+        if(alwaysOnLabel==null) return;
+        boolean on=AlwaysOnService.shouldBeOn(this);
+        long until=AlwaysOnService.deadlineOf(this);
+        alwaysOnLabel.setText(on
+            ? "Always-on: ON ("+AlwaysOnService.liveReason(this)
+                +", auto-off "+clockText(until)+") - tap to turn OFF"
+            : "Always-on: OFF - tap to turn ON (60 min)");
+    }
     void openSettings(){
         showPanel(settingsScroll);
+        refreshAlwaysOnBtn();
         if(rainbowStatusTv!=null) rainbowStatusTv.setText(rainbowStatusText());
         refreshBgInfo();
     }
@@ -908,16 +919,33 @@ public class MainActivity extends Activity{
             sb.append("\nAlways-on: not fresh, heartbeat ").append(age).append("s ago");
         else sb.append("\nAlways-on: off");
         // v3.61 truthful window: reason + hard auto-off time.
-        long aoUntil=Math.max(pr.getLong("alwaysOnUntil",0),
-            pr.getLong("alwaysOnEmergencyUntil",0));
+        long aoUntil=AlwaysOnService.deadlineOf(this);
         if(AlwaysOnService.shouldBeOn(this)&&aoUntil>System.currentTimeMillis())
             sb.append("\nAlways-on reason: ")
-              .append(pr.getString("alwaysOnReason","server"))
+              .append(AlwaysOnService.liveReason(this))
               .append(", auto-off at ")
               .append(new java.text.SimpleDateFormat("HH:mm:ss",
                   java.util.Locale.US).format(new java.util.Date(aoUntil)));
         else if(pr.getBoolean("alwaysOn",false))
             sb.append("\nAlways-on window ended - auto-off in progress");
+        // v3.62 diagnostics: last health proof on screenshot.
+        long shAt=pr.getLong("serverHealthAt",0);
+        sb.append("\nServer health: ")
+          .append(pr.getString("serverHealthResult","unknown"))
+          .append(" http ").append(pr.getInt("serverHealthHttp",0))
+          .append(" hb ").append(pr.getLong("serverHealthHeartbeatAge",-1))
+          .append("s run ").append(pr.getLong("serverHealthLastRunAge",-1))
+          .append("s via ").append(pr.getString("serverHealthSource","-"))
+          .append(shAt>0?" at "+new java.text.SimpleDateFormat("HH:mm:ss",
+              java.util.Locale.US).format(new java.util.Date(shAt)):"")
+          .append(pr.getString("serverHealthError","").length()>0
+              ?" err "+pr.getString("serverHealthError",""):"");
+        long sdAt=pr.getLong("serverDownAt",0);
+        sb.append("\nServer down: ")
+          .append(ServerWatch.isServerDown(this)?"fresh":"no")
+          .append(sdAt>0?" since "+new java.text.SimpleDateFormat("HH:mm:ss",
+              java.util.Locale.US).format(new java.util.Date(sdAt)):"")
+          .append(" via ").append(pr.getString("serverDownSource","-"));
         boolean wlHeld=pr.getBoolean("alwaysOnWakeLockHeld",false);
         boolean fresh=AlwaysOnService.isReallyOn(this);
         sb.append("\nWake lock: ").append(!wlHeld?"not held"
@@ -932,8 +960,7 @@ public class MainActivity extends Activity{
                 pr.getLong("apiTestHeartbeatCount",0)).append(" (this test)");
             sb.append("\nMax heartbeat gap: ").append(
                 pr.getLong("apiTestMaxGapMs",0)/1000).append("s");
-            long until=Math.max(pr.getLong("alwaysOnEmergencyUntil",0),
-                pr.getLong("alwaysOnUntil",0));
+            long until=AlwaysOnService.deadlineOf(this);
             long remain=until-System.currentTimeMillis();
             sb.append("\nWindow remaining: ").append(
                 remain>0?(remain/1000)+"s":"ended");
@@ -1304,7 +1331,7 @@ public class MainActivity extends Activity{
             // a stale flag says starting/stale, never ON.
             boolean ao=AlwaysOnService.isReallyOn(MainActivity.this);
             boolean aoShould=AlwaysOnService.shouldBeOn(MainActivity.this);
-            boolean sd=pr.getBoolean("serverDown",false);
+            boolean sd=ServerWatch.isServerDown(MainActivity.this);
             long aoBeat=pr.getLong("alwaysOnHeartbeatAt",0);
             String aoBeatTxt=aoBeat>0
                 ?" (heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago)":"";
@@ -1446,6 +1473,23 @@ public class MainActivity extends Activity{
             }}).start();
         }}));
         updLabel[0]=menuRowLabel;
+        cardBox.addView(menuDivider());
+        // Manual Always-on ON/OFF (authorised): 60-min auto-off,
+        // label shows live reason + auto-off time.
+        cardBox.addView(menuRow("Always-on: OFF - tap to turn ON (60 min)",
+            new View.OnClickListener(){public void onClick(View v){
+                if(AlwaysOnService.shouldBeOn(MainActivity.this)){
+                    AlwaysOnService.stopManual(MainActivity.this);
+                    showPopup("Always-on OFF");
+                } else {
+                    AlwaysOnService.startManual(MainActivity.this);
+                    showPopup("Always-on ON (manual), auto-off "
+                        +clockText(AlwaysOnService.deadlineOf(
+                            MainActivity.this)));
+                }
+                refreshAlwaysOnBtn();
+            }}));
+        alwaysOnLabel=menuRowLabel;
         page.addView(cardBox);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setGravity(Gravity.CENTER);
@@ -1968,11 +2012,11 @@ public class MainActivity extends Activity{
         long aoBeat=pr.getLong("alwaysOnHeartbeatAt",0);
         String aoBeatTxt=aoBeat>0
             ? ", heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago":"";
-        long aoUntil2=pr.getLong("alwaysOnUntil",0);
+        long aoUntil2=AlwaysOnService.deadlineOf(this);
         String aoOff=aoUntil2>System.currentTimeMillis()
             ? ", auto-off "+clockText(aoUntil2):"";
         String ao=AlwaysOnService.isReallyOn(this)
-            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running"+aoBeatTxt+aoOff+")"
+            ? "\nAlways-on: ON ("+AlwaysOnService.liveReason(this)+", local alerts running"+aoBeatTxt+aoOff+")"
             : AlwaysOnService.shouldBeOn(this)
                 || pr.getBoolean("alwaysOn",false)
             ? "\nAlways-on: starting/stale"+aoBeatTxt

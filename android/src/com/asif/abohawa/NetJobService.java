@@ -92,7 +92,7 @@ public class NetJobService extends JobService{
                 try{
                     android.content.SharedPreferences sp=app.getSharedPreferences(
                         WeatherEngine.PREFS,Context.MODE_PRIVATE);
-                    if((sp.getBoolean("serverDown",false)
+                    if((ServerWatch.isServerDown(app)
                        ||System.currentTimeMillis()
                            <sp.getLong("alwaysOnEmergencyUntil",0))
                        && !BgTest.survivalPhase(app))

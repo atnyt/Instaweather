@@ -67,43 +67,120 @@ public class AlwaysOnService extends Service {
     public static void start(Context ctx, String reason) {
         SharedPreferences pr = prefs(ctx);
         long now = System.currentTimeMillis();
-        // Emergency renews a bounded 60-min window; server reason wins.
-        long until = "emergency".equals(reason)
-            ? now + WINDOW_MS
-            : pr.getLong("alwaysOnEmergencyUntil", 0);
-        String keep = pr.getBoolean("serverDown", false) ? "server" : reason;
-        // v3.61 hard deadline: emergency = its window; confirmed
-        // server-down = 60 min from this fresh confirmation. An
-        // already-open later deadline is never shortened.
-        long deadline = Math.max(pr.getLong("alwaysOnUntil", 0),
-            Math.max(until, now + WINDOW_MS));
-        if ("emergency".equals(reason) && !pr.getBoolean("serverDown", false))
-            deadline = Math.max(until,
-                Math.min(pr.getLong("alwaysOnUntil", 0), until));
-        pr.edit().putString("alwaysOnReason", keep)
-            .putLong("alwaysOnEmergencyUntil", until)
-            .putLong("alwaysOnUntil", deadline).apply();
+        // v3.62 separate deadlines: emergency start renews only
+        // the emergency window, never the server deadline; a
+        // server start never grants a fresh 60 min from a stale
+        // flag (capped at serverDownAt + 60 min). Renewal is
+        // only startServerConfirmed() on fresh confirmation.
+        if ("emergency".equals(reason)) {
+            long emerg = now + WINDOW_MS;
+            pr.edit().putLong("alwaysOnEmergencyUntil", emerg).apply();
+            syncUntil(ctx);
+            pr.edit().putString("alwaysOnReason", liveReason(ctx)).apply();
+            launch(ctx);
+            return;
+        }
+        if (!ServerWatch.isServerDown(ctx)) {
+            // Stale/unknown down state: no server window. An
+            // open emergency window still revives.
+            syncUntil(ctx);
+            if (pr.getLong("alwaysOnEmergencyUntil", 0) > now) launch(ctx);
+            else stop(ctx);
+            return;
+        }
+        long cap = pr.getLong("serverDownAt", now) + WINDOW_MS;
+        long serverUntil = pr.getLong("alwaysOnServerUntil", 0);
+        if (serverUntil <= 0 || serverUntil > cap) serverUntil = cap;
+        pr.edit().putLong("alwaysOnServerUntil", serverUntil).apply();
+        syncUntil(ctx);
+        pr.edit().putString("alwaysOnReason", liveReason(ctx)).apply();
         launch(ctx);
+    }
+
+    // Fresh confirmed-down transition only (ServerWatch two
+    // spaced DOWN answers): the one place the server deadline
+    // renews to now + 60 min.
+    public static void startServerConfirmed(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long serverUntil = System.currentTimeMillis() + WINDOW_MS;
+        pr.edit().putLong("alwaysOnServerUntil", serverUntil)
+            .putString("alwaysOnReason", "server").apply();
+        syncUntil(ctx);
+        launch(ctx);
+    }
+
+    // alwaysOnUntil stays as the display/back-compat deadline:
+    // max of the live separate deadlines, nothing stale.
+    static void syncUntil(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long emerg = pr.getLong("alwaysOnEmergencyUntil", 0);
+        long server = ServerWatch.isServerDown(ctx)
+            ? pr.getLong("alwaysOnServerUntil", 0) : 0;
+        pr.edit().putLong("alwaysOnUntil",
+            Math.max(emerg, server)).apply();
+    }
+
+    // Live reason, never a stale stored pref: server only with
+    // a fresh flag inside its deadline, else emergency/test.
+    static String liveReason(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long now = System.currentTimeMillis();
+        if (ServerWatch.isServerDown(ctx)
+                && pr.getLong("alwaysOnServerUntil", 0) > now)
+            return "server";
+        if (pr.getLong("alwaysOnEmergencyUntil", 0) > now) {
+            String stored = pr.getString("alwaysOnReason", "emergency");
+            if ("test".equals(stored)) return "test";
+            if ("manual".equals(stored)) return "manual";
+            return "emergency";
+        }
+        return "off";
+    }
+
+    // Pure migration cap (unit-tested): stale flag gets no
+    // deadline; fresh flag capped at confirmation + 60 min.
+    static long migrationServerUntilPure(boolean fresh, long downAt,
+            long existingUntil, long now) {
+        if (!fresh || downAt <= 0) return 0;
+        long cap = downAt + WINDOW_MS;
+        if (existingUntil <= 0 || existingUntil > cap) return cap;
+        return existingUntil;
+    }
+
+    // Manual ON/OFF (Settings button, authorised): ON opens a
+    // bounded 60-min manual window (emergency deadline slot,
+    // reason manual, auto-off at deadline); OFF closes the
+    // manual/emergency window and stops the service. A fresh
+    // confirmed server-down window is separate and may revive
+    // for local alerts; status reason stays truthful.
+    public static void startManual(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        pr.edit().putLong("alwaysOnEmergencyUntil",
+                System.currentTimeMillis() + WINDOW_MS)
+            .putString("alwaysOnReason", "manual").apply();
+        syncUntil(ctx);
+        launch(ctx);
+    }
+    public static void stopManual(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        pr.edit().putLong("alwaysOnEmergencyUntil", 0).apply();
+        syncUntil(ctx);
+        stop(ctx);
     }
 
     // Background test: artificial emergency window ending at
     // the test end (never shortening a real emergency window),
     // committed to disk, then the same launch path as a real
-    // emergency. Reason stays "server" if the server is down.
+    // emergency. Server deadline untouched (capped, not renewed).
     public static void startTest(Context ctx, long until) {
         SharedPreferences pr = prefs(ctx);
         long keep = Math.max(until,
             pr.getLong("alwaysOnEmergencyUntil", 0));
-        String reason = pr.getBoolean("serverDown", false)
-            ? "server" : "test";
-        // v3.61: test deadline = test end, unless a real
-        // emergency/server window already runs longer.
-        long deadline = Math.max(keep,
-            pr.getBoolean("serverDown", false)
-                ? pr.getLong("alwaysOnUntil", 0) : 0);
-        pr.edit().putString("alwaysOnReason", reason)
-            .putLong("alwaysOnEmergencyUntil", keep)
-            .putLong("alwaysOnUntil", deadline).commit();
+        pr.edit().putString("alwaysOnReason",
+                ServerWatch.isServerDown(ctx) ? "server" : "test")
+            .putLong("alwaysOnEmergencyUntil", keep).commit();
+        ensureDeadline(ctx);
+        syncUntil(ctx);
         launch(ctx);
     }
 
@@ -125,36 +202,36 @@ public class AlwaysOnService extends Service {
         return deadline > now && (serverDown || emergencyUntil > now);
     }
     static long deadlineOf(Context ctx) {
+        ensureDeadline(ctx);
         return prefs(ctx).getLong("alwaysOnUntil", 0);
     }
-    // Legacy migration: a window opened before v3.61 has no
-    // deadline. Give it one (emergency end, or 60 min for a
-    // known server-down) instead of killing it on update - but
-    // a stale emergency/test window already past gets none.
+    // Migration (v3.62): a pre-v3.62 window has no separate
+    // server deadline. A stale serverDown flag gets NO fresh
+    // 60 min (the 18:50 false-positive bug): it is cleared and
+    // only a still-open emergency window survives. A fresh
+    // flag is capped at serverDownAt + 60 min.
     static void ensureDeadline(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        if (pr.getLong("alwaysOnUntil", 0) > 0) return;
-        long now = System.currentTimeMillis();
-        long emerg = pr.getLong("alwaysOnEmergencyUntil", 0);
-        long deadline = 0;
-        if (emerg > now) deadline = emerg;
-        else if (pr.getBoolean("serverDown", false)
-                && pr.getBoolean("alwaysOn", false))
-            deadline = now + WINDOW_MS;
-        if (deadline > 0)
-            pr.edit().putLong("alwaysOnUntil", deadline).apply();
+        boolean fresh = ServerWatch.isServerDown(ctx);
+        if (fresh && pr.getLong("alwaysOnServerUntil", 0) <= 0) {
+            long serverUntil = migrationServerUntilPure(true,
+                pr.getLong("serverDownAt", 0),
+                pr.getLong("alwaysOnUntil", 0),
+                System.currentTimeMillis());
+            pr.edit().putLong("alwaysOnServerUntil", serverUntil).apply();
+        }
+        syncUntil(ctx);
     }
 
-    // Should Always-on be running right now? Only inside its
-    // hard deadline AND (known server down or emergency/test
-    // window still open). Past the deadline: never.
+    // Should Always-on be running right now? Emergency window
+    // open, or fresh server-down inside its own deadline.
     static boolean shouldBeOn(Context ctx) {
         ensureDeadline(ctx);
         SharedPreferences pr = prefs(ctx);
-        return windowOpen(pr.getBoolean("serverDown", false),
-            pr.getLong("alwaysOnEmergencyUntil", 0),
-            pr.getLong("alwaysOnUntil", 0),
-            System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        return pr.getLong("alwaysOnEmergencyUntil", 0) > now
+            || (ServerWatch.isServerDown(ctx)
+                && pr.getLong("alwaysOnServerUntil", 0) > now);
     }
 
     // Truth for Safe/Self-test: really ON only when the service
@@ -273,7 +350,8 @@ public class AlwaysOnService extends Service {
         try { ctx.stopService(new Intent(ctx, AlwaysOnService.class)); }
         catch (Exception ignored) {}
         prefs(ctx).edit().putBoolean("alwaysOn", false)
-            .putLong("alwaysOnUntil", 0).apply();
+            .putLong("alwaysOnUntil", 0)
+            .putLong("alwaysOnServerUntil", 0).apply();
     }
 
     // Battery/load: continuous wake lock held while on (see
@@ -345,7 +423,8 @@ public class AlwaysOnService extends Service {
             running = false;
             releaseWakeLock();
             prefs(this).edit().putBoolean("alwaysOn", false)
-                .putLong("alwaysOnUntil", 0).apply();
+                .putLong("alwaysOnUntil", 0)
+                .putLong("alwaysOnServerUntil", 0).apply();
             try { stopForeground(true); } catch (Exception ignored) {}
             stopSelf(startId);
             return START_NOT_STICKY;
@@ -388,18 +467,19 @@ public class AlwaysOnService extends Service {
                         }
                     } catch (Exception ignored) { wl = null; }
                     try {
-                    boolean emerg = System.currentTimeMillis()
-                        < prefs(app).getLong("alwaysOnEmergencyUntil", 0);
-                    // False alarm / stale server_down push: if the
-                    // server is in fact healthy (twice, 5s apart)
-                    // and no emergency window is running, turn off
-                    // in seconds instead of after two 3-min loops.
-                    if (!emerg && ServerWatch.serverHealthy(app)) {
+                    // v3.62: healthy clears serverDown always,
+                    // even inside emergency (reason goes live
+                    // emergency/test); service breaks only when
+                    // emergency is also over. Unknown decides
+                    // nothing; TTL expires a stale flag.
+                    if (ServerWatch.healthState(app, "always-on")
+                            == ServerWatch.HEALTHY) {
                         try { Thread.sleep(5000); }
                         catch (InterruptedException e) { break; }
-                        emerg = System.currentTimeMillis()
-                            < prefs(app).getLong("alwaysOnEmergencyUntil", 0);
-                        if (!emerg && ServerWatch.serverHealthy(app))
+                        if (ServerWatch.healthState(app, "always-on")
+                                == ServerWatch.HEALTHY
+                                && System.currentTimeMillis() >= prefs(app)
+                                    .getLong("alwaysOnEmergencyUntil", 0))
                             break; // server back + emergency over: off
                     }
                     // No duplicate fetch: a successful check in
@@ -417,7 +497,7 @@ public class AlwaysOnService extends Service {
                     // Local queue always; server fetch only when
                     // server not known down (no timeout delay).
                     try {
-                        if (prefs(app).getBoolean("serverDown", false))
+                        if (ServerWatch.isServerDown(app))
                             PendingAlerts.flushLocal(app,
                                 System.currentTimeMillis());
                         else PendingAlerts.flush(app, "always-on wake");
@@ -445,7 +525,8 @@ public class AlwaysOnService extends Service {
                     running = false;
                     releaseWakeLock();
                     prefs(app).edit().putBoolean("alwaysOn", false)
-                        .putLong("alwaysOnUntil", 0).apply();
+                        .putLong("alwaysOnUntil", 0)
+                        .putLong("alwaysOnServerUntil", 0).apply();
                     try { stopForeground(true); } catch (Exception ignored) {}
                     stopSelf(sid);
                 }

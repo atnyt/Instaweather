@@ -528,6 +528,7 @@ public class PushReceiver extends BroadcastReceiver {
                 if (!staleControl && normType.equals("server_down")) {
                     prefs(ctx).edit().putBoolean("serverDown", true)
                         .putLong("serverDownAt", now)
+                        .putString("serverDownSource", "push")
                         .putLong("serverControlAt",
                             pushTs > 0 ? pushTs : now).apply();
                     AlwaysOnService.start(ctx);

@@ -492,4 +492,24 @@ done
 if grep -q 'until > started' android/src/com/asif/abohawa/AlwaysOnService.java; then echo "FAIL old until>started break is back"; exit 1; fi
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS always-on auto-off v3.61 wiring present, no WifiLock"
+# ServerDown false fix v3.62 wiring: tri-state, TTL, migration
+# cap, separate deadlines, live reason, diagnostics.
+for pat in 'healthStatePure' 'SERVER_DOWN_TTL_MS = 20' 'CONFIRM_GAP_MS = 45' 'serverDownFreshPure' 'isServerDown' 'confirmServerDown' 'serverHealthResult' 'serverDownSource' 'no validated internet'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ServerWatch.java || { echo "FAIL v3.62 serverwatch missing: $pat"; exit 1; }
+done
+for pat in 'alwaysOnServerUntil' 'startServerConfirmed' 'liveReason' 'migrationServerUntilPure' 'syncUntil' 'never grants a fresh 60 min from a stale'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.62 always-on missing: $pat"; exit 1; }
+done
+for pat in 'Server health: ' 'Server down: ' 'liveReason(this)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.62 diagnostics missing: $pat"; exit 1; }
+done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS serverDown false fix v3.62 wiring present, no WifiLock"
+for pat in 'startManual' 'stopManual' '"manual"'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL manual always-on missing: $pat"; exit 1; }
+done
+for pat in 'refreshAlwaysOnBtn' 'Always-on: OFF - tap to turn ON (60 min)' 'tap to turn OFF'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL manual button missing: $pat"; exit 1; }
+done
+echo "PASS manual Always-on button v3.62 wiring present"
 echo "ALL_SELFCHECKS_OK"

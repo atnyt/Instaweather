@@ -17,7 +17,7 @@ public class BootReceiver extends BroadcastReceiver{
         try{
             SharedPreferences sp=app.getSharedPreferences(
                 WeatherEngine.PREFS,Context.MODE_PRIVATE);
-            if(sp.getBoolean("serverDown",false)
+            if(ServerWatch.isServerDown(app)
                ||System.currentTimeMillis()<sp.getLong("alwaysOnEmergencyUntil",0))
                 AlwaysOnService.revive(app);
             else sp.edit().putBoolean("alwaysOn",false).apply();
