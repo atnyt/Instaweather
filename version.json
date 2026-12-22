@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.84 +8 develop: forecast calibration, alert tuning, quota caps, radar trend + satellite fallback layer, natural proof instrumentation. Sob phone default, app volume baray na.",
- "versionCode": 104,
- "versionName": "3.84"
+ "notes": "v3.85 BMD official CAP warning feed + FCM delivery mapa (latency/cause ledger). Sob phone default, app volume baray na.",
+ "versionCode": 105,
+ "versionName": "3.85"
 }

@@ -699,4 +699,10 @@ for pat in 'quotaCapMonthly' 'ledgerAllowAndCount' 'calibratedRainProb' 'rainSta
 for pat in 'satelliteLayer' 'countRainPx' 'rainTrendLabel'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.84 radar $pat"; exit 1; }; done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.84 +8 develop"
+# v3.85 BMD CAP + FCM delivery mapa
+for pat in 'cap.bmd.gov.bd/api/cap/rss.xml' 'validateBmdCap' 'maybePollBmdCap' 'recordDelivery' 'deliveryStats' 'deliveryCause' 'bmd_cap'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.85 worker $pat"; exit 1; }; done
+grep -qF 'fcmLastLatencyMs' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.85 latency"; exit 1; }
+grep -qF 'FCM delivery:' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.85 delivery status"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.85 BMD CAP + FCM delivery mapa"
 echo "ALL_SELFCHECKS_OK"

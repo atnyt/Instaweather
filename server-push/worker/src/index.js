@@ -53,6 +53,15 @@
 // the quota ledger (10,000/day): blend lightens to 3 models at
 // >=90% and skips at >=100%; the main call is never stopped.
 //
+// v3.85 BMD CAP: official feed cap.bmd.gov.bd/api/cap/rss.xml
+// polled 15-min (ETag conditional GET, exponential backoff on
+// failure, GUID dedupe, sender/expiry/area validated). Any BMD
+// failure is silent: the normal weather system is the fallback.
+// v3.85 FCM delivery mapa: delivery/<alertId> ledger records
+// created/sent/FCM-ok/received/shown/sound/stopped times; ack
+// stages update it. POST /delivery-stats (device auth) returns
+// recent alerts + latency aggregates + likely delay cause.
+//
 // Control state: D1/Cache key "control-last" {controlId, type, ts,
 // title, body, ackedAt, attempts, lastSentAt, lastAttemptAt}
 // (attempts = FCM-accepted sends), shared with the watchdog worker
@@ -116,6 +125,7 @@ export default {
       // Unacked sev2/sev3 pending repush (+10/+30, +30) each minute.
       await maybeRepushPending(env).catch(() => {});
       await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
+      await maybePollBmdCap(env).catch(() => {}); // v3.85 BMD CAP
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       let fast = false;
@@ -211,6 +221,7 @@ export default {
       }
       if (url.pathname === "/ack") return ack(req, env);
       if (url.pathname === "/pending-alerts") return pendingList(req, env);
+      if (url.pathname === "/delivery-stats") return deliveryStats(req, env);
       if (url.pathname === "/pending-test") return pendingTest(req, env);
       if (url.pathname === "/pending-test-delayed") return pendingTestDelayed(req, env);
       if (url.pathname === "/sync") {
@@ -246,8 +257,15 @@ async function health(env) {
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
   const heartbeatAgeSec = hb && hb.at
     ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null;
+  const bmd = await cacheGetRO("bmdcap").catch(() => null);
+  const dsum = deliverySummary(
+    (await cacheGetRO("delivery-recent").catch(() => null)) || []);
   return json({
     ok: true,
+    bmdCap: bmd ? { lastPollAgeSec: bmd.lastPollAt
+        ? Math.max(0, Math.round((Date.now() - bmd.lastPollAt) / 1000)) : null,
+      fails: bmd.fails || 0, lastAlertAt: bmd.lastAlertAt || null } : null,
+    delivery: dsum,
     down: (heartbeatAgeSec == null && lastRunAgeSec == null)
       || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
       || (lastRunAgeSec != null && lastRunAgeSec > 720),
@@ -598,6 +616,9 @@ async function maybeRepushPending(env) {
         repush: String(stage) },
       tag: row.key || "instaweather",
     }).catch(() => ({ ok: false }));
+    await recordDelivery(row.alertId, { key: row.key, sev: row.sev,
+      createdAt: row.createdAt, sentAt: now, fcmOk: !!r.ok,
+      repush: stage }).catch(() => {});
     if (r.ok) n++;
     else await pendingUnclaimRepush(row.alertId, stage, done)
       .catch(() => {});
@@ -695,6 +716,8 @@ async function ack(req, env) {
       && body.alertId.length > 0 && body.alertId.length <= 200) {
     const stage = ["received","sound","stopped","shown"].includes(body.stage) ? body.stage : "shown";
     await cachePut("ackledger/" + body.alertId, { stage, at: Date.now() }, 7*24*3600).catch(()=>{});
+    await deliveryAck(body.alertId, stage,
+      typeof body.ts === "number" ? body.ts : null).catch(() => {});
     const removed = stage === "received" ? false : await pendingAck(body.alertId).catch(() => false);
     return json({ ok: true, acked: removed, alertId: body.alertId, stage });
   }
@@ -1039,6 +1062,9 @@ async function runCheck(env, fast) {
     }).catch(e => ({ ok: false, error: String(e) }));
     delivered = !!r.ok;
     sources.push = delivered ? "sent" : "failed";
+    await recordDelivery(alertId, { key: fresh[0].key, sev: maxSev,
+      createdAt: now, sentAt: Date.now(), fcmOk: delivered })
+      .catch(() => {});
   } else if (fresh.length) {
     // No token yet: still pending, app open after sync flushes.
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -1052,6 +1078,9 @@ async function runCheck(env, fast) {
       sev: maxSev, createdAt: now }).catch(() => {});
     delivered = true;
     sources.push = "pending-no-token";
+    await recordDelivery(alertId, { key: fresh[0].key, sev: maxSev,
+      createdAt: now, sentAt: null, fcmOk: false, noToken: true })
+      .catch(() => {});
   }
 
   // Baseline + dedupe written only after delivery (app rule), so a
@@ -1116,7 +1145,9 @@ async function noteMainSource(env, ok, token, place, now) {
         data: { type: "alert", alertId, key: "source_ok",
           keys: "source_ok", sev: "1", title, body, ts: String(now) },
         tag: "source_ok",
-      }).catch(() => {});
+      }).then(r => recordDelivery(alertId, { key: "source_ok", sev: 1,
+        createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
+        .catch(() => {});
     } else if (st.fails) {
       await cachePut("source-down", { fails: 0, at: now },
         7 * 24 * 3600).catch(() => {});
@@ -1145,7 +1176,9 @@ async function noteMainSource(env, ok, token, place, now) {
     data: { type: "alert", alertId, key: "source_down",
       keys: "source_down", sev: "2", title, body, ts: String(now) },
     tag: "source_down",
-  }).catch(() => {});
+  }).then(r => recordDelivery(alertId, { key: "source_down", sev: 2,
+      createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
+      .catch(() => {});
   await pingHealthFail(env).catch(() => {});
 }
 
@@ -1813,6 +1846,243 @@ async function cachePut(name, value, ttlSec) {
 }
 
 // ---------------- FCM ----------------
+
+
+// ---------------- v3.85 BMD CAP + FCM delivery mapa ----------------
+const BMD_RSS = "https://cap.bmd.gov.bd/api/cap/rss.xml";
+const BMD_POLL_MS = 15 * 60 * 1000;
+function xmlTag(xml, tag) {
+  const m = xml.match(new RegExp("<(?:cap:)?" + tag + "(?:\\s[^>]*)?>([\\s\\S]*?)</(?:cap:)?" + tag + ">"));
+  return m ? xmlUnescape(m[1].trim()) : "";
+}
+function xmlTags(xml, tag) {
+  const out = [], re = new RegExp("<(?:cap:)?" + tag + "(?:\\s[^>]*)?>([\\s\\S]*?)</(?:cap:)?" + tag + ">", "g");
+  let m; while ((m = re.exec(xml))) out.push(xmlUnescape(m[1].trim()));
+  return out;
+}
+function xmlUnescape(t) {
+  return String(t || "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function bmdSev(severity) {
+  const v = String(severity || "").toLowerCase();
+  if (v === "extreme" || v === "severe") return 3;
+  if (v === "moderate") return 2;
+  return 1; // minor / unknown: quiet sev1, still official
+}
+function pointInPolygon(lat, lon, poly) {
+  const pts = String(poly || "").trim().split(/\s+/).map(p => {
+    const [la, lo] = p.split(",").map(Number); return [la, lo];
+  }).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  if (pts.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [yi, xi] = pts[i], [yj, xj] = pts[j];
+    if ((yi > lat) !== (yj > lat) &&
+        lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+// Pure validator (self-check mirrors these rules): returns
+// {ok, sev, headline...} or {ok:false, why}. Never throws.
+function validateBmdCap(xml, lat, lon, now) {
+  try {
+    const sender = xmlTag(xml, "sender").toLowerCase();
+    const senderName = xmlTag(xml, "senderName");
+    if (!sender.endsWith("@bmd.gov.bd") &&
+        !/bangladesh meteorological department/i.test(senderName))
+      return { ok: false, why: "sender" };
+    if (xmlTag(xml, "status") !== "Actual") return { ok: false, why: "status" };
+    const msgType = xmlTag(xml, "msgType");
+    if (msgType !== "Alert" && msgType !== "Update")
+      return { ok: false, why: "msgType" };
+    const expires = Date.parse(xmlTag(xml, "expires"));
+    if (!Number.isFinite(expires) || expires <= now)
+      return { ok: false, why: "expired" };
+    const areas = xmlTags(xml, "areaDesc");
+    const polys = xmlTags(xml, "polygon");
+    const relevant = areas.some(a => /dhaka/i.test(a)) ||
+      polys.some(p => pointInPolygon(lat, lon, p)) ||
+      polys.some(p => pointInPolygon(23.7465, 90.3760, p)); // Dhanmondi
+    if (!relevant) return { ok: false, why: "area" };
+    const headline = xmlTag(xml, "headline");
+    if (!headline) return { ok: false, why: "headline" };
+    return { ok: true, sev: bmdSev(xmlTag(xml, "severity")),
+      event: xmlTag(xml, "event"), headline,
+      description: xmlTag(xml, "description"),
+      instruction: xmlTag(xml, "instruction"),
+      expires, areas };
+  } catch { return { ok: false, why: "parse" }; }
+}
+async function maybePollBmdCap(env) {
+  const now = Date.now();
+  const st = (await cacheGet("bmdcap").catch(() => null)) ||
+    { seen: [], fails: 0, nextPollAt: 0 };
+  if (st.nextPollAt && now < st.nextPollAt) return { skipped: true };
+  const sync = await cacheGet("sync").catch(() => null);
+  const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
+  const lon = sync ? sync.lon : (num(env.LON) ?? DEFAULT_LON);
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  try {
+    const headers = { "User-Agent": "Instaweather/3.85 (personal weather app)" };
+    if (st.etag) headers["If-None-Match"] = st.etag;
+    if (st.lastModified) headers["If-Modified-Since"] = st.lastModified;
+    const res = await fetch(BMD_RSS,
+      { headers, signal: AbortSignal.timeout(10000) });
+    if (res.status === 304) {
+      await cachePut("bmdcap", { ...st, fails: 0, lastPollAt: now,
+        nextPollAt: now + BMD_POLL_MS }, 30 * 24 * 3600);
+      return { notModified: true };
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const rss = await res.text();
+    if (rss.length > 512 * 1024) throw new Error("rss too large");
+    const items = [];
+    for (const chunk of rss.split(/<item>/).slice(1)) {
+      const guid = xmlTag(chunk, "guid"), link = xmlTag(chunk, "link");
+      const pub = Date.parse(xmlTag(chunk, "pubDate"));
+      if (guid && link) items.push({ guid, link, pub });
+    }
+    const seen = new Set(st.seen || []);
+    const fresh = items.filter(i => !seen.has(i.guid));
+    // Newest first; only recent items may alert (first-deploy
+    // flood guard), older/expired are just marked seen.
+    fresh.sort((a, b) => (b.pub || 0) - (a.pub || 0));
+    let alerted = 0;
+    for (const item of fresh) {
+      seen.add(item.guid);
+      if (alerted >= 2) continue;
+      if (!item.pub || now - item.pub > 48 * 3600 * 1000) continue;
+      let u; try { u = new URL(item.link); } catch { continue; }
+      if (u.protocol !== "https:" || u.hostname !== "cap.bmd.gov.bd" ||
+          !u.pathname.startsWith("/api/cap/")) continue;
+      const capRes = await fetch(u.toString(), {
+        headers: { "User-Agent": headers["User-Agent"] },
+        signal: AbortSignal.timeout(10000) }).catch(() => null);
+      if (!capRes || !capRes.ok) continue;
+      const xml = await capRes.text().catch(() => "");
+      if (!xml || xml.length > 512 * 1024) continue;
+      const v = validateBmdCap(xml, lat, lon, now);
+      if (!v.ok) continue;
+      const alertId = "bmd-" + item.guid.slice(0, 64);
+      const title = v.sev >= 3 ? "Emergency" : "BMD warning";
+      const body = (v.headline +
+        (v.instruction ? "\n" + v.instruction : "") +
+        "\nSource: Bangladesh Meteorological Department (BMD)")
+        .slice(0, 900);
+      await pendingStore({ alertId, key: "bmd_cap", title, body,
+        sev: v.sev, createdAt: now, lastPushAt: now }).catch(() => {});
+      let fcmOk = false;
+      if (token) {
+        const r = await sendPush(env, token, {
+          title, body, ttlSec: pendingExpiryMs(v.sev) / 1000,
+          data: { type: "alert", alertId, key: "bmd_cap",
+            keys: "bmd_cap", sev: String(v.sev), title, body,
+            ts: String(now) },
+          tag: "bmd_cap",
+        }).catch(() => ({ ok: false }));
+        fcmOk = !!r.ok;
+      }
+      await recordDelivery(alertId, { key: "bmd_cap", sev: v.sev,
+        createdAt: now, sentAt: token ? Date.now() : null,
+        fcmOk, noToken: !token }).catch(() => {});
+      alerted++;
+      st.lastAlertAt = now;
+    }
+    await cachePut("bmdcap", { ...st, seen: [...seen].slice(-100),
+      fails: 0, lastPollAt: now, nextPollAt: now + BMD_POLL_MS,
+      etag: res.headers.get("etag") || st.etag || null,
+      lastModified: res.headers.get("last-modified") || st.lastModified || null },
+      30 * 24 * 3600);
+    return { alerted, fresh: fresh.length };
+  } catch (e) {
+    // Backoff 15/30/60/120 min; silent fallback, no alert.
+    const fails = (st.fails || 0) + 1;
+    const wait = Math.min(120, 15 * Math.pow(2, Math.min(fails - 1, 3))) * 60 * 1000;
+    await cachePut("bmdcap", { ...st, fails, lastPollAt: now,
+      nextPollAt: now + wait, lastError: String(e && e.message || e).slice(0, 80) },
+      30 * 24 * 3600).catch(() => {});
+    return { error: true, fails };
+  }
+}
+// Delivery ledger: one kv record per alert + recent index (50).
+async function recordDelivery(alertId, patch) {
+  if (!alertId) return;
+  const now = Date.now();
+  const cur = (await cacheGet("delivery/" + alertId).catch(() => null)) || {};
+  const next = { ...cur, alertId,
+    key: patch.key || cur.key || "", sev: patch.sev || cur.sev || 1,
+    createdAt: cur.createdAt || patch.createdAt || now,
+    sentAt: patch.sentAt !== undefined ? patch.sentAt : (cur.sentAt || null),
+    fcmOk: patch.fcmOk !== undefined ? patch.fcmOk : (cur.fcmOk || false),
+    noToken: patch.noToken || cur.noToken || false,
+    attempts: (cur.attempts || 0) + (patch.sentAt ? 1 : 0),
+    repushes: (cur.repushes || 0) + (patch.repush ? 1 : 0),
+    receivedAt: cur.receivedAt || null, shownAt: cur.shownAt || null,
+    soundAt: cur.soundAt || null, stoppedAt: cur.stoppedAt || null };
+  await cachePut("delivery/" + alertId, next, 14 * 24 * 3600);
+  const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
+  const kept = recent.filter(x => x.alertId !== alertId);
+  kept.push(next);
+  await cachePut("delivery-recent", kept.slice(-50), 14 * 24 * 3600);
+}
+async function deliveryAck(alertId, stage, deviceTs) {
+  const now = Date.now();
+  const cur = (await cacheGet("delivery/" + alertId).catch(() => null)) ||
+    { alertId, createdAt: null, attempts: 0 };
+  const field = stage === "received" ? "receivedAt"
+    : stage === "sound" ? "soundAt"
+    : stage === "stopped" ? "stoppedAt" : "shownAt";
+  if (!cur[field]) cur[field] = now; // first ack wins
+  if (deviceTs) cur.deviceTs = deviceTs;
+  await cachePut("delivery/" + alertId, cur, 14 * 24 * 3600);
+  const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
+  const i = recent.findIndex(x => x.alertId === alertId);
+  if (i >= 0) recent[i] = { ...recent[i], ...cur };
+  else recent.push(cur);
+  await cachePut("delivery-recent", recent.slice(-50), 14 * 24 * 3600);
+}
+function deliveryCause(d, now) {
+  if (d.noToken) return "no-token";
+  if (d.sentAt && !d.fcmOk && !d.receivedAt) return "fcm-failed";
+  if (!d.receivedAt)
+    return now - (d.createdAt || now) > 30 * 60 * 1000
+      ? "no-ack (frozen/offline?)" : "waiting";
+  const lat = d.receivedAt - (d.sentAt ?? d.createdAt ?? d.receivedAt);
+  if (lat > 5 * 60 * 1000) return "slow-delivery (freeze/network)";
+  if (d.shownAt && d.shownAt - d.receivedAt > 5 * 60 * 1000)
+    return "shown-late (screen-off hold)";
+  return "fast";
+}
+function deliverySummary(recent) {
+  const now = Date.now();
+  const week = (recent || []).filter(d => d.createdAt &&
+    now - d.createdAt < 7 * 24 * 3600 * 1000);
+  const lats = week.filter(d => d.receivedAt && (d.sentAt || d.createdAt))
+    .map(d => d.receivedAt - (d.sentAt || d.createdAt))
+    .filter(x => x >= 0).sort((a, b) => a - b);
+  const pct = q => lats.length
+    ? Math.round(lats[Math.min(lats.length - 1, Math.floor(q * lats.length))] / 1000)
+    : null;
+  return { last7d: week.length,
+    received: week.filter(d => d.receivedAt).length,
+    shown: week.filter(d => d.shownAt).length,
+    fcmFailed: week.filter(d => d.sentAt && !d.fcmOk).length,
+    medianLatencySec: pct(0.5), p90LatencySec: pct(0.9) };
+}
+async function deliveryStats(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
+  const now = Date.now();
+  return json({ ok: true, summary: deliverySummary(recent),
+    recent: recent.slice(-20).reverse().map(d => ({ ...d,
+      latencySec: d.receivedAt && (d.sentAt || d.createdAt)
+        ? Math.round((d.receivedAt - (d.sentAt || d.createdAt)) / 1000) : null,
+      cause: deliveryCause(d, now) })) });
+}
 
 async function sendPush(env, token, msg) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)

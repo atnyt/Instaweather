@@ -645,6 +645,13 @@ public class PushReceiver extends BroadcastReceiver {
                 long ts = Long.parseLong(firstOf(intent, "ts", "sentAt"));
                 pushCreatedAt = normalizeTsMs(ts,now);
             } catch (Exception ignored) {}
+            // v3.85 delivery mapa: server ts -> phone arrival.
+            try { prefs(ctx).edit()
+                .putLong("fcmLastLatencyMs",
+                    Math.max(0, now - pushCreatedAt))
+                .putString("fcmLastAlertKey",
+                    serverType == null ? "alert" : serverType)
+                .apply(); } catch (Exception ignored) {}
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServer(ctx, alertId, serverType,
                 title, body, sev, pushCreatedAt, false);

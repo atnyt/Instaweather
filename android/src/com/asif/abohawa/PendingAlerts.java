@@ -293,7 +293,8 @@ public class PendingAlerts {
         new Thread(new Runnable() { public void run() {
             String body = "{\"alertId\":\""
                 + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
-                + "\",\"type\":\"alert\",\"stage\":\"shown\"}";
+                + "\",\"type\":\"alert\",\"stage\":\"shown\""
+                + ",\"ts\":" + System.currentTimeMillis() + "}";
             postJson(app, PushReceiver.ACK_URL, body);
         }}).start();
     }
@@ -306,7 +307,8 @@ public class PendingAlerts {
         new Thread(new Runnable() { public void run() {
             String body = "{\"alertId\":\""
                 + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
-                + "\",\"type\":\"alert\",\"stage\":\"" + stage + "\"}";
+                + "\",\"type\":\"alert\",\"stage\":\"" + stage + "\""
+                + ",\"ts\":" + System.currentTimeMillis() + "}";
             postJson(app, PushReceiver.ACK_URL, body);
         }}).start();
     }
@@ -819,6 +821,13 @@ screenOffSoundOn(app))) claim.add(a);
         if (sd >= 0) sb.append("\nScreen-on instant: local ")
           .append(pr.getInt("screenInstantLocalShown", 0))
           .append(" shown in ").append(sd).append("ms");
+        // v3.85 FCM delivery mapa: last push latency on phone.
+        long fcmLat = pr.getLong("fcmLastLatencyMs", -1);
+        if (fcmLat >= 0) sb.append("\nFCM delivery: last alert arrived in ")
+          .append(fcmLat < 1000 ? fcmLat + "ms"
+              : (fcmLat / 1000) + "s")
+          .append(" (").append(pr.getString("fcmLastAlertKey", "alert"))
+          .append(")");
         try {
             JSONArray q = new JSONArray(
                 pr.getString("localPending", "[]"));
