@@ -329,3 +329,19 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJAR" \
 javac -encoding UTF-8 -cp "$AJAR:$TMP/classes" -d "$TMP/classes" tests/SelfCheck.java
 java -cp "$AJAR:$TMP/classes" SelfCheck
 echo "ALL_SELFCHECKS_OK"
+
+# Background test v3.45 wiring: one click, screen-off + app-remove
+# measured separately, two result lines in notification/Self-test/Safe.
+for pat in 'bgTestPid' 'bgTestDestroyed' 'currentTimeMillis()+20*1000'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/Scheduler.java \
+    || { echo "FAIL bg test wiring missing in Scheduler: $pat"; exit 1; }
+done
+for pat in 'isInteractive' 'Screen off: ' 'App removed: ' 'bgTestScreen' 'bgTestRemoved'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlarmReceiver.java \
+    || { echo "FAIL bg test wiring missing in AlarmReceiver: $pat"; exit 1; }
+done
+for pat in 'bgTestResultText' 'bgTestDestroyed' 'Remove the app from recents and lock the screen'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL bg test wiring missing in MainActivity: $pat"; exit 1; }
+done
+echo "PASS background test v3.45 wiring present"

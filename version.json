@@ -1,6 +1,6 @@
 {
-  "versionCode": 64,
-  "versionName": "3.44",
+  "versionCode": 65,
+  "versionName": "3.45",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.44: Always-on panel-free strength: specialUse service (no 6h cap), recents-remove revival, phone itself detects server down in background, data-only control push with ack+resend, heartbeat truth in Safe/Self-test, local emergency auto-on."
+  "notes": "v3.45: Background test one click tests screen-off and app-remove together (20 seconds to remove app + lock screen); result as two separate lines in the notification, Self-test and Safe."
 }

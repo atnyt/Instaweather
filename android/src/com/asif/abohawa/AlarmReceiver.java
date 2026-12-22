@@ -21,10 +21,21 @@ public class AlarmReceiver extends BroadcastReceiver{
             try{
                 if(bgTest){
                     String time=new SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(new Date());
+                    SharedPreferences pr=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                    // Measure BEFORE notifying: the popup itself can
+                    // wake the screen, which must not flip the result.
+                    boolean screenOff=pm!=null && !pm.isInteractive();
+                    boolean removed=pr.getBoolean("bgTestDestroyed",false)
+                        || (pr.getInt("bgTestPid",0)!=0
+                            && pr.getInt("bgTestPid",0)!=android.os.Process.myPid());
+                    String screenLine="Screen off: "+(screenOff?"PASS":"FAIL (screen was on)");
+                    String removeLine="App removed: "+(removed?"PASS":"FAIL (app was not removed)");
                     boolean sent=WeatherEngine.notifyAlert(app,"Background test",
-                        "Background test - "+time+". Background alerts are working, even with the app closed.",9002);
-                    app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE).edit()
+                        screenLine+"\n"+removeLine+"\nBackground test - "+time+".",9002);
+                    pr.edit()
                         .putLong(sent?"bgTestFiredAt":"bgTestFailedAt",System.currentTimeMillis())
+                        .putString("bgTestScreen",screenLine)
+                        .putString("bgTestRemoved",removeLine)
                         .remove("bgTestAt").apply();
                 }else{
                     // Revival: if Always-on should be running (server

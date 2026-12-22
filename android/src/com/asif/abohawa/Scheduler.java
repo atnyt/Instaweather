@@ -57,7 +57,9 @@ public class Scheduler{
         i.putExtra("bgtest",true);
         PendingIntent pi=PendingIntent.getBroadcast(ctx,2003,i,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        long trigger=System.currentTimeMillis()+10*1000;
+        // 20 seconds: enough time to remove the app from recents
+        // AND lock the screen, so one click tests both together.
+        long trigger=System.currentTimeMillis()+20*1000;
         boolean ok=false;
         // User-requested test must fire with screen off / app closed.
         // setExactAndAllowWhileIdle is quota-limited in Doze (the
@@ -83,7 +85,12 @@ public class Scheduler{
         }
         if(!ok) return -1;
         ctx.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE)
-            .edit().putLong("bgTestAt",trigger).apply();
+            .edit().putLong("bgTestAt",trigger)
+            // Process id at arm time: if the alarm fires in a new
+            // process, the app really was removed/killed in between.
+            .putInt("bgTestPid",android.os.Process.myPid())
+            .putBoolean("bgTestDestroyed",false)
+            .remove("bgTestScreen").remove("bgTestRemoved").apply();
         return trigger;
     }
     // Immediate Always-on revival (onTaskRemoved / service killed

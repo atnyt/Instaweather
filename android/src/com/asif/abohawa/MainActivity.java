@@ -454,6 +454,17 @@ public class MainActivity extends Activity{
         super.onBackPressed();
     }
     protected void onDestroy(){
+        // Background test: activity destroyed by recents-remove
+        // (not back-press finish, not rotation) while a test is
+        // armed = the app really was removed. If the process is
+        // killed outright this never runs; the pid change at fire
+        // time covers that case instead.
+        try{
+            SharedPreferences pr2=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
+            if(pr2.getLong("bgTestAt",0)>System.currentTimeMillis()
+               && !isFinishing() && !isChangingConfigurations())
+                pr2.edit().putBoolean("bgTestDestroyed",true).apply();
+        }catch(Exception e){}
         if(listener!=null){
             try{ LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
                  lm.removeUpdates(listener); }catch(Exception e){}
@@ -703,6 +714,7 @@ public class MainActivity extends Activity{
         long testAt=pr2.getLong("bgTestAt",0);
         if(testAt>System.currentTimeMillis())
             sb.append("\nBackground test at ").append(f.format(new Date(testAt)));
+        sb.append(bgTestResultText(pr2));
         bgInfoTv.setText(sb.toString());
         if(lastAlertTv!=null){
             long la=pr2.getLong("lastAlertAt",0);
@@ -1014,7 +1026,7 @@ public class MainActivity extends Activity{
         actionBox.addView(menuRow("Background test",new View.OnClickListener(){
             public void onClick(View v){
                 long at=Scheduler.scheduleBackgroundTest(MainActivity.this);
-                if(at>0) showPopup("Test alert in 10 seconds. Close the app and lock the screen now.");
+                if(at>0) showPopup("Test alert in 20 seconds. Remove the app from recents and lock the screen now.");
                 else showPopup("Could not schedule the test. Allow exact alarms below.");
                 refreshBgInfo();
             }}));
@@ -1416,6 +1428,18 @@ public class MainActivity extends Activity{
         return new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
             .format(new Date(ms));
     }
+    // Last Background test result as two separate lines (screen
+    // off / app removed), shown in Self-test and Safe so the two
+    // are never mixed into one unclear line.
+    String bgTestResultText(SharedPreferences p){
+        String scr=p.getString("bgTestScreen","");
+        String rem=p.getString("bgTestRemoved","");
+        if(scr.length()==0||rem.length()==0) return "";
+        long at=p.getLong("bgTestFiredAt",0);
+        String when=at>0?" ("+new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+            .format(new Date(at))+")":"";
+        return "\nBackground test result"+when+":\n"+scr+"\n"+rem;
+    }
     String pushStatusText(){
         // ON only with a fresh loop heartbeat (<7 min); stale
         // flag / should-be-on but not beating = starting/stale.
@@ -1428,6 +1452,7 @@ public class MainActivity extends Activity{
                 || pr.getBoolean("alwaysOn",false)
             ? "\nAlways-on: starting/stale"+aoBeatTxt
             : "\nAlways-on: off (normal)";
+        ao+=bgTestResultText(pr);
         if(pr.getString("fcmToken","").length()>0){
             long last=pr.getLong("fcmLastPushAt",0);
             long syncOk=pr.getLong("syncLastOkAt",0);
