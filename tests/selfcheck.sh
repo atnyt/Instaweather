@@ -694,4 +694,9 @@ if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock p
 grep -qF 'pressureDropHint' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 motion hint"; exit 1; }
 grep -qF 'TYPE_SIGNIFICANT_MOTION' android/src/com/asif/abohawa/MotionHint.java || { echo "FAIL v3.83 significant motion"; exit 1; }
 echo "PASS v3.83 sorboccho develop"
+# v3.84 +8 develop
+for pat in 'quotaCapMonthly' 'ledgerAllowAndCount' 'calibratedRainProb' 'rainStartThreshold' 'rainTrend' 'proofOutcomeDue' 'evaluateProofAndCalibration' 'recordProof'; do grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.84 engine $pat"; exit 1; }; done
+for pat in 'satelliteLayer' 'countRainPx' 'rainTrendLabel'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.84 radar $pat"; exit 1; }; done
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.84 +8 develop"
 echo "ALL_SELFCHECKS_OK"

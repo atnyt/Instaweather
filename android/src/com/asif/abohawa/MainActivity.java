@@ -3160,6 +3160,19 @@ public class MainActivity extends Activity{
         showPanel(radarScroll);
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) loadRadar();
     }
+    int countRainPx(Bitmap[][] frame){
+        int count=0;
+        if(frame==null) return 0;
+        for(int ty=0;ty<3;ty++)for(int tx=0;tx<3;tx++){
+            Bitmap rb=frame[ty][tx]; if(rb==null) continue;
+            int bw=rb.getWidth(), bh=rb.getHeight();
+            int[] px=new int[bw*bh];
+            rb.getPixels(px,0,bw,0,0,bw,bh);
+            for(int i=0;i<px.length;i+=4)
+                if(WeatherEngine.isRainPixel(px[i])) count++;
+        }
+        return count;
+    }
     void loadRadar(){
         final int gen=++radarGen;
         stopRadarAnim();
@@ -3207,7 +3220,29 @@ public class MainActivity extends Activity{
                     latest[i/3][i%3]=latestFlat[i];
                     if(latestFlat[i]==null) latestMissing++;
                 }
-                if(latestMissing==9) throw new Exception("rain tiles failed");
+                boolean satelliteLayer=false;
+                if(latestMissing==9){
+                    // v3.84 radar layer fallback: RainViewer satellite
+                    // infrared frames from the same free index. Real
+                    // cloud data, labelled satellite, never called rain.
+                    try{
+                        JSONArray sat=root.optJSONObject("satellite")==null?null
+                            :root.optJSONObject("satellite").optJSONArray("infrared");
+                        if(sat!=null&&sat.length()>0){
+                            String sp=sat.optJSONObject(sat.length()-1).optString("path","");
+                            if(sp.length()>0){
+                                String[] satUrls=new String[9]; int sk=0;
+                                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,sk++)
+                                    satUrls[sk]=host+sp+"/256/"+z+"/"+(cx+dx)+"/"+(cy+dy)+"/0/0_0.png";
+                                Bitmap[] satFlat=fetchTilesParallel(satUrls,TILE_TTL_RADAR,"sat",false);
+                                int got=0;
+                                for(int i=0;i<9;i++){ latest[i/3][i%3]=satFlat[i]; if(satFlat[i]!=null)got++; }
+                                if(got>0){ satelliteLayer=true; latestMissing=9-got; }
+                            }
+                        }
+                    }catch(Exception ignored){}
+                    if(!satelliteLayer) throw new Exception("rain tiles failed");
+                }
                 // Nearest real rain from the latest frame's pixels.
                 int step=2, gw=768/step, gh=768/step;
                 boolean[] grid=new boolean[gw*gh];
@@ -3237,7 +3272,8 @@ public class MainActivity extends Activity{
                 StringBuilder sb=new StringBuilder(nearText);
                 if(when.length()>0) sb.append(" \u00B7 ").append(when);
                 if(place.length()>0) sb.append(" \u00B7 ").append(place);
-                if(latestMissing>0) sb.append(" \u00B7 partial data");
+                if(satelliteLayer) sb.append(" \u00B7 satellite cloud layer");
+                else if(latestMissing>0) sb.append(" \u00B7 partial data");
                 final String st=sb.toString();
                 final java.util.List<Bitmap[][]> frames=
                     new java.util.ArrayList<>();
@@ -3279,10 +3315,24 @@ public class MainActivity extends Activity{
                     }
                     final long[] keptT=new long[keptTimes.size()];
                     for(int i=0;i<keptT.length;i++) keptT[i]=keptTimes.get(i);
+                    // v3.84 radar trend: rain area oldest vs latest.
+                    String trendLabel="";
+                    try{
+                        if(kept.size()>=2){
+                            int oldPx=countRainPx(kept.get(0));
+                            int newPx=countRainPx(kept.get(kept.size()-1));
+                            trendLabel=WeatherEngine.rainTrendLabel(
+                                WeatherEngine.rainTrend(oldPx,newPx));
+                        }
+                    }catch(Exception ignored){}
+                    final String trendFinal=trendLabel;
                     runOnUiThread(new Runnable(){public void run(){
                         if(gen!=radarGen||radarView==null) return;
                         radarFrames=kept; radarFrameTimes=keptT;
                         showRadarFrame(kept.size()-1);
+                        if(trendFinal.length()>0&&radarStatusTv!=null)
+                            radarStatusTv.setText(radarStatusTv.getText()
+                                +" \u00B7 "+trendFinal);
                         startRadarAnim();
                     }});
                 }

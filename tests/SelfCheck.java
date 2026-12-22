@@ -892,6 +892,41 @@ public class SelfCheck{
         ok(!(Boolean)ehs.invoke(null,pt0,pt0+60000L),
            "listener heartbeat fresh no warning v3.72");
 
+        // v3.84 +8 develop pure tests.
+        Method qcap=we.getDeclaredMethod("quotaCapMonthly",String.class);
+        qcap.setAccessible(true);
+        ok((Integer)qcap.invoke(null,"rainbow")==8500,"quota rainbow 8500 v3.84");
+        ok((Integer)qcap.invoke(null,"xweather")==450,"quota xweather reserve v3.84");
+        ok((Integer)qcap.invoke(null,"unknown")==0,"quota unknown no cap v3.84");
+        Method sw84=we.getDeclaredMethod("sourceWeight",int.class,int.class);
+        sw84.setAccessible(true);
+        ok(close((Double)sw84.invoke(null,0,0),0.5),"source weight neutral v3.84");
+        ok((Double)sw84.invoke(null,100,0)<=0.8,"source weight bounded high v3.84");
+        ok((Double)sw84.invoke(null,0,100)>=0.2,"source weight bounded low v3.84");
+        Method cal=we.getDeclaredMethod("calibratedRainProb",int.class,int.class,int.class);
+        cal.setAccessible(true);
+        ok((Integer)cal.invoke(null,70,2,2)==70,"calibration needs 8 samples v3.84");
+        ok((Integer)cal.invoke(null,70,9,1)==78,"calibration proven hits raise v3.84");
+        ok((Integer)cal.invoke(null,70,1,9)==62,"calibration misses lower v3.84");
+        ok((Integer)cal.invoke(null,98,20,0)==100,"calibration clamp 100 v3.84");
+        Method thr=we.getDeclaredMethod("rainStartThreshold",boolean.class,int.class,int.class);
+        thr.setAccessible(true);
+        ok((Integer)thr.invoke(null,false,0,0)==70,"threshold base 70 v3.84");
+        ok((Integer)thr.invoke(null,true,0,0)==60,"threshold radar fresh 60 v3.84");
+        ok((Integer)thr.invoke(null,false,1,9)==80,"threshold false alarms raise v3.84");
+        ok((Integer)thr.invoke(null,true,9,1)==55,"threshold proven hits floor 55 v3.84");
+        Method rt84=we.getDeclaredMethod("rainTrend",int.class,int.class);
+        rt84.setAccessible(true);
+        ok((Integer)rt84.invoke(null,100,150)==1,"rain trend growing v3.84");
+        ok((Integer)rt84.invoke(null,100,50)==-1,"rain trend shrinking v3.84");
+        ok((Integer)rt84.invoke(null,100,110)==0,"rain trend steady v3.84");
+        ok((Integer)rt84.invoke(null,0,10)==0,"rain trend tiny ignored v3.84");
+        Method pd=we.getDeclaredMethod("proofOutcomeDue",long.class,long.class);
+        pd.setAccessible(true);
+        ok(!(Boolean)pd.invoke(null,pt0,pt0+10*60*1000L),"proof not due 10min v3.84");
+        ok((Boolean)pd.invoke(null,pt0,pt0+60*60*1000L),"proof due 1h v3.84");
+        ok(!(Boolean)pd.invoke(null,pt0,pt0+4*3600*1000L),"proof expired 4h v3.84");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.83 sorboccho develop: dual FCM ack ledger, all-wake reconcile, adaptive cadence, local lightning quota partition, location OFF dual place schedule hint, API ledger stale guard. Sob phone default, app volume baray na.",
- "versionCode": 103,
- "versionName": "3.83"
+ "notes": "v3.84 +8 develop: forecast calibration, alert tuning, quota caps, radar trend + satellite fallback layer, natural proof instrumentation. Sob phone default, app volume baray na.",
+ "versionCode": 104,
+ "versionName": "3.84"
 }

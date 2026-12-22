@@ -748,6 +748,133 @@ public class WeatherEngine {
             pr.edit().putInt(k,pr.getInt(k,0)+1).apply();
         }catch(Exception e){}
     }
+    // ---- v3.84 +8 develop: calibration, alert tuning, quota caps,
+    // radar trend, natural-proof instrumentation. All pure helpers
+    // unit-tested; wiring never raises volume, never false-alerts
+    // from a hint alone, and bounded so tuning cannot run away.
+    static int quotaCapMonthly(String name){
+        if("rainbow".equals(name)) return 8500;      // 85% of 10,000 free
+        if("xweather".equals(name)) return 450;      // app reserve partition
+        if("google".equals(name)) return 1200;       // ~40/day, under 45 guard
+        if("weatherapi".equals(name)) return 40000;
+        if("openweather".equals(name)) return 40000;
+        if("openmeteo".equals(name)) return 250000;
+        if("rainviewer".equals(name)) return 20000;
+        return 0; // unknown provider: no cap claimed
+    }
+    static int ledgerUsed(Context ctx,String name){
+        try{
+            int mk=lightningMonthKey(System.currentTimeMillis());
+            return p(ctx).getInt("ledger_"+name+"_"+mk,0);
+        }catch(Exception e){ return 0; }
+    }
+    // Check cap BEFORE spending quota; count only when allowed.
+    static synchronized boolean ledgerAllowAndCount(Context ctx,String name){
+        int cap=quotaCapMonthly(name);
+        if(cap>0&&!apiLedgerAllow(ledgerUsed(ctx,name),cap)) return false;
+        ledgerCount(ctx,name);
+        return true;
+    }
+    // Laplace-smoothed source reliability, bounded 0.2..0.8 so one
+    // lucky/unlucky streak can never dominate voting.
+    static double sourceWeight(int hits,int misses){
+        if(hits<0)hits=0; if(misses<0)misses=0;
+        double w=(hits+2.0)/(hits+misses+4.0);
+        return Math.max(0.2,Math.min(0.8,w));
+    }
+    // Calibrated rain probability: needs 8+ scored samples, moves
+    // at most +/-10 points toward observed reliability.
+    static int calibratedRainProb(int prob,int hits,int misses){
+        if(prob<0)prob=0; if(prob>100)prob=100;
+        int total=hits+misses;
+        if(total<8) return prob;
+        double rate=hits/(double)total;
+        int adj=(int)Math.round((rate-0.5)*20.0);
+        if(adj>10)adj=10; if(adj<-10)adj=-10;
+        return Math.max(0,Math.min(100,prob+adj));
+    }
+    // Alert tuning: radar-fresh lowers bar to 60 (existing rule);
+    // many false alarms raise it, proven hits lower it slightly.
+    // Hard bounds 55..80: tuning can never silence or spam.
+    static int rainStartThreshold(boolean radarFresh,int hits,int misses){
+        int t=radarFresh?60:70;
+        int total=hits+misses;
+        if(total>=8){
+            double rate=hits/(double)total;
+            if(rate<0.35) t+=10;
+            else if(rate>0.75) t-=5;
+        }
+        return Math.max(55,Math.min(80,t));
+    }
+    // Radar rain-area trend between oldest and latest frame pixels.
+    static int rainTrend(int oldPx,int newPx){
+        if(oldPx<20&&newPx>=60) return 1;
+        if(oldPx<20) return 0;
+        if(newPx>oldPx*1.3&&newPx-oldPx>=20) return 1;
+        if(newPx<oldPx*0.7&&oldPx-newPx>=20) return -1;
+        return 0;
+    }
+    static String rainTrendLabel(int trend){
+        return trend>0?"rain area growing":trend<0?"rain area shrinking":"";
+    }
+    // Natural proof: an alert outcome is scored 30 min..3 h later
+    // against real observed rain/thunder. Outside = unscored.
+    static boolean proofOutcomeDue(long alertAt,long now){
+        return alertAt>0&&now-alertAt>=30*60*1000L
+            &&now-alertAt<=3*3600*1000L;
+    }
+    static void recordProof(Context ctx,String kind,boolean hit){
+        try{
+            SharedPreferences pr=p(ctx);
+            String hk="proof_"+kind+"_hit", mk="proof_"+kind+"_miss";
+            String log=pr.getString("proofLog","");
+            String entry=System.currentTimeMillis()+":"+kind+":"+(hit?"hit":"miss");
+            log=log.length()==0?entry:entry+";"+log;
+            if(log.length()>2000) log=log.substring(0,2000);
+            pr.edit().putInt(hit?hk:mk,pr.getInt(hit?hk:mk,0)+1)
+                .putLong("lastProofAt",System.currentTimeMillis())
+                .putString("proofLog",log).apply();
+        }catch(Exception e){}
+    }
+    // Score pending rain_start/thunder alerts + the stored rain
+    // forecast (90 min..3 h old) against what is happening now.
+    static void evaluateProofAndCalibration(Context ctx,boolean nowRaining,
+            boolean thunderNow,int rainProbNext){
+        try{
+            SharedPreferences pr=p(ctx);
+            long now=System.currentTimeMillis();
+            long rainAlertAt=pr.getLong("proofPendingRainAt",0);
+            if(proofOutcomeDue(rainAlertAt,now)){
+                recordProof(ctx,"rain_start",nowRaining);
+                pr.edit().remove("proofPendingRainAt").apply();
+            }else if(rainAlertAt>0&&now-rainAlertAt>3*3600*1000L){
+                pr.edit().remove("proofPendingRainAt").apply();
+            }
+            long thAlertAt=pr.getLong("proofPendingThunderAt",0);
+            if(proofOutcomeDue(thAlertAt,now)){
+                recordProof(ctx,"thunder",thunderNow||nowRaining);
+                pr.edit().remove("proofPendingThunderAt").apply();
+            }else if(thAlertAt>0&&now-thAlertAt>3*3600*1000L){
+                pr.edit().remove("proofPendingThunderAt").apply();
+            }
+            long predAt=pr.getLong("calibPredAt",0);
+            if(predAt>0&&now-predAt>=90*60*1000L&&now-predAt<=3*3600*1000L){
+                int predProb=pr.getInt("calibPredProb",0);
+                boolean hit=(predProb>=50)==nowRaining;
+                String hk="calib_rain_hit", mk="calib_rain_miss";
+                pr.edit().putInt(hit?hk:mk,pr.getInt(hit?hk:mk,0)+1)
+                    .remove("calibPredAt").apply();
+                predAt=0;
+            }else if(predAt>0&&now-predAt>3*3600*1000L){
+                pr.edit().remove("calibPredAt").apply();
+                predAt=0;
+            }
+            if(predAt==0){
+                pr.edit().putLong("calibPredAt",now)
+                    .putInt("calibPredProb",rainProbNext).apply();
+            }
+        }catch(Exception e){}
+    }
     // Pure channel-health decision for Self-test / notifyAlert.
     // importance: NotificationManager importance (-1 = no channel /
     // pre-Oreo). Returns "" when sound+popup should really happen,
@@ -1522,6 +1649,7 @@ public class WeatherEngine {
                 return rainbowBucketsFromMinutes(ts2,rt2,now/1000);
             }catch(Exception e){ return null; }
         }
+        if(!ledgerAllowAndCount(ctx,"rainbow")) return null; // v3.84 quota cap
         try{
             String url="https://api.rainbow.ai/nowcast/v1/precip-global/"+lon+"/"+lat;
             JSONObject root=new JSONObject(httpGetKey(url,key));
@@ -2328,6 +2456,15 @@ public class WeatherEngine {
                 .putLong("riskUntil",riskLvl>0?System.currentTimeMillis()+60*60*1000L:0)
                 .apply();
             ledgerCount(ctx,"openmeteo");
+            // v3.84: score past alerts/forecast vs reality now,
+            // then calibrate this check's rain probability.
+            evaluateProofAndCalibration(ctx,nowRaining,isThunder(code),rainProbNext);
+            int calibHits=pr.getInt("calib_rain_hit",0);
+            int calibMisses=pr.getInt("calib_rain_miss",0);
+            int rainProbCal=calibratedRainProb(rainProbNext,calibHits,calibMisses);
+            int proofHits=pr.getInt("proof_rain_start_hit",0);
+            int proofMisses=pr.getInt("proof_rain_start_miss",0);
+            pr.edit().putInt("rainProbCalibrated",rainProbCal).apply();
             List<Alert> alerts=new ArrayList<>();
             if(background){
                 Alert dual=dualPlaceAlert(ctx,lat,lon);
@@ -2344,8 +2481,10 @@ public class WeatherEngine {
             if(isThunder(code)) alerts.add(new Alert("thunder",3,"Thunderstorm happening now. If you are outside, go to a safe place."));
             else if(thunderNext) alerts.add(new Alert("thunder",2,"Thunderstorm may arrive within the next 2 hours."));
 
-            if(!nowRaining && (rainProbNext>=(rainProbNext>=60&&rainProbNext<70&&radarThread!=null&&joinUntil(radarThread,deadline)&&radarBox[0]?60:70)||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbNext>=50))){
-                int sev=(rainProbNext>=80||rainAmtNext>=5)?3:2;
+            boolean radarFreshNow=radarThread!=null&&joinUntil(radarThread,deadline)&&radarBox[0];
+            int rainThresh=rainStartThreshold(radarFreshNow,proofHits,proofMisses);
+            if(!nowRaining && (rainProbCal>=rainThresh||(minutelyRain>=0.5&&minutelyProbNext>=50)||(rainAmtNext>=1.0&&rainProbCal>=50))){
+                int sev=(rainProbCal>=80||rainAmtNext>=5)?3:2;
                 alerts.add(new Alert("rain_start",sev,"Rain is coming suddenly. Chance of rain in the next 2 hours: "+rainProbNext+"%. Take an umbrella."));
             }
             if(nowRaining && !wasRaining && recent){
@@ -2529,8 +2668,11 @@ public class WeatherEngine {
                   .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
                   .putInt("lastAqi",aqi).putFloat("lastPm25",(float)pm25)
                   .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
-                for(Alert a:fresh)
+                for(Alert a:fresh){
                     ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
+                    if("rain_start".equals(a.key)) ed.putLong("proofPendingRainAt",now);
+                    if("thunder".equals(a.key)) ed.putLong("proofPendingThunderAt",now);
+                }
                 if(!fresh.isEmpty()){
                     StringBuilder lt=new StringBuilder();
                     for(Alert a:fresh){ if(lt.length()>0)lt.append("\n"); lt.append(a.text); }
