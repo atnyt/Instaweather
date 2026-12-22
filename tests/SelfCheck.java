@@ -662,6 +662,25 @@ public class SelfCheck{
         ok((Boolean)soc.invoke(null,0L,0L,pt0,false),
            "offscreen check first time due");
 
+        // Always-on auto-off v3.61 pure deadline decision:
+        // past deadline never on, whatever the reason.
+        Class<?> ao361=Class.forName("com.asif.abohawa.AlwaysOnService");
+        Method wo=ao361.getDeclaredMethod("windowOpen",
+            boolean.class,long.class,long.class,long.class);
+        wo.setAccessible(true);
+        ok((Boolean)wo.invoke(null,false,pt0+600000L,pt0+600000L,pt0),
+           "always-on test window open before deadline");
+        ok(!(Boolean)wo.invoke(null,false,pt0-1000L,pt0-1000L,pt0),
+           "always-on test window closed past deadline");
+        ok(!(Boolean)wo.invoke(null,true,0L,pt0-1000L,pt0),
+           "always-on server-down closed past deadline");
+        ok((Boolean)wo.invoke(null,true,0L,pt0+3600000L,pt0),
+           "always-on server-down open inside deadline");
+        ok(!(Boolean)wo.invoke(null,false,0L,pt0+3600000L,pt0),
+           "always-on no reason closed even inside deadline");
+        ok(!(Boolean)wo.invoke(null,true,pt0+600000L,0L,pt0),
+           "always-on no deadline closed");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

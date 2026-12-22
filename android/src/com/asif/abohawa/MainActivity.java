@@ -907,6 +907,17 @@ public class MainActivity extends Activity{
         else if(hb>0)
             sb.append("\nAlways-on: not fresh, heartbeat ").append(age).append("s ago");
         else sb.append("\nAlways-on: off");
+        // v3.61 truthful window: reason + hard auto-off time.
+        long aoUntil=Math.max(pr.getLong("alwaysOnUntil",0),
+            pr.getLong("alwaysOnEmergencyUntil",0));
+        if(AlwaysOnService.shouldBeOn(this)&&aoUntil>System.currentTimeMillis())
+            sb.append("\nAlways-on reason: ")
+              .append(pr.getString("alwaysOnReason","server"))
+              .append(", auto-off at ")
+              .append(new java.text.SimpleDateFormat("HH:mm:ss",
+                  java.util.Locale.US).format(new java.util.Date(aoUntil)));
+        else if(pr.getBoolean("alwaysOn",false))
+            sb.append("\nAlways-on window ended - auto-off in progress");
         boolean wlHeld=pr.getBoolean("alwaysOnWakeLockHeld",false);
         boolean fresh=AlwaysOnService.isReallyOn(this);
         sb.append("\nWake lock: ").append(!wlHeld?"not held"
@@ -921,7 +932,8 @@ public class MainActivity extends Activity{
                 pr.getLong("apiTestHeartbeatCount",0)).append(" (this test)");
             sb.append("\nMax heartbeat gap: ").append(
                 pr.getLong("apiTestMaxGapMs",0)/1000).append("s");
-            long until=pr.getLong("alwaysOnEmergencyUntil",0);
+            long until=Math.max(pr.getLong("alwaysOnEmergencyUntil",0),
+                pr.getLong("alwaysOnUntil",0));
             long remain=until-System.currentTimeMillis();
             sb.append("\nWindow remaining: ").append(
                 remain>0?(remain/1000)+"s":"ended");
@@ -1956,8 +1968,11 @@ public class MainActivity extends Activity{
         long aoBeat=pr.getLong("alwaysOnHeartbeatAt",0);
         String aoBeatTxt=aoBeat>0
             ? ", heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago":"";
+        long aoUntil2=pr.getLong("alwaysOnUntil",0);
+        String aoOff=aoUntil2>System.currentTimeMillis()
+            ? ", auto-off "+clockText(aoUntil2):"";
         String ao=AlwaysOnService.isReallyOn(this)
-            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running"+aoBeatTxt+")"
+            ? "\nAlways-on: ON ("+pr.getString("alwaysOnReason","server")+", local alerts running"+aoBeatTxt+aoOff+")"
             : AlwaysOnService.shouldBeOn(this)
                 || pr.getBoolean("alwaysOn",false)
             ? "\nAlways-on: starting/stale"+aoBeatTxt

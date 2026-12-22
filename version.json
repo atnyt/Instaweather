@@ -1,6 +1,6 @@
 {
-  "versionCode": 80,
-  "versionName": "3.60",
+  "versionCode": 81,
+  "versionName": "3.61",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.60: Sob smooth. Listener diye screen off-e 5 minute por por weather check + alert, Always-on chara. Screen khulle instant, duplicate prai sunno, emergency alarm sound + DND bypass."
+  "notes": "v3.61: Always-on auto-off thik. Window sesh hole nijei bondho hobe, panel note thakbe na, battery bachbe. Reason + auto-off time status-e dekhabe."
 }

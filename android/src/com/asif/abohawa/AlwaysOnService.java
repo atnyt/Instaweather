@@ -50,6 +50,7 @@ public class AlwaysOnService extends Service {
     static final int NOTIF_ID = 777;
     static final long LOOP_MS = 3 * 60 * 1000L;
     static final long MAX_MS = 48 * 3600 * 1000L;
+    static final long WINDOW_MS = 60 * 60 * 1000L; // hard deadline per start
     static final long HEARTBEAT_FRESH_MS = 90 * 1000L;
     static final long HEARTBEAT_MS = 20 * 1000L;
     static final long WAKELOCK_MS = 10 * 60 * 1000L;
@@ -65,13 +66,23 @@ public class AlwaysOnService extends Service {
     public static void start(Context ctx) { start(ctx, "server"); }
     public static void start(Context ctx, String reason) {
         SharedPreferences pr = prefs(ctx);
+        long now = System.currentTimeMillis();
         // Emergency renews a bounded 60-min window; server reason wins.
         long until = "emergency".equals(reason)
-            ? System.currentTimeMillis() + 60*60*1000L
+            ? now + WINDOW_MS
             : pr.getLong("alwaysOnEmergencyUntil", 0);
         String keep = pr.getBoolean("serverDown", false) ? "server" : reason;
+        // v3.61 hard deadline: emergency = its window; confirmed
+        // server-down = 60 min from this fresh confirmation. An
+        // already-open later deadline is never shortened.
+        long deadline = Math.max(pr.getLong("alwaysOnUntil", 0),
+            Math.max(until, now + WINDOW_MS));
+        if ("emergency".equals(reason) && !pr.getBoolean("serverDown", false))
+            deadline = Math.max(until,
+                Math.min(pr.getLong("alwaysOnUntil", 0), until));
         pr.edit().putString("alwaysOnReason", keep)
-            .putLong("alwaysOnEmergencyUntil", until).apply();
+            .putLong("alwaysOnEmergencyUntil", until)
+            .putLong("alwaysOnUntil", deadline).apply();
         launch(ctx);
     }
 
@@ -85,8 +96,14 @@ public class AlwaysOnService extends Service {
             pr.getLong("alwaysOnEmergencyUntil", 0));
         String reason = pr.getBoolean("serverDown", false)
             ? "server" : "test";
+        // v3.61: test deadline = test end, unless a real
+        // emergency/server window already runs longer.
+        long deadline = Math.max(keep,
+            pr.getBoolean("serverDown", false)
+                ? pr.getLong("alwaysOnUntil", 0) : 0);
         pr.edit().putString("alwaysOnReason", reason)
-            .putLong("alwaysOnEmergencyUntil", keep).commit();
+            .putLong("alwaysOnEmergencyUntil", keep)
+            .putLong("alwaysOnUntil", deadline).commit();
         launch(ctx);
     }
 
@@ -95,15 +112,49 @@ public class AlwaysOnService extends Service {
     // emergency window or changing the reason. Renewing here
     // would make the bounded 60-min emergency window endless,
     // because the 3-minute alarm chain revives forever.
-    public static void revive(Context ctx) { launch(ctx); }
+    public static void revive(Context ctx) {
+        // v3.61: no revival beyond the deadline. Past it, clear
+        // the flag and stop any zombie service instead.
+        if (!shouldBeOn(ctx)) { stop(ctx); return; }
+        launch(ctx);
+    }
 
-    // Should Always-on be running right now (known server down
-    // or emergency window still open)?
-    static boolean shouldBeOn(Context ctx) {
+    // Pure deadline decision for tests (v3.61).
+    static boolean windowOpen(boolean serverDown, long emergencyUntil,
+            long deadline, long now) {
+        return deadline > now && (serverDown || emergencyUntil > now);
+    }
+    static long deadlineOf(Context ctx) {
+        return prefs(ctx).getLong("alwaysOnUntil", 0);
+    }
+    // Legacy migration: a window opened before v3.61 has no
+    // deadline. Give it one (emergency end, or 60 min for a
+    // known server-down) instead of killing it on update - but
+    // a stale emergency/test window already past gets none.
+    static void ensureDeadline(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        return pr.getBoolean("serverDown", false)
-            || System.currentTimeMillis()
-                < pr.getLong("alwaysOnEmergencyUntil", 0);
+        if (pr.getLong("alwaysOnUntil", 0) > 0) return;
+        long now = System.currentTimeMillis();
+        long emerg = pr.getLong("alwaysOnEmergencyUntil", 0);
+        long deadline = 0;
+        if (emerg > now) deadline = emerg;
+        else if (pr.getBoolean("serverDown", false)
+                && pr.getBoolean("alwaysOn", false))
+            deadline = now + WINDOW_MS;
+        if (deadline > 0)
+            pr.edit().putLong("alwaysOnUntil", deadline).apply();
+    }
+
+    // Should Always-on be running right now? Only inside its
+    // hard deadline AND (known server down or emergency/test
+    // window still open). Past the deadline: never.
+    static boolean shouldBeOn(Context ctx) {
+        ensureDeadline(ctx);
+        SharedPreferences pr = prefs(ctx);
+        return windowOpen(pr.getBoolean("serverDown", false),
+            pr.getLong("alwaysOnEmergencyUntil", 0),
+            pr.getLong("alwaysOnUntil", 0),
+            System.currentTimeMillis());
     }
 
     // Truth for Safe/Self-test: really ON only when the service
@@ -115,7 +166,8 @@ public class AlwaysOnService extends Service {
     }
     static boolean isReallyOn(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        return pr.getBoolean("alwaysOn", false)
+        return shouldBeOn(ctx)
+            && pr.getBoolean("alwaysOn", false)
             && heartbeatFresh(pr.getLong("alwaysOnHeartbeatAt", 0),
                 System.currentTimeMillis());
     }
@@ -181,6 +233,16 @@ public class AlwaysOnService extends Service {
         final int gen = generation;
         heartbeatThread = new Thread(new Runnable() { public void run() {
             while (running && gen == generation) {
+                // v3.61 auto-off at deadline even if the loop
+                // thread is stuck/dead: heartbeat must not keep
+                // a past-window service (and wake lock) alive.
+                if (!shouldBeOn(app)) {
+                    running = false;
+                    releaseWakeLock();
+                    prefs(app).edit().putBoolean("alwaysOn", false).apply();
+                    stopSelf();
+                    break;
+                }
                 holdWakeLock();
                 beat(app);
                 try { Thread.sleep(HEARTBEAT_MS); }
@@ -210,7 +272,8 @@ public class AlwaysOnService extends Service {
     public static void stop(Context ctx) {
         try { ctx.stopService(new Intent(ctx, AlwaysOnService.class)); }
         catch (Exception ignored) {}
-        prefs(ctx).edit().putBoolean("alwaysOn", false).apply();
+        prefs(ctx).edit().putBoolean("alwaysOn", false)
+            .putLong("alwaysOnUntil", 0).apply();
     }
 
     // Battery/load: continuous wake lock held while on (see
@@ -274,6 +337,19 @@ public class AlwaysOnService extends Service {
             stopSelf(startId); return START_NOT_STICKY;
             }
         }
+        // v3.61: started past the deadline (stale revival,
+        // START_STICKY restart after window, task-removed alarm
+        // firing late) = stop at once, never run. startForeground
+        // above already satisfied the FGS contract.
+        if (!shouldBeOn(this)) {
+            running = false;
+            releaseWakeLock();
+            prefs(this).edit().putBoolean("alwaysOn", false)
+                .putLong("alwaysOnUntil", 0).apply();
+            try { stopForeground(true); } catch (Exception ignored) {}
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         prefs(this).edit().putBoolean("alwaysOn", true)
             .putLong("alwaysOnSince", System.currentTimeMillis())
             .remove("alwaysOnErr").apply();
@@ -293,6 +369,9 @@ public class AlwaysOnService extends Service {
             thread = new Thread(new Runnable() { public void run() {
                 long started = System.currentTimeMillis();
                 while (running && gen == generation) {
+                    // v3.61 hard deadline first, whatever the
+                    // reason/health: window over = off.
+                    if (!shouldBeOn(app)) break;
                     beat(app);
                     // Iteration wakelock (the continuous lock
                     // above already covers the sleep too).
@@ -345,32 +424,18 @@ public class AlwaysOnService extends Service {
                     } catch (Exception ignored) {}
                     BgTest.recordLoop(app, didCheck); BgTest.recoverIfExpired(app);
                     beat(app);
-                    // No hard 48h stop while the server is still
-                    // down: that would silently end local alerts in
-                    // a long outage. MAX_MS only ends an emergency-
-                    // only run whose window somehow never expired.
-                    if (System.currentTimeMillis() - started > MAX_MS
-                            && !prefs(app).getBoolean("serverDown", false)
-                            && System.currentTimeMillis()
-                                >= prefs(app).getLong("alwaysOnEmergencyUntil", 0))
-                        break;
                     } finally {
                         try { if (wl != null && wl.isHeld()) wl.release(); }
                         catch (Exception ignored) {}
                     }
-                    long sleepMs = loopMs(app);
-                    if (!prefs(app).getBoolean("serverDown", false)) {
-                        long until = prefs(app).getLong(
-                            "alwaysOnEmergencyUntil", 0);
-                        long remain = until - System.currentTimeMillis();
-                        // Only a window that was open when this
-                        // loop started ends it exactly; a stale/zero
-                        // until with an unhealthy server must not
-                        // kill local alerts (old behaviour kept).
-                        if (until > started && remain <= 0) break;
-                        if (remain > 0)
-                            sleepMs = Math.min(sleepMs, remain);
-                    }
+                    // v3.61: sleep never crosses the hard
+                    // deadline; wake at it and break above. The
+                    // old until>started condition let a thread
+                    // restarted after the window run forever.
+                    long remain = deadlineOf(app)
+                        - System.currentTimeMillis();
+                    if (remain <= 0) break;
+                    long sleepMs = Math.min(loopMs(app), remain);
                     try { Thread.sleep(sleepMs); }
                     catch (InterruptedException e) { break; }
                 }
@@ -379,7 +444,9 @@ public class AlwaysOnService extends Service {
                 if (gen == generation) {
                     running = false;
                     releaseWakeLock();
-                    prefs(app).edit().putBoolean("alwaysOn", false).apply();
+                    prefs(app).edit().putBoolean("alwaysOn", false)
+                        .putLong("alwaysOnUntil", 0).apply();
+                    try { stopForeground(true); } catch (Exception ignored) {}
                     stopSelf(sid);
                 }
             }});

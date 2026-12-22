@@ -481,4 +481,15 @@ done
 grep -qF 'notifyAlertSev(ctx, title, body, nid, sev)' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.60 push sev missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS smooth v3.60 wiring present, no WifiLock"
+# Always-on auto-off v3.61 wiring: hard deadline, no revival
+# beyond window, heartbeat/loop/onStart gates, truthful status.
+for pat in 'alwaysOnUntil' 'windowOpen' 'ensureDeadline' 'WINDOW_MS = 60' 'no revival beyond the deadline' 'auto-off at deadline even if the loop' 'started past the deadline' 'sleep never crosses the hard'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.61 always-on missing: $pat"; exit 1; }
+done
+for pat in 'Always-on reason: ' 'auto-off at ' 'window ended - auto-off in progress'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.61 status missing: $pat"; exit 1; }
+done
+if grep -q 'until > started' android/src/com/asif/abohawa/AlwaysOnService.java; then echo "FAIL old until>started break is back"; exit 1; fi
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS always-on auto-off v3.61 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"
