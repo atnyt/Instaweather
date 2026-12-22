@@ -735,12 +735,14 @@ public class PushReceiver extends BroadcastReceiver {
             // v3.56 push wake: any push jagale pending flush too
             // (dedupe by alertId, shown alert never repeats).
             PendingAlerts.flushAsync(ctx, "push wake");
-            // Watchdog control push, data-only (no notification
-            // payload, so this code always runs even app-closed):
-            // type=server_down/server_ok with ts, controlId,
-            // title, body in data. The app shows the notification
-            // itself via WeatherEngine.notifyAlert, starts/stops
-            // Always-on as before, and acks both servers.
+            // Watchdog control push: type=server_down/server_ok
+            // with ts, controlId, title, body in data. Cloudflare
+            // watchdog sends data-only and the app renders it.
+            // Apps Script (v3.88) also sends a system-displayed
+            // companion notification (screen-off sound test) and
+            // marks this data copy companion=1: state machine and
+            // ack still run here, but the app must NOT render a
+            // second notification for the same controlId.
             // Stale control push (FCM delay/reorder): a server_ok
             // sent before the latest server_down must not stop
             // Always-on, and vice versa. ts = server send time;
@@ -794,7 +796,18 @@ public class PushReceiver extends BroadcastReceiver {
                     }}).start();
                 }
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
-                if (!sameControl && !staleControl) {
+                boolean companion = "1".equals(
+                    firstOf(intent, "companion"));
+                if (companion && !sameControl && !staleControl
+                        && controlId != null
+                        && controlId.length() > 0) {
+                    // System companion already displayed/sounded;
+                    // mark seen so a resend never buzzes twice.
+                    prefs(ctx).edit()
+                        .putString("lastControlId", controlId)
+                        .putLong("lastControlAt", now).apply();
+                }
+                if (!companion && !sameControl && !staleControl) {
                     String title = first(intent,
                         "gcm.notification.title", "title");
                     String body = first(intent,

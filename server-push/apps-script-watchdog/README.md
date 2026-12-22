@@ -49,8 +49,17 @@ No service-account key is downloaded or stored anywhere.
 ### FCM payload (app যা আশা করে, code পড়ে যাচাই করা)
 
 App-এ কোনো FCM **topic** subscription নেই (`PushReceiver.java`) — push
-যায় শুধু একটা **device token**-এ। Control push **data-only**: কোনো
-`notification` payload নেই, app নিজে title/body দেখায়।
+যায় শুধু একটা **device token**-এ। v3.88 থেকে প্রতিটা control event
+**জোড়া** push পাঠায়: (১) system-displayed **companion notification**
+(title/body, `channel_id: "alerts"`, `sound: "default"`,
+`visibility: "PUBLIC"`, tag = controlId,
+`collapse_key: "control-notify"`) — screen off-এ app container ঘুমিয়ে
+থাকলেও phone system নিজে দেখিয়ে sound বাজাতে পারে কিনা, এই test;
+(২) আগের **data-only** control push, data-তে `companion: "1"` — app
+backup state machine + ack চালায়, কিন্তু duplicate notification
+দেখায় না। Hourly reminder শুধু data-only (silent renew)।
+Cloudflare watchdog আগের মতোই data-only, companion ছাড়া — app নিজে
+দেখায়। Screen-off sound phone-এ proof না হওয়া পর্যন্ত guarantee ০।
 
 ```json
 {
@@ -62,7 +71,8 @@ App-এ কোনো FCM **topic** subscription নেই (`PushReceiver.java`) 
       "alertId": "down-<uuid>",
       "title": "Instaweather server problem",
       "body": "Weather server check stopped. Always-on started on your phone.",
-      "ts": "<epoch ms as string>"
+      "ts": "<epoch ms as string>",
+      "companion": "1"
     },
     "android": {
       "priority": "HIGH",
@@ -220,7 +230,10 @@ Function dropdown থেকে একে একে Run করে log দেখ�
 ### 8. Simulate test (আসল push + email, fixed template)
 
 1. Script Property `SIMULATE_ENABLED` = `true` করে Save।
-2. `simulateDownTest` Run করো। Phone-এ TEST body-সহ
+2. Phone normal sound mode-এ রেখে screen off করো, তারপর
+   `simulateDownTest` Run করো। Screen off থাকতেই sound বাজলে
+   companion test pass; screen on করার পর এলে fail — সেটাই আসল
+   proof। Phone-এ TEST body-সহ
    "Instaweather server problem" notification আসবে, Always-on অল্প
    সময়ের জন্য চালু হতে পারে (type আসল `server_down` বলেই — healthy
    health check নিজেই তা বন্ধ করে), আর asif.rana5c@gmail.com-এ TEST

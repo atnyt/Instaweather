@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.87 server primary app backup: 4-state handover, Cloudflare-off detect, dual/route server sync, BMD CAP app fallback, journal ack, eventId dedupe, Apps Script watchdog code. Sob phone default, app volume baray na.",
- "versionCode": 107,
- "versionName": "3.87"
+ "notes": "v3.88 watchdog notification companion: Apps Script server down/back system notification screen-off sound test, app duplicate bondho, backup logic same. Sob phone default, app volume baray na.",
+ "versionCode": 108,
+ "versionName": "3.88"
 }

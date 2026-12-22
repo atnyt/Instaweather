@@ -10,7 +10,7 @@
  *     down = both ages missing, heartbeatAgeSec > 90, or
  *     lastRunAgeSec > 720.
  *   - 2 consecutive failed checks = one down episode: ONE fixed-template
- *     FCM HTTP v1 data-only control push (type=server_down) to the single
+ *     FCM HTTP v1 control push pair (type=server_down) to the single
  *     device token in Script Properties, plus ONE fixed-template email
  *     to the hard-coded address below. While still down, an hourly
  *     silent reminder reuses the same controlId with a fresh ts (the app
@@ -29,12 +29,24 @@
  *   - The app has NO FCM topic subscription (PushReceiver.java); pushes
  *     go to the single device token only. Token rotation is manual:
  *     update the DEVICE_TOKEN Script Property (see README).
- *   - Control pushes are DATA-ONLY: no top-level "notification", no
- *     android.notification. The app renders title/body from data.
+ *   - Each control event sends a PAIR (v3.88 screen-off sound
+ *     test): (1) a system-displayed companion notification
+ *     (title/body, channel_id "alerts", sound "default",
+ *     visibility PUBLIC, tag = controlId, collapse_key
+ *     "control-notify") so the phone can show/sound it even while
+ *     the app container is frozen screen-off, and (2) the data-only
+ *     control push with companion="1" so the app still runs its
+ *     backup state machine + ack but does not render a duplicate.
+ *     The hourly reminder is data-only (no companion, silent
+ *     renew; app dedupes by controlId). Cloudflare watchdog stays
+ *     data-only without companion; the app renders those itself.
  *   - data = {type, controlId, alertId (= controlId), title, body,
- *     ts (epoch ms, string)} — all values strings.
+ *     ts (epoch ms, string), companion ("1" when paired)} — all
+ *     values strings.
  *   - android = {priority: HIGH for server_down / NORMAL for
- *     server_ok, ttl: "900s", collapse_key: "control"}.
+ *     server_ok, ttl: "900s", collapse_key: "control" (data) /
+ *     "control-notify" (companion, so the pair cannot collapse
+ *     into each other)}.
  *   - Title/body are the exact strings the Cloudflare watchdog uses.
  *   - The app acks control pushes to the two Cloudflare Workers only;
  *     Apps Script receives no ack, hence the fixed hourly reminder
@@ -264,8 +276,24 @@ function selfTest() {
     'TOKEN', DOWN_TITLE, DOWN_BODY).message;
   expect('down: token target only, no topic/condition',
     !!down.token && !down.topic && !down.condition);
-  expect('down: data-only, no notification payload',
-    !down.notification && !(down.android && down.android.notification));
+  expect('down data: data-only, companion flag set',
+    !down.notification &&
+    !(down.android && down.android.notification) &&
+    down.data.companion === '1');
+  var note = buildNotificationMessage_('server_down', 'down-test',
+    'TOKEN', DOWN_TITLE, DOWN_BODY).message;
+  expect('down companion: notification title/body, no data',
+    note.notification.title === DOWN_TITLE &&
+    note.notification.body === DOWN_BODY && !note.data);
+  expect('down companion: alerts channel/default sound/public/tag',
+    note.android.notification.channel_id === 'alerts' &&
+    note.android.notification.sound === 'default' &&
+    note.android.notification.visibility === 'PUBLIC' &&
+    note.android.notification.tag === 'down-test');
+  expect('down companion: HIGH/900s/control-notify',
+    note.android.priority === 'HIGH' &&
+    note.android.ttl === '900s' &&
+    note.android.collapse_key === 'control-notify');
   expect('down: data contract',
     down.data.type === 'server_down' &&
     down.data.controlId === 'down-test' &&
@@ -283,6 +311,11 @@ function selfTest() {
     ok.android.priority === 'NORMAL' &&
     ok.android.ttl === '900s' &&
     ok.android.collapse_key === 'control');
+  var okNote = buildNotificationMessage_('server_ok', 'ok-test',
+    'TOKEN', OK_TITLE, OK_BODY).message;
+  expect('ok companion: NORMAL/control-notify',
+    okNote.android.priority === 'NORMAL' &&
+    okNote.android.collapse_key === 'control-notify');
 
   Logger.log(fails.length
     ? 'selfTest: FAIL — ' + fails.join('; ')
@@ -443,7 +476,7 @@ function attemptDownAlert_(state, now, health) {
     // Same controlId, fresh ts: app renews its server-down flag,
     // dedupe by controlId means no second buzz if it got the first.
     var reminder = sendControlPush_('server_down', state.controlId,
-      now, DOWN_TITLE, DOWN_BODY);
+      now, DOWN_TITLE, DOWN_BODY, false);
     if (reminder.ok) {
       state.lastPushAt = now;
       state.reminderCount++;
@@ -573,30 +606,74 @@ function decideHealth_(status, body) {
 
 /** Pure payload builder, shape-tested by selfTest(). */
 function buildControlMessage_(type, controlId, tsMs, token,
-                              title, body) {
+                              title, body, companion) {
+  var data = {
+    type: type,
+    controlId: controlId,
+    alertId: controlId,
+    title: title,
+    body: body,
+    ts: String(tsMs)
+  };
+  // companion=1: a system notification twin was sent for this
+  // controlId; the app runs state/ack but must not render again.
+  if (companion !== false) data.companion = '1';
   return {
     message: {
       token: token,
-      data: {
-        type: type,
-        controlId: controlId,
-        alertId: controlId,
-        title: title,
-        body: body,
-        ts: String(tsMs)
-      },
+      data: data,
       android: {
         priority: type === 'server_down' ? 'HIGH' : 'NORMAL',
         ttl: CONTROL_TTL,
         collapse_key: 'control'
       }
-      // Deliberately NO notification payload: data-only control push,
-      // exactly like the Cloudflare watchdog. The app renders it.
+      // No notification payload in THIS message: data-only control,
+      // exactly like the Cloudflare watchdog.
     }
   };
 }
 
-function sendControlPush_(type, controlId, tsMs, title, body) {
+/**
+ * Companion system notification (v3.88): displayed/sounded by the
+ * phone system itself, so it can reach the user screen-off even if
+ * the app container is frozen and the data twin is delayed. No
+ * data payload, so it can never trigger app logic twice; tapping
+ * it just opens the app. Channel "alerts" is the app's existing
+ * high-importance channel (manifest default_notification_channel).
+ */
+function buildNotificationMessage_(type, controlId, token,
+                                   title, body) {
+  return {
+    message: {
+      token: token,
+      notification: {title: title, body: body},
+      android: {
+        priority: type === 'server_down' ? 'HIGH' : 'NORMAL',
+        ttl: CONTROL_TTL,
+        collapse_key: 'control-notify',
+        notification: {
+          channel_id: 'alerts',
+          sound: 'default',
+          visibility: 'PUBLIC',
+          tag: controlId,
+          notification_priority: type === 'server_down'
+            ? 'PRIORITY_HIGH' : 'PRIORITY_DEFAULT',
+          default_vibrate_timings: true
+        }
+      }
+    }
+  };
+}
+
+/**
+ * Send the control event. Default: companion notification first
+ * (system shows/sounds it), then the data twin (app state/ack).
+ * companion=false (hourly reminder) sends data only. ok only when
+ * every sent part was accepted by FCM, so a partial failure is
+ * retried by the episode logic (same controlId/tag dedupes).
+ */
+function sendControlPush_(type, controlId, tsMs, title, body,
+                          companion) {
   var props = PropertiesService.getScriptProperties();
   var projectId = props.getProperty('FCM_PROJECT_ID');
   var token = props.getProperty('DEVICE_TOKEN');
@@ -605,24 +682,37 @@ function sendControlPush_(type, controlId, tsMs, title, body) {
   }
   var auth = getFcmAccessToken_();
   if (!auth.ok) return {ok: false, error: 'oauth: ' + auth.error};
-  try {
-    var res = UrlFetchApp.fetch(
-      'https://fcm.googleapis.com/v1/projects/' +
-        encodeURIComponent(projectId) + '/messages:send', {
-        method: 'post',
-        contentType: 'application/json',
-        headers: {Authorization: 'Bearer ' + auth.accessToken},
-        payload: JSON.stringify(buildControlMessage_(
-          type, controlId, tsMs, token, title, body)),
-        muteHttpExceptions: true
-      });
-    var code = res.getResponseCode();
-    if (code === 200) return {ok: true};
-    return {ok: false, error: 'fcm_http_' + code + ' ' +
-      fcmErrorCategory_(res.getContentText())};
-  } catch (e) {
-    return {ok: false, error: 'fcm_fetch_' + errName_(e)};
+  var parts = [];
+  if (companion !== false) {
+    parts.push(['notification', buildNotificationMessage_(
+      type, controlId, token, title, body)]);
   }
+  parts.push(['data', buildControlMessage_(
+    type, controlId, tsMs, token, title, body, companion)]);
+  var errors = [];
+  for (var i = 0; i < parts.length; i++) {
+    try {
+      var res = UrlFetchApp.fetch(
+        'https://fcm.googleapis.com/v1/projects/' +
+          encodeURIComponent(projectId) + '/messages:send', {
+          method: 'post',
+          contentType: 'application/json',
+          headers: {Authorization: 'Bearer ' + auth.accessToken},
+          payload: JSON.stringify(parts[i][1]),
+          muteHttpExceptions: true
+        });
+      var code = res.getResponseCode();
+      if (code !== 200) {
+        errors.push(parts[i][0] + '_http_' + code + ' ' +
+          fcmErrorCategory_(res.getContentText()));
+      }
+    } catch (e) {
+      errors.push(parts[i][0] + '_fetch_' + errName_(e));
+    }
+  }
+  return errors.length
+    ? {ok: false, error: 'fcm_' + errors.join('; ')}
+    : {ok: true};
 }
 
 function getFcmAccessToken_() {

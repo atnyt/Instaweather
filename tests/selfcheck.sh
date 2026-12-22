@@ -730,4 +730,8 @@ for f in server-push/apps-script-watchdog/Code.gs server-push/apps-script-watchd
 grep -qF 'server_down' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v3.87 apps script payload"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.87 server primary app backup"
+# v3.88 watchdog notification companion (screen-off sound test)
+grep -qF 'companion' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.88 companion app"; exit 1; }
+for pat in 'buildNotificationMessage_' 'channel_id' 'control-notify' 'companion'; do grep -qF "$pat" server-push/apps-script-watchdog/Code.gs || { echo "FAIL v3.88 apps script $pat"; exit 1; }; done
+echo "PASS v3.88 watchdog notification companion"
 echo "ALL_SELFCHECKS_OK"
