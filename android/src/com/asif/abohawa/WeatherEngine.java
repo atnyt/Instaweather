@@ -17,6 +17,10 @@ public class WeatherEngine {
     public static final String PREFS="abohawa";
     public static final String CHANNEL="weather_alerts_sound";
     public static final String EMERGENCY_CHANNEL="emergency_alerts";
+    // v3.65 silent HIGH channels: app plays direct sound itself,
+    // host queue bypass. Old sounding channels stay as fallback.
+    public static final String DIRECT_CHANNEL="weather_alerts_direct_v1";
+    public static final String EMERGENCY_DIRECT_CHANNEL="emergency_direct_v1";
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
     public static String conditionBn(int code){
@@ -736,6 +740,32 @@ public class WeatherEngine {
             }
         }
     }
+    // Silent HIGH direct channels (v3.65): heads-up/lock
+    // visibility stays, channel sound null + vibration off so
+    // host cannot double-sound late. DirectSound plays itself.
+    public static void ensureDirectChannels(Context ctx){
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if(nm==null) return;
+            if(nm.getNotificationChannel(DIRECT_CHANNEL)==null){
+                NotificationChannel ch=new NotificationChannel(DIRECT_CHANNEL,"Instaweather Alerts Direct",NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("Instant direct-sound weather alerts");
+                ch.setSound(null,null);
+                ch.enableVibration(false);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+            if(nm.getNotificationChannel(EMERGENCY_DIRECT_CHANNEL)==null){
+                NotificationChannel ch=new NotificationChannel(EMERGENCY_DIRECT_CHANNEL,"Instaweather Emergency Direct",NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("Emergency alerts, instant direct alarm sound");
+                ch.setSound(null,null);
+                ch.enableVibration(false);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                try{ ch.setBypassDnd(true); }catch(Exception ignored){}
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
     // Central duplicate gate (v3.60, duplicate prai sunno): every
     // path (local check, push, pending flush, listener) funnels
     // through notifyAlertSev. Identical title+body delivered
@@ -765,14 +795,15 @@ public class WeatherEngine {
            && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             return false;
         boolean emerg=sev>=3;
-        String channelId=emerg?EMERGENCY_CHANNEL:CHANNEL;
+        ensureDirectChannels(ctx);
         if(emerg) ensureEmergencyChannel(ctx); else ensureChannel(ctx);
         NotificationManager nm0=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm0==null||!nm0.areNotificationsEnabled()) return false;
+        String directId=emerg?EMERGENCY_DIRECT_CHANNEL:DIRECT_CHANNEL;
         if(Build.VERSION.SDK_INT>=26){
-            NotificationChannel ch0=nm0.getNotificationChannel(channelId);
-            if(ch0!=null&&(ch0.getImportance()<NotificationManager.IMPORTANCE_DEFAULT
-                ||ch0.getSound()==null)) return false;
+            NotificationChannel ch0=nm0.getNotificationChannel(directId);
+            if(ch0!=null&&ch0.getImportance()
+                <NotificationManager.IMPORTANCE_DEFAULT) return false;
         }
         long nowMs=System.currentTimeMillis();
         String hash=alertHash(title,body);
@@ -784,26 +815,34 @@ public class WeatherEngine {
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        // v3.65 direct sound first, same moment as post. Only
+        // definite failure falls back to old sounding channel,
+        // so never double sound, never silent.
+        boolean directOk=DirectSound.play(ctx,sev);
+        String channelId=directOk?directId
+            :(emerg?EMERGENCY_CHANNEL:CHANNEL);
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
         else b=new Notification.Builder(ctx);
-        Uri sound=RingtoneManager.getDefaultUri(emerg
-            ?RingtoneManager.TYPE_ALARM:RingtoneManager.TYPE_NOTIFICATION);
-        if(sound==null) sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         b.setSmallIcon(R.drawable.ic_launcher)
          .setContentTitle(title)
          .setContentText(body)
          .setStyle(new Notification.BigTextStyle().bigText(body))
          .setContentIntent(pi)
          .setAutoCancel(true)
-         .setSound(sound)
-         .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
-         .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE)
          .setPriority(Notification.PRIORITY_HIGH)
          .setCategory(Notification.CATEGORY_ALARM)
          .setVisibility(Notification.VISIBILITY_PUBLIC)
          .setWhen(nowMs)
          .setShowWhen(true);
+        if(!directOk){
+            Uri sound=RingtoneManager.getDefaultUri(emerg
+                ?RingtoneManager.TYPE_ALARM:RingtoneManager.TYPE_NOTIFICATION);
+            if(sound==null) sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            b.setSound(sound)
+             .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
+             .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE);
+        }
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm==null) return false;
         nm.notify(id,b.build());

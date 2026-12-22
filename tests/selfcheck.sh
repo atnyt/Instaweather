@@ -320,7 +320,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
 cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
 package com.asif.abohawa;
-public final class R{ public static final class drawable{ public static final int ic_launcher=1; } }
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; } public static final class raw{ public static final int alert_tone=2; } }
 JAVA
 find android/src -name '*.java' > "$TMP/sources.txt"
 echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
@@ -541,4 +541,19 @@ grep -qF 'pending_wake' android/src/com/asif/abohawa/PushReceiver.java || { echo
 grep -qF 'pending_wake' server-push/worker/src/index.js || { echo "FAIL v3.64 silent wake worker missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS 6s delay fix + screen-off proof v3.64 wiring present, no WifiLock"
+# v3.65 direct sound wiring: silent HIGH channels, MediaPlayer
+# usages, fallback, test buttons, diagnostics, no WifiLock.
+for pat in 'weather_alerts_direct_v1' 'emergency_direct_v1' 'ensureDirectChannels' 'DirectSound.play'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v3.65 engine missing: $pat"; exit 1; }
+done
+for pat in 'USAGE_ALARM' 'USAGE_NOTIFICATION' 'alert_tone' 'shouldInterrupt' 'directPlayAt'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.65 direct missing: $pat"; exit 1; }
+done
+for pat in 'Direct sound test (notification)' 'Direct sound test (alarm)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.65 test button missing: $pat"; exit 1; }
+done
+grep -qF 'DirectSound.statusLine' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.65 diagnostics missing"; exit 1; }
+test -f android/res/raw/alert_tone.b64 || { echo "FAIL v3.65 tone missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS direct sound v3.65 wiring present, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

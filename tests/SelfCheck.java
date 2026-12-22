@@ -769,6 +769,23 @@ public class SelfCheck{
         ok(!(Boolean)stg.invoke(null,pt0,pt0+100L,false),
            "stagger not yet at 100ms v3.64");
 
+        // v3.65 direct sound pure tests: usage by severity,
+        // one-player interrupt rule.
+        Class<?> ds=Class.forName("com.asif.abohawa.DirectSound");
+        Method du=ds.getDeclaredMethod("directUsage",int.class);
+        du.setAccessible(true);
+        ok((Integer)du.invoke(null,3)==android.media.AudioAttributes.USAGE_ALARM,
+           "direct sev3 alarm usage v3.65");
+        ok((Integer)du.invoke(null,2)==android.media.AudioAttributes.USAGE_NOTIFICATION,
+           "direct sev2 notification usage v3.65");
+        ok((Integer)du.invoke(null,1)==android.media.AudioAttributes.USAGE_NOTIFICATION,
+           "direct sev1 notification usage v3.65");
+        Method si=ds.getDeclaredMethod("shouldInterrupt",int.class,int.class);
+        si.setAccessible(true);
+        ok((Boolean)si.invoke(null,0,2),"direct idle plays");
+        ok((Boolean)si.invoke(null,2,3),"direct sev3 interrupts sev2");
+        ok(!(Boolean)si.invoke(null,3,2),"direct sev2 never interrupts sev3");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

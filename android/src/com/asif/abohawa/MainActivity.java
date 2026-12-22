@@ -1593,6 +1593,22 @@ public class MainActivity extends Activity{
         actionBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
         actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Direct sound test (notification)",new View.OnClickListener(){
+            public void onClick(View v){
+                boolean ok=DirectSound.play(MainActivity.this,2);
+                showPopup(ok?"Direct notification sound playing"
+                    :"Direct sound failed, fallback will sound");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Direct sound test (alarm)",new View.OnClickListener(){
+            public void onClick(View v){
+                boolean ok=DirectSound.play(MainActivity.this,3);
+                showPopup(ok?"Direct alarm sound playing"
+                    :"Direct sound failed, fallback will sound");
+                refreshBgInfo();
+            }}));
+        actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));
         actionBox.addView(menuDivider());

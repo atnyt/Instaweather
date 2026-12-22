@@ -1,6 +1,1 @@
-{
-  "versionCode": 84,
-  "versionName": "3.64",
-  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.64: 6 second delay fix. Prefetch 60 second, screen-on fetch parallel, alarm flush age. Screen khullei tatkhonik bajbe."
-}
+{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v3.65: direct sound. App nije songe songe sound bajabe, host queue delay bypass. Screen khullei tatkhonik bajbe.","versionCode":85,"versionName":"3.65"}

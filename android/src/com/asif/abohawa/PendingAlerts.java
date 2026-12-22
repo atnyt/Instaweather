@@ -745,6 +745,7 @@ public class PendingAlerts {
           .append(dn > 0 ? tf.format(new java.util.Date(dn)) : "-")
           .append(", listenerOwn ")
           .append(own > 0 ? tf.format(new java.util.Date(own)) : "-");
+        sb.append("\n").append(DirectSound.statusLine(ctx));
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
         sb.append("\nDelayed pending: ")
