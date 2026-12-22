@@ -630,4 +630,9 @@ grep -qF 'canonicalId' android/src/com/asif/abohawa/WeatherEngine.java || { echo
 for pat in 'collapse_key' 'repushCount' 'source-down'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.75 server $pat"; exit 1; }; done
 node --check server-push/worker/src/index.js || { echo "FAIL v3.75 worker syntax"; exit 1; }
 echo "PASS v3.75 final sound/volume/canonical/server"
+# v3.76 emergency sound + 3D volume bar
+for pat in 'VolumeBarView' 'App volume' 'Choose emergency sound file' 'Clear emergency sound' 'Play emergency'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.76 ui $pat"; exit 1; }; done
+for pat in 'emergency-copy' 'setEmergencyUri' 'setAppVolumePct' 'appVolumePct'; do grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.76 direct $pat"; exit 1; }; done
+grep -qF 'class VolumeBarView' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.76 bar view"; exit 1; }
+echo "PASS v3.76 emergency sound + volume bar"
 echo "ALL_SELFCHECKS_OK"

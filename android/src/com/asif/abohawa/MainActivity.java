@@ -44,7 +44,10 @@ public class MainActivity extends Activity{
     // (subpage -> Test -> Settings -> menu -> home), never
     // one click straight home from a deep page.
     final java.util.ArrayDeque<ScrollView> panelStack=new java.util.ArrayDeque<>();
-    TextView channelStatusTv, pendingStatusTv, listenerStatusTv, soundStatusTv;
+    TextView channelStatusTv, pendingStatusTv, listenerStatusTv, soundStatusTv, volumeLabelTv;
+    PremiumViews.VolumeBarView volumeBar;
+    final Handler volumeSyncHandler=new Handler(Looper.getMainLooper());
+    Runnable volumeSync=null; int lastVolumePct=-1;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -804,10 +807,39 @@ public class MainActivity extends Activity{
     void openSound(){
         showPanel(soundScroll);
         refreshSoundStatus();
+        startVolumeSync();
     }
     void refreshSoundStatus(){
         if(soundStatusTv!=null)
             soundStatusTv.setText(DirectSound.exposureLine(this));
+        syncVolumeBar();
+    }
+    // Bar = app main volume. Phone volume buttons change
+    // the stream; while Sound page is open we mirror that
+    // into the bar (read-only sync, never raises volume).
+    void syncVolumeBar(){
+        int pct=DirectSound.appVolumePct(this);
+        lastVolumePct=pct;
+        if(volumeBar!=null) volumeBar.setFrac(pct/100f);
+        if(volumeLabelTv!=null)
+            volumeLabelTv.setText("App volume: "+pct+"%");
+    }
+    void startVolumeSync(){
+        stopVolumeSync();
+        volumeSync=new Runnable(){ public void run(){
+            if(soundScroll!=null
+                    &&soundScroll.getVisibility()==View.VISIBLE){
+                int pct=DirectSound.appVolumePct(MainActivity.this);
+                if(pct!=lastVolumePct) syncVolumeBar();
+                volumeSyncHandler.postDelayed(this,500);
+            }
+        }};
+        volumeSyncHandler.postDelayed(volumeSync,500);
+    }
+    void stopVolumeSync(){
+        if(volumeSync!=null)
+            volumeSyncHandler.removeCallbacks(volumeSync);
+        volumeSync=null;
     }
     void openSelfTest(){
         showPanel(selfTestScroll);
@@ -1795,6 +1827,75 @@ public class MainActivity extends Activity{
                 refreshSoundStatus();
             }});
         page.addView(clear);
+        // App main volume bar (premium 3D). Drag = user's
+        // own action sets notification+alarm together;
+        // phone volume buttons sync back into the bar.
+        LinearLayout volBox=card();
+        volumeLabelTv=tv("App volume: --%",15,Color.WHITE,3);
+        volBox.addView(volumeLabelTv);
+        volumeBar=new PremiumViews.VolumeBarView(this);
+        volumeBar.setListener(new PremiumViews.VolumeBarView.Listener(){
+            public void onVolumeDrag(float frac){
+                int pct=Math.round(frac*100);
+                DirectSound.setAppVolumePct(MainActivity.this,pct);
+                lastVolumePct=DirectSound.appVolumePct(MainActivity.this);
+                if(volumeLabelTv!=null)
+                    volumeLabelTv.setText("App volume: "+lastVolumePct+"%");
+            }});
+        volBox.addView(volumeBar,new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(64)));
+        volBox.addView(tv("Bar set = app main volume. Phone volume buttons sync here. App never raises volume by itself.",11,SUB,1));
+        page.addView(volBox);
+        // Emergency sound: separate choice inside Sound test.
+        // Empty = normal chosen sound fallback.
+        LinearLayout emergHead=card();
+        emergHead.addView(tv("Emergency sound",16,Color.WHITE,3));
+        emergHead.addView(tv("Separate sound for emergency loop. Clear = normal chosen sound will play.",11,SUB,1));
+        page.addView(emergHead);
+        Button playEmerg=btn("Play emergency");
+        playEmerg.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                boolean ok=DirectSound.play(MainActivity.this,3);
+                showPopup(ok?"Emergency playing - Stop to end":"Sound failed");
+                refreshSoundStatus();
+            }});
+        page.addView(playEmerg);
+        Button chooseEmergSystem=btn("Choose emergency system sound");
+        chooseEmergSystem.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                try{
+                    Intent i=new Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+                        android.media.RingtoneManager.TYPE_NOTIFICATION);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE,
+                        "Choose emergency sound");
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT,true);
+                    i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT,false);
+                    startActivityForResult(i,7103);
+                }catch(Exception e){ showPopup("System picker not available"); }
+            }});
+        page.addView(chooseEmergSystem);
+        Button chooseEmergFile=btn("Choose emergency sound file");
+        chooseEmergFile.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                try{
+                    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("audio/*");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(i,7104);
+                }catch(Exception e){ showPopup("File picker not available"); }
+            }});
+        page.addView(chooseEmergFile);
+        Button clearEmerg=btn("Clear emergency sound");
+        clearEmerg.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                DirectSound.setEmergencyUri(MainActivity.this,null,"");
+                showPopup("Emergency sound cleared - normal sound will play");
+                refreshSoundStatus();
+            }});
+        page.addView(clearEmerg);
         soundScroll=new ScrollView(this);
         soundScroll.setBackgroundColor(BLACK);
         soundScroll.setVerticalScrollBarEnabled(false);
@@ -1819,6 +1920,28 @@ public class MainActivity extends Activity{
                     }catch(Exception ignored){}
                     DirectSound.setChosenUri(this,u,title);
                     showPopup("Sound saved: "+title);
+                }
+            }else if(req==7103){
+                android.net.Uri u=data.getParcelableExtra(
+                    android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                if(u!=null){
+                    String title=u.toString();
+                    try{
+                        android.media.Ringtone r=android.media.RingtoneManager.getRingtone(this,u);
+                        if(r!=null) title=r.getTitle(this);
+                    }catch(Exception ignored){}
+                    DirectSound.setEmergencyUri(this,u,title);
+                    showPopup("Emergency sound saved: "+title);
+                }
+            }else if(req==7104){
+                android.net.Uri u=data.getData();
+                if(u!=null){
+                    try{ getContentResolver().takePersistableUriPermission(u,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+                    catch(Exception ignored){}
+                    String title=u.getLastPathSegment();
+                    DirectSound.setEmergencyUri(this,u,title==null?"emergency file":title);
+                    showPopup("Emergency sound file saved");
                 }
             }else if(req==7102){
                 android.net.Uri u=data.getData();

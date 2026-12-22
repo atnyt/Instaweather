@@ -695,4 +695,80 @@ public class PremiumViews {
                 Math.max(2f,rOut*0.07f),p);
         }
     }
+
+    // Premium 3D volume bar: glossy track, raised fill,
+    // spherical thumb with highlight/shadow, tick marks.
+    // Dragging is the user's own action; the view itself
+    // never changes volume.
+    public static class VolumeBarView extends View {
+        public interface Listener{ void onVolumeDrag(float frac); }
+        float frac=0.5f; Listener listener;
+        final Paint p=paint();
+        public VolumeBarView(Context c){ super(c); setClickable(true); }
+        public void setListener(Listener l){ listener=l; }
+        public void setFrac(float f){
+            frac=Math.max(0f,Math.min(1f,f)); invalidate();
+        }
+        public float getFrac(){ return frac; }
+        public boolean onTouchEvent(android.view.MotionEvent e){
+            int w=getWidth(); if(w<=0) return false;
+            float pad=w*0.045f;
+            float f=(e.getX()-pad)/Math.max(1f,w-2*pad);
+            f=Math.max(0f,Math.min(1f,f));
+            if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
+                ||e.getAction()==android.view.MotionEvent.ACTION_MOVE){
+                getParent().requestDisallowInterceptTouchEvent(true);
+                setFrac(f);
+                if(listener!=null) listener.onVolumeDrag(f);
+                return true;
+            }
+            if(e.getAction()==android.view.MotionEvent.ACTION_UP
+                ||e.getAction()==android.view.MotionEvent.ACTION_CANCEL){
+                getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            return super.onTouchEvent(e);
+        }
+        protected void onDraw(Canvas cv){
+            int w=getWidth(),h=getHeight(); if(w==0||h==0) return;
+            float pad=w*0.045f, cy=h/2f, th=h*0.34f;
+            float x0=pad,x1=w-pad,tx=x0+(x1-x0)*frac;
+            // drop shadow
+            p.setStyle(Paint.Style.FILL); p.setShader(null);
+            p.setColor(0x66000000);
+            cv.drawRoundRect(new RectF(x0,cy-th/2+th*0.22f,x1,cy+th/2+th*0.22f),th/2,th/2,p);
+            // recessed track
+            p.setShader(new LinearGradient(0,cy-th/2,0,cy+th/2,
+                new int[]{0xFF171717,0xFF333333,0xFF101010},null,Shader.TileMode.CLAMP));
+            cv.drawRoundRect(new RectF(x0,cy-th/2,x1,cy+th/2),th/2,th/2,p);
+            // raised fill
+            if(tx>x0+2){
+                p.setShader(new LinearGradient(0,cy-th/2,0,cy+th/2,
+                    new int[]{0xFFFFFFFF,0xFFBDBDBD,0xFF6E6E6E},null,Shader.TileMode.CLAMP));
+                cv.drawRoundRect(new RectF(x0,cy-th/2,tx,cy+th/2),th/2,th/2,p);
+                // gloss line
+                p.setShader(null); p.setColor(0x88FFFFFF);
+                cv.drawRoundRect(new RectF(x0+th*0.2f,cy-th*0.36f,
+                    Math.max(x0+th*0.2f,tx-th*0.2f),cy-th*0.10f),th*0.13f,th*0.13f,p);
+            }
+            // ticks
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f,h*0.03f));
+            for(int i=0;i<=10;i++){
+                float x=x0+(x1-x0)*i/10f;
+                p.setColor(i/10f<=frac?0xFF2A2A2A:0xFF5A5A5A);
+                cv.drawLine(x,cy-th*0.22f,x,cy+th*0.22f,p);
+            }
+            // spherical thumb
+            float r=h*0.42f;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x77000000);
+            cv.drawCircle(tx,cy+r*0.16f,r,p);
+            p.setShader(new RadialGradient(tx-r*0.35f,cy-r*0.4f,r*1.25f,
+                new int[]{0xFFFFFFFF,0xFFD8D8D8,0xFF7A7A7A},
+                new float[]{0f,0.55f,1f},Shader.TileMode.CLAMP));
+            cv.drawCircle(tx,cy,r,p);
+            p.setShader(null); p.setColor(0xCCFFFFFF);
+            cv.drawCircle(tx-r*0.34f,cy-r*0.42f,r*0.20f,p);
+        }
+    }
 }

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.75 final: one Sound test, chosen-copy sound, volume follows system (app never raises, min volume default OFF), listener coordinator cleanup, canonical emergency ID, DND verdict, server FCM priority/repush/source-down.",
- "versionCode": 95,
- "versionName": "3.75"
+ "notes": "v3.76: emergency separate sound inside Sound test (fallback normal chosen), premium 3D app volume bar (drag sets app main volume, phone buttons sync, app never raises volume itself).",
+ "versionCode": 96,
+ "versionName": "3.76"
 }

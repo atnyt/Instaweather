@@ -171,16 +171,25 @@ public class DirectSound {
             // the copy is what plays. Each candidate is fully
             // prepared before accepting, and diagnostics
             // record why candidates failed.
+            // Sev3: emergency sound first (copy -> URI),
+            // then normal chosen as fallback. Sev1/2:
+            // normal chosen only. Clear emergency = normal.
             Uri chosen=chosenUri(app);
             java.io.File copyFile=chosen!=null
-                ?ensureChosenCopy(app,chosen):null;
+                ?ensureChosenCopy(app,chosen,false):null;
+            Uri emerg=sev>=3?emergencyUri(app):null;
+            java.io.File emergCopy=emerg!=null
+                ?ensureChosenCopy(app,emerg,true):null;
             Uri drip=dripUri(app);
             Uri def=defaultToneUri(app);
-            Uri[] candUris={null,chosen,drip,def};
+            Uri[] candUris={null,emerg,null,chosen,drip,def};
             String[] candPaths={
+                emergCopy!=null?emergCopy.getAbsolutePath():null,
+                null,
                 copyFile!=null?copyFile.getAbsolutePath():null,
                 null,null,null};
-            String[] candNames={"chosen-copy","chosen",
+            String[] candNames={"emergency-copy","emergency",
+                "chosen-copy","chosen",
                 "system-drip","system-default"};
             MediaPlayer mp=null; String candErr="";
             for(int ci=0;ci<candNames.length&&mp==null;ci++){
@@ -199,12 +208,13 @@ public class DirectSound {
                 }catch(Exception e2){
                     candErr+=candNames[ci]+":"+
                         e2.getClass().getSimpleName()+" ";
-                    if(ci==0){
+                    if(ci==0||ci==2){
                         // Copy exists but cannot play: drop it
                         // so the next play recopies from the
                         // URI instead of failing on it forever.
-                        deleteChosenCopyFiles(app);
-                        recordCopyError(app,"copy-unplayable:"
+                        deleteChosenCopyFiles(app,ci==0);
+                        recordCopyError(app,ci==0,
+                            "copy-unplayable:"
                             +e2.getClass().getSimpleName());
                     }
                 }
@@ -298,11 +308,24 @@ public class DirectSound {
     // to this app inside the container. Default is labelled
     // system-default, never Drip. User-chosen URI wins.
     static Uri chosenUri(Context app){
+        return slotUri(app,false);
+    }
+    static Uri emergencyUri(Context app){
+        return slotUri(app,true);
+    }
+    static Uri slotUri(Context app,boolean emerg){
         try{
             String u=app.getSharedPreferences(WeatherEngine.PREFS,
-                Context.MODE_PRIVATE).getString("chosenSoundUri","");
+                Context.MODE_PRIVATE).getString(
+                emerg?"emergSoundUri":"chosenSoundUri","");
             return u!=null&&u.length()>0?Uri.parse(u):null;
         }catch(Exception e){ return null; }
+    }
+    static String copyKey(boolean emerg,String part){
+        return emerg?"emergCopy"+part:"chosenCopy"+part;
+    }
+    static String copyBase(boolean emerg){
+        return emerg?"emergency_sound_copy":"chosen_sound_copy";
     }
     // Prepare one candidate fully or throw. Exactly one of
     // uri/path is non-null. A pfd fallback descriptor stays
@@ -343,19 +366,29 @@ public class DirectSound {
         }
     }
     public static void setChosenUri(Context ctx,Uri u,String title){
+        setSlotUri(ctx,u,title,false);
+    }
+    public static void setEmergencyUri(Context ctx,Uri u,String title){
+        setSlotUri(ctx,u,title,true);
+    }
+    static void setSlotUri(Context ctx,Uri u,String title,
+            final boolean emerg){
         final Context app=ctx.getApplicationContext();
         synchronized(DirectSound.class){
             app.getSharedPreferences(WeatherEngine.PREFS,
                 Context.MODE_PRIVATE).edit()
-                .putString("chosenSoundUri",u==null?"":u.toString())
-                .putString("chosenSoundTitle",
+                .putString(emerg?"emergSoundUri":"chosenSoundUri",
+                    u==null?"":u.toString())
+                .putString(emerg?"emergSoundTitle":"chosenSoundTitle",
                     title==null?"":title)
-                .remove("chosenCopyPath").remove("chosenCopyForUri")
-                .remove("chosenCopySize").remove("chosenCopyError")
+                .remove(copyKey(emerg,"Path"))
+                .remove(copyKey(emerg,"ForUri"))
+                .remove(copyKey(emerg,"Size"))
+                .remove(copyKey(emerg,"Error"))
                 .apply();
             // Old copy invalidated at once: it must never
             // play for the new (or cleared) choice.
-            deleteChosenCopyFiles(app);
+            deleteChosenCopyFiles(app,emerg);
         }
         if(u!=null){
             // Copy off the caller's (UI) thread. play() also
@@ -366,9 +399,9 @@ public class DirectSound {
             Thread t=new Thread(new Runnable(){
                 public void run(){
                     synchronized(DirectSound.class){
-                        Uri cur=chosenUri(app);
+                        Uri cur=slotUri(app,emerg);
                         if(cur!=null&&cur.equals(fu))
-                            ensureChosenCopy(app,fu);
+                            ensureChosenCopy(app,fu,emerg);
                     }
                 }});
             t.setDaemon(true);
@@ -383,46 +416,46 @@ public class DirectSound {
     // Caller must hold the DirectSound class lock (play and
     // the setChosenUri copy thread both do), so a half-
     // written copy is never observed.
-    static java.io.File ensureChosenCopy(Context app,Uri chosen){
+    static java.io.File ensureChosenCopy(Context app,Uri chosen,boolean emerg){
         try{
             SharedPreferences pr=app.getSharedPreferences(
                 WeatherEngine.PREFS,Context.MODE_PRIVATE);
             String uriStr=chosen.toString();
-            String path=pr.getString("chosenCopyPath","");
+            String path=pr.getString(copyKey(emerg,"Path"),"");
             if(path!=null&&path.length()>0
                     &&uriStr.equals(
-                        pr.getString("chosenCopyForUri",""))){
+                        pr.getString(copyKey(emerg,"ForUri"),""))){
                 java.io.File f=new java.io.File(path);
                 if(isInFilesDir(app,f)&&f.isFile()
-                        &&f.length()==pr.getLong("chosenCopySize",-1)
+                        &&f.length()==pr.getLong(copyKey(emerg,"Size"),-1)
                         &&chosenCopySizeOk(f.length()))
                     return f;
                 // Stale/corrupt copy: remove before recopying.
-                deleteChosenCopyFiles(app);
-                pr.edit().remove("chosenCopyPath")
-                    .remove("chosenCopyForUri")
-                    .remove("chosenCopySize").apply();
+                deleteChosenCopyFiles(app,emerg);
+                pr.edit().remove(copyKey(emerg,"Path"))
+                    .remove(copyKey(emerg,"ForUri"))
+                    .remove(copyKey(emerg,"Size")).apply();
             }
             long declared=queryDeclaredSize(app,chosen);
             if(declared>CHOSEN_COPY_MAX_BYTES){
-                recordCopyError(app,"too-large "+declared
+                recordCopyError(app,emerg,"too-large "+declared
                     +" bytes, cap "+CHOSEN_COPY_MAX_BYTES);
                 return null;
             }
             if(declared==0){
-                recordCopyError(app,"empty file");
+                recordCopyError(app,emerg,"empty file");
                 return null;
             }
             java.io.File dir=app.getFilesDir();
             if(dir==null){
-                recordCopyError(app,"no app storage");
+                recordCopyError(app,emerg,"no app storage");
                 return null;
             }
             String ext=chosenExtension(app,chosen);
             java.io.File tmp=new java.io.File(dir,
-                "chosen_sound_copy.tmp");
+                copyBase(emerg)+".tmp");
             java.io.File dst=new java.io.File(dir,
-                "chosen_sound_copy"
+                copyBase(emerg)
                 +(ext.length()>0?"."+ext:""));
             long total=0; boolean tooLarge=false;
             java.io.InputStream in=null;
@@ -446,57 +479,57 @@ public class DirectSound {
             }catch(Exception e){
                 closeQuietly(in); closeQuietly(out);
                 try{ tmp.delete(); }catch(Exception ignored){}
-                recordCopyError(app,
+                recordCopyError(app,emerg,
                     e.getClass().getSimpleName());
                 return null;
             }
             closeQuietly(in); closeQuietly(out);
             if(tooLarge){
                 try{ tmp.delete(); }catch(Exception ignored){}
-                recordCopyError(app,"too-large over cap "
+                recordCopyError(app,emerg,"too-large over cap "
                     +CHOSEN_COPY_MAX_BYTES+" bytes");
                 return null;
             }
             if(!chosenCopySizeOk(total)){
                 try{ tmp.delete(); }catch(Exception ignored){}
-                recordCopyError(app,"empty file");
+                recordCopyError(app,emerg,"empty file");
                 return null;
             }
             if(declared>0&&total!=declared){
                 try{ tmp.delete(); }catch(Exception ignored){}
-                recordCopyError(app,"truncated copy "+total
+                recordCopyError(app,emerg,"truncated copy "+total
                     +" of "+declared+" bytes");
                 return null;
             }
             if(dst.exists()) dst.delete();
             if(!tmp.renameTo(dst)){
                 try{ tmp.delete(); }catch(Exception ignored){}
-                recordCopyError(app,"could not save copy");
+                recordCopyError(app,emerg,"could not save copy");
                 return null;
             }
-            deleteStaleChosenCopies(app,dst);
-            pr.edit().putString("chosenCopyPath",
+            deleteStaleChosenCopies(app,dst,emerg);
+            pr.edit().putString(copyKey(emerg,"Path"),
                     dst.getAbsolutePath())
-                .putString("chosenCopyForUri",uriStr)
-                .putLong("chosenCopySize",total)
-                .remove("chosenCopyError").apply();
+                .putString(copyKey(emerg,"ForUri"),uriStr)
+                .putLong(copyKey(emerg,"Size"),total)
+                .remove(copyKey(emerg,"Error")).apply();
             return dst;
         }catch(Exception e){
-            recordCopyError(app,e.getClass().getSimpleName());
+            recordCopyError(app,emerg,e.getClass().getSimpleName());
             return null;
         }
     }
     static void closeQuietly(java.io.Closeable c){
         if(c!=null) try{ c.close(); }catch(Exception ignored){}
     }
-    static void recordCopyError(Context app,String err){
+    static void recordCopyError(Context app,boolean emerg,String err){
         try{
             app.getSharedPreferences(WeatherEngine.PREFS,
                 Context.MODE_PRIVATE).edit()
-                .putString("chosenCopyError",err==null?"":err)
-                .remove("chosenCopyPath")
-                .remove("chosenCopyForUri")
-                .remove("chosenCopySize").apply();
+                .putString(copyKey(emerg,"Error"),err==null?"":err)
+                .remove(copyKey(emerg,"Path"))
+                .remove(copyKey(emerg,"ForUri"))
+                .remove(copyKey(emerg,"Size")).apply();
         }catch(Exception ignored){}
     }
     static boolean isInFilesDir(Context app,java.io.File f){
@@ -507,12 +540,12 @@ public class DirectSound {
                 f.getCanonicalFile().getParent());
         }catch(Exception e){ return false; }
     }
-    static void deleteChosenCopyFiles(Context app){
-        deleteStaleChosenCopies(app,null);
+    static void deleteChosenCopyFiles(Context app,boolean emerg){
+        deleteStaleChosenCopies(app,null,emerg);
     }
-    // Delete chosen_sound_copy* in app storage except keep.
+    // Delete this slot's copy files in app storage except keep.
     static void deleteStaleChosenCopies(Context app,
-            java.io.File keep){
+            java.io.File keep,boolean emerg){
         try{
             java.io.File dir=app.getFilesDir();
             if(dir==null) return;
@@ -520,7 +553,7 @@ public class DirectSound {
             if(files==null) return;
             for(int i=0;i<files.length;i++){
                 if(!files[i].getName()
-                        .startsWith("chosen_sound_copy"))
+                        .startsWith(copyBase(emerg)))
                     continue;
                 if(keep!=null&&files[i].getAbsolutePath()
                         .equals(keep.getAbsolutePath()))
@@ -650,6 +683,15 @@ public class DirectSound {
                       .append("; chosen URI will be used");
             }else if(drip==null)
                 sb.append("\nNo chosen sound. Use Choose sound below and pick your Drip file/system sound; it will be stored and used for alerts.");
+            String emergTitle=pr.getString("emergSoundTitle","");
+            if(emergTitle!=null&&emergTitle.length()>0){
+                sb.append("\nEmergency sound: ").append(emergTitle);
+                String ePath=pr.getString("emergCopyPath","");
+                sb.append(ePath!=null&&ePath.length()>0
+                    ?" (copy saved, plays first for emergency)"
+                    :" (URI will be used for emergency)");
+            }else
+                sb.append("\nEmergency sound: same as chosen sound (fallback)");
             sb.append("\n").append(statusLine(app));
             sb.append("\nPlayer: ").append(playerState());
             return sb.toString();
@@ -805,6 +847,40 @@ public class DirectSound {
                 .putLong("directMs",now-t0)
                 .putString("directSource",source)
                 .apply();
+        }catch(Exception ignored){}
+    }
+    // App main volume: the Sound page bar. Dragging it is
+    // the user's own action and sets notification+alarm
+    // streams together; nothing here runs on its own and
+    // the app never raises volume by itself.
+    public static int appVolumePct(Context ctx){
+        try{
+            AudioManager am=(AudioManager)ctx.getSystemService(
+                Context.AUDIO_SERVICE);
+            if(am==null) return 0;
+            int vol=am.getStreamVolume(
+                AudioManager.STREAM_NOTIFICATION);
+            int max=am.getStreamMaxVolume(
+                AudioManager.STREAM_NOTIFICATION);
+            return Math.round(volumeFraction(vol,max)*100);
+        }catch(Exception e){ return 0; }
+    }
+    public static void setAppVolumePct(Context ctx,int pct){
+        try{
+            int p=Math.max(0,Math.min(100,pct));
+            AudioManager am=(AudioManager)ctx.getSystemService(
+                Context.AUDIO_SERVICE);
+            if(am==null) return;
+            int[] streams={AudioManager.STREAM_NOTIFICATION,
+                AudioManager.STREAM_ALARM};
+            for(int i=0;i<streams.length;i++){
+                int max=am.getStreamMaxVolume(streams[i]);
+                int target=Math.round(max*p/100f);
+                am.setStreamVolume(streams[i],target,0);
+            }
+            ctx.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+                .putInt("appVolumePct",p).apply();
         }catch(Exception ignored){}
     }
     public static String statusLine(Context ctx){
