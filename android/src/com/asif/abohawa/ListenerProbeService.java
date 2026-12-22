@@ -126,6 +126,7 @@ public class ListenerProbeService extends NotificationListenerService {
         // Single screen-on receiver lives in PendingAlerts.
         try { PendingAlerts.ensureRegistered(app); }
         catch (Exception ignored) {}
+        try { EmergencyTest.ensureDelayWindow(app); } catch (Exception ignored) {}
         startHeartbeat(app);
     }
 
@@ -190,7 +191,9 @@ public class ListenerProbeService extends NotificationListenerService {
             maybeEmergencyHealth(app);
             maybeOffscreenCheck(app);
             maybePrefetch(app);
-            handler.postDelayed(this, 20 * 1000L);
+            // v3.79 scheduled emergency delayed: tick 5s/exact due
+            handler.postDelayed(this,
+                EmergencyTest.nextHeartbeatDelayMs(app));
         }});
     }
 

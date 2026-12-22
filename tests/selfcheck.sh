@@ -652,4 +652,11 @@ echo "PASS v3.78 listener delayed staggered label instant"
 grep -qF 'pendingBusy' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.78 pending busy guard"; exit 1; }
 grep -qF 'freeze fix: status compute background' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.78 pending async status"; exit 1; }
 echo "PASS v3.78 pending page freeze guard"
+# v3.79 wake lock delayed
+for pat in 'abohawa:emergdelay' 'nextTickDelayMs' 'wakeHoldMs' 'acquireDelayWakeLock' 'releaseDelayWakeLock' 'startDelayTicker' 'ensureDelayWindow' 'nextHeartbeatDelayMs' 'wake lock held'; do grep -qF "$pat" android/src/com/asif/abohawa/EmergencyTest.java || { echo "FAIL v3.79 delayed $pat"; exit 1; }; done
+grep -qF 'EmergencyTest.nextHeartbeatDelayMs' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.79 heartbeat tick"; exit 1; }
+grep -qF 'EmergencyTest.ensureDelayWindow' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.79 screen-on due"; exit 1; }
+grep -qF 'EmergencyTest.ensureDelayWindow' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.79 reconnect rearm"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.79 wake lock delayed tick exact due"
 echo "ALL_SELFCHECKS_OK"

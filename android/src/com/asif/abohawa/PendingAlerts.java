@@ -131,6 +131,9 @@ public class PendingAlerts {
         return now - lastScreenFlushAt >= 3 * 1000L;
     }
     static void onScreenOn(final Context app, String action) {
+        // v3.79 screen-on due check: delayed emergency due par
+        // hole songe songe fire, toggle OFF thakleo.
+        try { EmergencyTest.ensureDelayWindow(app); } catch (Exception ignored) {}
         try { EmergencyCoordinator.maybeRebind(app); } catch (Exception ignored) {}
         try { prefs(app).edit().putLong("listenerScreenOnAt", System.currentTimeMillis()).apply(); } catch (Exception ignored) {}
         // v3.69 toggle OFF: hudai run waste na.

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.78: Emergency delayed test listener tick diye fire (host alarm nirbhor na), staggered exact alarm backup same ID, fired record status, EMERGENCY label ON/OFF instant refresh chara. Volume yours, min volume OFF default.",
- "versionCode": 98,
- "versionName": "3.78"
+ "notes": "v3.79: Emergency delayed wake lock window due porjonto, listener tick 5s exact due, alarm backup, screen-on due check, release sob path. Volume yours, phone silent system-i thakbe.",
+ "versionCode": 99,
+ "versionName": "3.79"
 }
