@@ -454,6 +454,13 @@ public class PremiumViews {
             android.graphics.RectF oval=new android.graphics.RectF(cx-ringR,cy-ringR,cx+ringR,cy+ringR);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(tickLen*1.5f);
+            // v3.77 emergency ring red glow behind ticks.
+            if(emergencyNow){
+                p.setColor(0xFFFF453A); p.setAlpha(46);
+                cv.drawArc(oval,0f,360f,false,p);
+                p.setAlpha(80);
+                cv.drawArc(oval,sheenDeg-90f,110f,false,p);
+            }
             p.setColor(Color.WHITE); p.setAlpha(14);
             cv.drawArc(oval,sheenDeg-90f,110f,false,p);
             p.setAlpha(26);

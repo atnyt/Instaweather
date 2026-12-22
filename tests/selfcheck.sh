@@ -635,4 +635,11 @@ for pat in 'VolumeBarView' 'App volume' 'Choose emergency sound file' 'Clear eme
 for pat in 'emergency-copy' 'setEmergencyUri' 'setAppVolumePct' 'appVolumePct'; do grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v3.76 direct $pat"; exit 1; }; done
 grep -qF 'class VolumeBarView' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.76 bar view"; exit 1; }
 echo "PASS v3.76 emergency sound + volume bar"
+# v3.77 Emergency test ON/OFF + delayed + graph emergency
+for pat in 'Emergency test: OFF - tap to turn ON' 'Emergency test delayed (2 min)' 'refreshEmergTest' 'EmergencyTest.graphEmergency' '"EMERGENCY"'; do grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.77 ui $pat"; exit 1; }; done
+for pat in 'ACTION_FIRE' 'setAlarmClock' 'notifyAlertSev' 'emerg-test-' 'statusLine' 'clearIfTest'; do grep -rqF "$pat" android/src/com/asif/abohawa/EmergencyTest.java android/src/com/asif/abohawa/EmergencyCoordinator.java || { echo "FAIL v3.77 test $pat"; exit 1; }; done
+grep -qF 'EmergencyTest.ACTION_FIRE' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.77 receiver"; exit 1; }
+grep -qF 'emergency ring red glow' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.77 glow"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.77 emergency test on-off delayed graph"
 echo "ALL_SELFCHECKS_OK"

@@ -174,6 +174,7 @@ public class MainActivity extends Activity{
     // Premium serial menu row: tiny dot, label, chevron, hairline divider.
     TextView menuRowLabel;
     TextView alwaysOnLabel;
+    TextView emergTestLabel, emergTestStatusTv;
     LinearLayout menuRow(String text,View.OnClickListener click){
         LinearLayout r=new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
@@ -791,6 +792,17 @@ public class MainActivity extends Activity{
                 +", auto-off "+clockText(until)+") - tap to turn OFF"
             : "Always-on: OFF - tap to turn ON (60 min)");
     }
+    void refreshEmergTest(){
+        if(emergTestLabel!=null)
+            emergTestLabel.setText(EmergencyTest.isOn(this)
+                ? "Emergency test: ON - tap to turn OFF"
+                : "Emergency test: OFF - tap to turn ON");
+        if(emergTestStatusTv!=null)
+            emergTestStatusTv.setText(
+                EmergencyTest.statusLine(this));
+        if(ringView!=null) ringView.setEmergency(
+            EmergencyTest.graphEmergency(this));
+    }
     void openSettings(){
         showPanel(settingsScroll);
         refreshAlwaysOnBtn();
@@ -802,6 +814,7 @@ public class MainActivity extends Activity{
     void openTest(){
         showPanel(testScroll);
         refreshAlwaysOnBtn();
+        refreshEmergTest();
         refreshBgInfo();
     }
     void openSound(){
@@ -1656,6 +1669,35 @@ public class MainActivity extends Activity{
         page.addView(actionBox);
         page.addView(sectionHeader("EMERGENCY"));
         LinearLayout emergBox=card();
+        // v3.77 Emergency test ON/OFF + delayed (2 min).
+        emergBox.addView(menuRow("Emergency test: OFF - tap to turn ON",
+            new View.OnClickListener(){public void onClick(View v){
+                if(EmergencyTest.isOn(MainActivity.this)){
+                    EmergencyTest.stop(MainActivity.this);
+                    showPopup("Emergency test OFF - sabhabik");
+                } else {
+                    EmergencyTest.startNow(MainActivity.this);
+                    showPopup("Emergency test ON - OFF korlei sabhabik");
+                }
+                refreshEmergTest();
+            }}));
+        emergTestLabel=menuRowLabel;
+        emergBox.addView(menuDivider());
+        emergBox.addView(menuRow("Emergency test delayed (2 min)",
+            new View.OnClickListener(){public void onClick(View v){
+                long due=EmergencyTest.scheduleDelayed(
+                    MainActivity.this);
+                if(due>0) showPopup("Delayed emergency test set. "
+                    +"Remove app + lock screen, 2 minute-e asbe.");
+                else showPopup("Could not start. Allow exact "
+                    +"alarms below.");
+                refreshEmergTest();
+            }}));
+        emergBox.addView(menuDivider());
+        emergTestStatusTv=tv(EmergencyTest.statusLine(this),12,SUB,1);
+        emergTestStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        emergBox.addView(emergTestStatusTv);
+        emergBox.addView(menuDivider());
         emergBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
         emergBox.addView(menuDivider());
         emergBox.addView(menuRow("DND access settings",new View.OnClickListener(){
@@ -4120,6 +4162,7 @@ public class MainActivity extends Activity{
                 if(Math.abs(h1.optDouble("temp",temp)-h0.optDouble("temp",temp))>=3) emerg=true;
             }
         }
+        emerg=emerg||EmergencyTest.graphEmergency(this);
         ringView.setEmergency(emerg);
         FrameLayout.LayoutParams rlp=new FrameLayout.LayoutParams(dp(ringDp),dp(ringDp));
         rlp.gravity=Gravity.CENTER;
@@ -4160,12 +4203,12 @@ public class MainActivity extends Activity{
         double maxBucket=0; for(double v:vals) maxBucket=Math.max(maxBucket,v);
         // Live status pill: real current condition (Cloudy stays Cloudy
         // even when no rain is coming).
-        String situation=code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
-        TextView pill=tv(situation,12,Color.WHITE,3);
+        String situation=emerg?"EMERGENCY":code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
+        TextView pill=tv(situation,12,emerg?0xFFFF453A:Color.WHITE,3);
         pill.setLetterSpacing(0.08f);
         GradientDrawable pg=new GradientDrawable();
         pg.setColor(BLACK); pg.setCornerRadius(dp(999));
-        pg.setStroke(hairline(),Color.argb(200,255,255,255));
+        pg.setStroke(hairline(),emerg?0xFFFF453A:Color.argb(200,255,255,255));
         pill.setBackground(pg);
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);

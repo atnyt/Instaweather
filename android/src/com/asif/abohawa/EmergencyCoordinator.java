@@ -148,6 +148,20 @@ public class EmergencyCoordinator {
         } catch (Exception ignored) {}
     }
 
+    // v3.77 Emergency test OFF: window clear shudhu test ID
+    // mille, asol emergency window chhowa hobe na.
+    public static void clearIfTest(Context ctx, String testId) {
+        try {
+            SharedPreferences pr = prefs(ctx);
+            if (testId != null && testId.length() > 0
+                    && testId.equals(pr.getString("emergAlertId","")))
+                pr.edit().putLong("emergWindowUntil", 0)
+                    .putLong("emergSoundUntil", 0)
+                    .putBoolean("emergAcked", true)
+                    .putString("emergAckHow", "test-off").apply();
+        } catch (Exception ignored) {}
+    }
+
     static boolean minVolumeEnabled(Context ctx) {
         return prefs(ctx).getBoolean("emergMinVolume", false);
     }

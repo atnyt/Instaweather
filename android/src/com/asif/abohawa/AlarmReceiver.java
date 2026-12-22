@@ -11,6 +11,13 @@ public class AlarmReceiver extends BroadcastReceiver{
             EmergencyCoordinator.ack(ctx,"stop-action");
             return;
         }
+        // v3.77 delayed Emergency test exact alarm.
+        if(intent!=null&&EmergencyTest.ACTION_FIRE
+                .equals(intent.getAction())){
+            EmergencyTest.onAlarm(ctx,
+                intent.getStringExtra("emerg_test_id"));
+            return;
+        }
         PendingAlerts.ensureRegistered(ctx);
         try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         final PendingResult pr=goAsync();

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.76: emergency separate sound inside Sound test (fallback normal chosen), premium 3D app volume bar (drag sets app main volume, phone buttons sync, app never raises volume itself).",
- "versionCode": 96,
- "versionName": "3.76"
+ "notes": "v3.77: Emergency test ON/OFF in Test EMERGENCY (real sev3 path, graph red ticks + ring glow + EMERGENCY label, OFF normal) plus delayed Emergency test 2 min exact alarm remove+lock proof. Volume yours, app never raises.",
+ "versionCode": 97,
+ "versionName": "3.77"
 }
