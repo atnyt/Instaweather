@@ -1,6 +1,6 @@
 {
-  "versionCode": 73,
-  "versionName": "3.53",
+  "versionCode": 74,
+  "versionName": "3.54",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.53: Android API-stack test inside Panel Always-on test (Wi-Fi excluded). Start arms a scheduled alert at 3 minutes created by the running Always-on path (real alert channel, sound; fired time, delay and screen-off state recorded) plus an expedited JobScheduler job due at 150s as redundant check/revival, with truthful per-test status: start time, heartbeat count reset, max heartbeat gap, window remaining, battery start->now, last weather check, stale wake-lock record never shown as live proof. Wake lock renews at 8 minutes before its 10-minute timeout; test window ends exactly. Full-screen intent not used (Android 14+ permission restricted to calling/alarm apps). Limit: host kill still possible; phone test is the proof."
+  "notes": "v3.54: Pending alerts + screen-on catch-up. Server keeps every alert pending (sev3 6h, sev2 3h, sev1 1h) until the phone acks it was shown; app open flushes pending + new check together, duplicate-safe by alertId. Screen-on/unlock catch-up check when data is stale and app alive. Local blocked alerts queue on phone. Test page: Pending alert test (server pending, no push, lock 2 min, open app). Limit: pending guarantees app-open delivery, not screen-off instant."
 }

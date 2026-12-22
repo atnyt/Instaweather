@@ -165,6 +165,8 @@ export default {
         return alertControl(req, env, url.pathname === "/alert-down");
       }
       if (url.pathname === "/ack") return ack(req, env);
+      if (url.pathname === "/pending-alerts") return pendingList(req, env);
+      if (url.pathname === "/pending-test") return pendingTest(req, env);
       if (url.pathname === "/sync") {
         if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
         return sync(req, env);
@@ -204,6 +206,7 @@ async function health(env) {
     tokenDead: !!(await cacheGet("token-dead").catch(() => null)),
     // Last server_down/server_ok control + ack state (no token).
     control: controlSummary(await cacheGet("control-last").catch(() => null)),
+    pendingCount: (await pendingRows().catch(() => [])).length,
     quota,
     configured: {
       fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
@@ -379,6 +382,106 @@ async function alertControl(req, env, down) {
     r.ok ? 200 : 502);
 }
 
+// ---------------- pending alerts (v3.54) ----------------
+// Every real alert is stored pending until the app acks it was
+// shown. Screen off / app frozen: push may not arrive, pending
+// stays. App open: POST /pending flushes pending + new check.
+// Expiry sev3 6h, sev2 3h, sev1 1h; max 20 rows, expired pruned.
+function pendingExpiryMs(sev) {
+  return (sev >= 3 ? 6 : sev === 2 ? 3 : 1) * 3600 * 1000;
+}
+async function pendingInit() {
+  if (!ENV || !ENV.DB) return false;
+  await dbInit();
+  await ENV.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS pending_alerts (" +
+    "alertId TEXT PRIMARY KEY, key TEXT, title TEXT, body TEXT," +
+    " sev INTEGER, createdAt INTEGER, expiresAt INTEGER, ackedAt INTEGER)"
+  ).run();
+  return true;
+}
+async function pendingStore(a) {
+  const now = Date.now();
+  const row = { ...a, createdAt: a.createdAt || now,
+    expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1) };
+  if (await pendingInit().catch(() => false)) {
+    await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
+      .bind(now).run();
+    await ENV.DB.prepare(
+      "INSERT INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt)" +
+      " VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(alertId) DO NOTHING")
+      .bind(row.alertId, row.key || "", row.title || "", row.body || "",
+        row.sev || 1, row.createdAt, row.expiresAt).run();
+    // Cap 20 newest unacked.
+    await ENV.DB.prepare(
+      "DELETE FROM pending_alerts WHERE ackedAt IS NULL AND alertId NOT IN" +
+      " (SELECT alertId FROM pending_alerts WHERE ackedAt IS NULL" +
+      "  ORDER BY createdAt DESC LIMIT 20)").run();
+    return true;
+  }
+  // Cache fallback: single kv list.
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  const kept = list.filter(x => x.expiresAt > now && x.alertId !== row.alertId);
+  kept.push(row);
+  await cachePut("pending-list", kept.slice(-20), 7 * 24 * 3600);
+  return true;
+}
+async function pendingRows() {
+  const now = Date.now();
+  if (await pendingInit().catch(() => false)) {
+    await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
+      .bind(now).run();
+    const r = await ENV.DB.prepare(
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt" +
+      " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
+      .all();
+    return (r && r.results) || [];
+  }
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  return list.filter(x => x.expiresAt > now);
+}
+async function pendingAck(alertId) {
+  if (await pendingInit().catch(() => false)) {
+    const r = await ENV.DB.prepare(
+      "UPDATE pending_alerts SET ackedAt = ? WHERE alertId = ? AND ackedAt IS NULL")
+      .bind(Date.now(), alertId).run();
+    return !!(r && r.meta && r.meta.changes === 1);
+  }
+  const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  const kept = list.filter(x => x.alertId !== alertId);
+  if (kept.length === list.length) return false;
+  await cachePut("pending-list", kept, 7 * 24 * 3600);
+  return true;
+}
+async function deviceAuthed(req, env) {
+  const stored = await cacheGet("sync");
+  const header = req.headers.get("x-app-secret") || "";
+  return (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+    (stored && stored.token && safeEq(header, stored.token));
+}
+// POST /pending: app-open flush source. Auth = device token.
+async function pendingList(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const rows = await pendingRows();
+  return json({ ok: true, pending: rows, count: rows.length });
+}
+// POST /pending-test: create a pending alert with NO push, so
+// only the app-open flush can deliver it (Test page proof).
+async function pendingTest(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const now = Date.now();
+  const alertId = "pending-test-" + now.toString(36);
+  await pendingStore({ alertId, key: "pending_test", sev: 2,
+    title: "Pending alert test",
+    body: "This alert stayed pending on the server and arrived when you opened the app. Pending + new works.",
+    createdAt: now });
+  return json({ ok: true, alertId, createdAt: now });
+}
+
 // POST /ack: app confirms a control push. Auth x-app-secret must
 // equal the device token (env DEVICE_TOKEN or stored sync token,
 // same token check as /sync). Unknown/simulated/stale controlId is
@@ -397,6 +500,13 @@ async function ack(req, env) {
   const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
     (stored && stored.token && safeEq(header, stored.token));
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
+  // Alert ack (v3.54 pending): app showed this alert, drop it
+  // from the pending store. Same auth as control ack.
+  if (body.type === "alert" && typeof body.alertId === "string"
+      && body.alertId.length > 0 && body.alertId.length <= 200) {
+    const removed = await pendingAck(body.alertId).catch(() => false);
+    return json({ ok: true, acked: removed, alertId: body.alertId });
+  }
   const controlId = typeof body.controlId === "string" ? body.controlId : "";
   const type = body.type;
   if (!controlId || controlId.length > 128 ||
@@ -694,8 +804,13 @@ async function runCheck(env) {
       `\n${place} - now ${Math.round(temp)}°C, ${condition(code)}`;
     const alertId = fresh.map(a => a.key).join("+") + "-" +
       Math.max(...fresh.map(a => a.sev)) + "-" + now.toString(36);
+    const maxSev = Math.max(...fresh.map(a => a.sev));
+    // Pending first: even if this push never arrives (screen
+    // off / frozen), app open flushes it until expiry/ack.
+    await pendingStore({ alertId, key: fresh[0].key, title, body,
+      sev: maxSev, createdAt: now }).catch(() => {});
     const r = await sendPush(env, token, {
-      title, body,
+      title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
       data: { type: "alert", alertId, key: fresh[0].key,
         keys: fresh.map(a => a.key).join(","),
         sev: String(Math.max(...fresh.map(a => a.sev))),
@@ -705,8 +820,18 @@ async function runCheck(env) {
     delivered = !!r.ok;
     sources.push = delivered ? "sent" : "failed";
   } else if (fresh.length) {
-    delivered = false;
-    sources.push = "no-token";
+    // No token yet: still pending, app open after sync flushes.
+    const maxSev = Math.max(...fresh.map(a => a.sev));
+    const anyEmerg = fresh.some(a => a.sev >= 3);
+    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
+    const body = fresh.map(a => a.text).join("\n") +
+      `\n${place} - now ${Math.round(temp)}°C, ${condition(code)}`;
+    const alertId = fresh.map(a => a.key).join("+") + "-" +
+      maxSev + "-" + now.toString(36);
+    await pendingStore({ alertId, key: fresh[0].key, title, body,
+      sev: maxSev, createdAt: now }).catch(() => {});
+    delivered = true;
+    sources.push = "pending-no-token";
   }
 
   // Baseline + dedupe written only after delivery (app rule), so a

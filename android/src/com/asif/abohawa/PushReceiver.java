@@ -437,6 +437,7 @@ public class PushReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context ctx, Intent intent) {
         if (intent == null) return;
+        PendingAlerts.ensureRegistered(ctx);
         String action = intent.getAction();
         if ("com.google.android.c2dm.intent.REGISTRATION".equals(action)) {
             String token = intent.getStringExtra("registration_id");
@@ -629,6 +630,9 @@ public class PushReceiver extends BroadcastReceiver {
                 : (int) (now % 4000));
             boolean delivered = WeatherEngine.notifyAlert(ctx, title, body, nid);
             recordServerAlert(ctx, alertId, serverType, now, delivered);
+            // Shown on phone: ack so the server pending store
+            // drops it. Undelivered stays pending for app open.
+            if (delivered) PendingAlerts.ackAlertAsync(ctx, alertId);
         }
     }
 

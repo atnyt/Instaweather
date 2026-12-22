@@ -5,6 +5,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 public class AlarmReceiver extends BroadcastReceiver{
     public void onReceive(Context ctx,Intent intent){
+        PendingAlerts.ensureRegistered(ctx);
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
         final boolean bgFinal=intent!=null && (intent.getBooleanExtra("bgtest_final",false)

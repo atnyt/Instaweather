@@ -407,4 +407,11 @@ grep -qF 'ApiTest.onBeat(ctx)' android/src/com/asif/abohawa/AlwaysOnService.java
 grep -qF 'stale record only - not live proof' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL stale wake lock wording missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS android api-stack test v3.53 wiring present, no WifiLock"
+for pat in 'PendingAlerts.ensureRegistered' 'PendingAlerts.flushAsync' 'Pending alert test' 'buildPendingPage()'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v3.54 wiring missing: $pat"; exit 1; }
+done
+for pat in 'pending_alerts' '/pending' 'pendingExpiryMs' 'pendingStore'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.54 server wiring missing: $pat"; exit 1; }
+done
+echo "PASS pending + screen-on v3.54 wiring present"
 echo "ALL_SELFCHECKS_OK"

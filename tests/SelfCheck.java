@@ -608,6 +608,25 @@ public class SelfCheck{
         ok("INCONCLUSIVE".equals(ascr[0])&&ascr[1].contains("FAIL"),
            "alarmtest screen on at fire inconclusive");
 
+        // Pending alerts + screen-on catch-up (v3.54) pure helpers.
+        Class<?> pa=Class.forName("com.asif.abohawa.PendingAlerts");
+        Method exp=pa.getDeclaredMethod("expiryMs",int.class);
+        exp.setAccessible(true);
+        ok(((Long)exp.invoke(null,3))==6*3600*1000L,"pending sev3 expiry 6h");
+        ok(((Long)exp.invoke(null,2))==3*3600*1000L,"pending sev2 expiry 3h");
+        ok(((Long)exp.invoke(null,1))==3600*1000L,"pending sev1 expiry 1h");
+        Method pexp=pa.getDeclaredMethod("pendingExpired",long.class,int.class,long.class);
+        pexp.setAccessible(true);
+        long pt0=1700000000000L;
+        ok(!(Boolean)pexp.invoke(null,pt0,3,pt0+5*3600*1000L),"pending sev3 alive at 5h");
+        ok((Boolean)pexp.invoke(null,pt0,3,pt0+7*3600*1000L),"pending sev3 expired at 7h");
+        ok((Boolean)pexp.invoke(null,pt0,1,pt0+2*3600*1000L),"pending sev1 expired at 2h");
+        Method scu=pa.getDeclaredMethod("shouldCatchUp",long.class,long.class,long.class);
+        scu.setAccessible(true);
+        ok((Boolean)scu.invoke(null,pt0,pt0,pt0+10*60*1000L),"catchup stale data fires");
+        ok(!(Boolean)scu.invoke(null,pt0+9*60*1000L,0L,pt0+10*60*1000L),"catchup fresh data skips");
+        ok(!(Boolean)scu.invoke(null,pt0,pt0+570*1000L,pt0+600*1000L),"catchup debounce 60s");
+
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

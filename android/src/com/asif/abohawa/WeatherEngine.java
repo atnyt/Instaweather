@@ -2232,6 +2232,12 @@ public class WeatherEngine {
                 boolean anyEmerg=false;
                 for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
                 delivered=notifyAlert(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid);
+                if(!delivered){
+                    int maxSev=1; for(Alert a:fresh) if(a.sev>maxSev) maxSev=a.sev;
+                    PendingAlerts.storeLocal(ctx,
+                        anyEmerg?"Emergency":"Weather suddenly changed",
+                        body.toString(),maxSev,nid);
+                }
                 // Local emergency (sev 3, already deduped above:
                 // server-suppressed and repeat alerts never reach
                 // fresh): Always-on on for a bounded 60-min

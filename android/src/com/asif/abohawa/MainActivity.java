@@ -39,8 +39,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll;
-    TextView channelStatusTv;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll;
+    TextView channelStatusTv, pendingStatusTv;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
@@ -426,6 +426,8 @@ public class MainActivity extends Activity{
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
+        PendingAlerts.ensureRegistered(this);
+        PendingAlerts.flushAsync(this,"app open"); // pending + new
         PushReceiver.syncAsync(this,false,false); // app open -> server
         ServerWatch.checkAsync(this); // app open -> server health, Always-on auto
         Scheduler.schedule(this); // local check chain on
@@ -450,6 +452,7 @@ public class MainActivity extends Activity{
            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
            ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
            ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
+           ||(pendingScroll!=null&&pendingScroll.getVisibility()==View.VISIBLE)
            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
            ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE)){
@@ -686,6 +689,7 @@ public class MainActivity extends Activity{
         if(safeScroll!=null) safeScroll.setVisibility(View.GONE);
         if(hostScroll!=null) hostScroll.setVisibility(View.GONE);
         if(channelScroll!=null) channelScroll.setVisibility(View.GONE);
+        if(pendingScroll!=null) pendingScroll.setVisibility(View.GONE);
         if(salatScroll!=null) salatScroll.setVisibility(View.GONE);
         if(radarScroll!=null) radarScroll.setVisibility(View.GONE);
         if(searchScroll!=null) searchScroll.setVisibility(View.GONE);
@@ -762,6 +766,92 @@ public class MainActivity extends Activity{
     void openChannelTest(){
         showPanel(channelScroll);
         refreshChannelStatus();
+    }
+    void openPendingTest(){
+        showPanel(pendingScroll);
+        refreshPendingStatus();
+    }
+    void refreshPendingStatus(){
+        if(pendingStatusTv!=null)
+            pendingStatusTv.setText(PendingAlerts.statusText(this));
+    }
+    // Pending alert test page (v3.54): server creates a pending
+    // alert with NO push. Only app-open flush can deliver it.
+    void buildPendingPage(){
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BLACK);
+        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back=tv("\u2039",30,Color.WHITE,1);
+        back.setPadding(0,0,dp(14),dp(4));
+        back.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ openTest(); }});
+        head.addView(back);
+        head.addView(tv("Pending alert test",20,Color.WHITE,3));
+        page.addView(head);
+        LinearLayout box=card();
+        TextView body=tv("Goal: an alert that cannot arrive while "
+            +"the screen is off stays pending on the server. "
+            +"App open holei pending + new alert ekshathe asbe.\n\n"
+            +"1. Tap Create pending test alert below. "
+            +"No push is sent.\n"
+            +"2. Lock the screen for 2 minutes. "
+            +"Nothing should arrive.\n"
+            +"3. Unlock and open Instaweather. "
+            +"The pending test alert must arrive with sound "
+            +"within a few seconds.\n"
+            +"4. Close and open the app again. "
+            +"It must NOT arrive again (no duplicate).\n\n"
+            +"Real alerts: sev3 pending 6 hours, sev2 3 hours, "
+            +"sev1 1 hour. Older pending is dropped, never buzzes.\n\n"
+            +"Limit: pending guarantees delivery on app open, "
+            +"not while the screen is off. Screen-on catch-up "
+            +"also tries at unlock when the app is alive.",
+            13,SUB,1);
+        body.setPadding(dp(4),dp(6),dp(4),dp(6));
+        body.setLineSpacing(dp(4),1f);
+        box.addView(body);
+        page.addView(box);
+        LinearLayout statusBox=card();
+        pendingStatusTv=tv("Checking...",13,Color.WHITE,1);
+        pendingStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
+        pendingStatusTv.setLineSpacing(dp(4),1f);
+        statusBox.addView(pendingStatusTv);
+        page.addView(statusBox);
+        LinearLayout actionBox=card();
+        actionBox.addView(menuRow("Create pending test alert",new View.OnClickListener(){
+            public void onClick(View v){
+                PendingAlerts.createTestPendingAsync(MainActivity.this,
+                    new Runnable(){public void run(){
+                        runOnUiThread(new Runnable(){public void run(){
+                            refreshPendingStatus();
+                            showPopup("Pending test alert created on server. Lock screen 2 minutes, then open app.");
+                        }});
+                    }});
+                showPopup("Creating pending test alert...");
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Flush pending now",new View.OnClickListener(){
+            public void onClick(View v){
+                PendingAlerts.flushAsync(MainActivity.this,"manual");
+                showPopup("Flushing pending alerts...");
+                refreshPendingStatus();
+            }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Refresh status",new View.OnClickListener(){
+            public void onClick(View v){ refreshPendingStatus(); }}));
+        page.addView(actionBox);
+        pendingScroll=new ScrollView(this);
+        pendingScroll.setBackgroundColor(BLACK);
+        pendingScroll.setVerticalScrollBarEnabled(false);
+        pendingScroll.setVisibility(View.GONE);
+        pendingScroll.addView(page,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(pendingScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
     // Live truth for the channel-hide test: read the real
     // channel importance and heartbeat, never guess. Channel
@@ -1247,6 +1337,7 @@ public class MainActivity extends Activity{
         buildSelfTestPage();
         buildHostPage();
         buildChannelPage();
+        buildPendingPage();
         buildSafePage();
         refreshBgInfo();
     }
@@ -1309,6 +1400,9 @@ public class MainActivity extends Activity{
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Panel Always-on test",new View.OnClickListener(){
             public void onClick(View v){ openChannelTest(); }}));
+        actionBox.addView(menuDivider());
+        actionBox.addView(menuRow("Pending alert test",new View.OnClickListener(){
+            public void onClick(View v){ openPendingTest(); }}));
         actionBox.addView(menuDivider());
         actionBox.addView(menuRow("Host background settings",new View.OnClickListener(){
             public void onClick(View v){ openHost(); }}));

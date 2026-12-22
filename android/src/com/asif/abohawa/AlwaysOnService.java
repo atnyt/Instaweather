@@ -277,6 +277,7 @@ public class AlwaysOnService extends Service {
         prefs(this).edit().putBoolean("alwaysOn", true)
             .putLong("alwaysOnSince", System.currentTimeMillis())
             .remove("alwaysOnErr").apply();
+        PendingAlerts.ensureRegistered(this);
         Scheduler.schedule(this); // local check chain on
         try { NetJobService.schedule(this); } catch (Exception ignored) {}
         startBgTestObservers();
