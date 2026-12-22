@@ -414,4 +414,11 @@ for pat in 'pending_alerts' '/pending' 'pendingExpiryMs' 'pendingStore'; do
   grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.54 server wiring missing: $pat"; exit 1; }
 done
 echo "PASS pending + screen-on v3.54 wiring present"
+for pat in 'riskmode' 'fastRisk' 'skipped-fast' 'riskday'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.55 risk wiring missing: $pat"; exit 1; }
+done
+for pat in 'Creating... wait' 'now remove + lock' 'pendingFlushHistory' 'recordFlush'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.55 pending wiring missing: $pat"; exit 1; }
+done
+echo "PASS super-fast risk mode + pending confirmation v3.55 wiring present"
 echo "ALL_SELFCHECKS_OK"

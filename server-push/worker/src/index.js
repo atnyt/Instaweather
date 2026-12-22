@@ -100,12 +100,28 @@ export default {
       await maybeResendControl(env).catch(() => {});
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
+      let fast = false;
+      if (!due) {
+        // Super-fast risk mode (v3.55): previous check saw
+        // thunder/rain/lightning/route risk, so check every
+        // 1 min until risk clears. Daily cap 360 fast runs
+        // (6h) so quota can never run away.
+        const rm = await cacheGet("riskmode").catch(() => null);
+        if (rm && rm.until > Date.now()) {
+          const dayKey = "riskday/" + new Date().toISOString().slice(0, 10);
+          const used = (await cacheGet(dayKey).catch(() => null)) || { n: 0 };
+          if (used.n < 360) {
+            due = true; fast = true;
+            await cachePut(dayKey, { n: used.n + 1 }, 2 * 24 * 3600).catch(() => {});
+          }
+        }
+      }
       if (!due) {
         const last = await cacheGet("lastrun").catch(() => null);
         if (!last || !last.at || Date.now() - Date.parse(last.at) > 12*60*1000) due = true;
       }
       if (due) {
-        try { await runCheck(env); }
+        try { await runCheck(env, fast); }
         catch (e) {
           await saveLastRun(Date.now(), { runCheck: "err:" +
             String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
@@ -207,6 +223,7 @@ async function health(env) {
     // Last server_down/server_ok control + ack state (no token).
     control: controlSummary(await cacheGet("control-last").catch(() => null)),
     pendingCount: (await pendingRows().catch(() => [])).length,
+    riskMode: await cacheGet("riskmode").catch(() => null),
     quota,
     configured: {
       fcm: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY),
@@ -614,7 +631,7 @@ async function sync(req, env) {
 
 // ---------------- main check (cron, every 5 min) ----------------
 
-async function runCheck(env) {
+async function runCheck(env, fast) {
   const now = Date.now();
   const sync = await cacheGet("sync");
   const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
@@ -641,14 +658,17 @@ async function runCheck(env) {
     if (wr && wr.ok) await cachePut("locwake/" + hourKey, { at: now }, 2 * 3600);
   }
 
-  // Tier 1 (every 5 min): Open-Meteo main + 9-model blend + AQI.
+  // Tier 1: Open-Meteo main + 9-model blend + AQI every 5 min.
+  // Fast risk mode (1 min): main only, blend skipped (9 calls
+  // saved per fast run); tiered sources stay cached.
+  if (fast) sources.fastRisk = true;
   const [main, blend, aqi] = await Promise.all([
     fetchMain(lat, lon).catch(() => null),
-    fetchBlend(lat, lon).catch(() => null),
+    fast ? Promise.resolve(null) : fetchBlend(lat, lon).catch(() => null),
     tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
   ]);
   sources.openMeteo = main ? "ok" : "err";
-  sources.blend = blend ? "ok" : "err";
+  sources.blend = fast ? "skipped-fast" : (blend ? "ok" : "err");
   if (!main) { await saveLastRun(now, sources, []); return; }
 
   let { temp, feels, code, precip, gust, cloudCover } = main;
@@ -669,6 +689,10 @@ async function runCheck(env) {
     if (isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
       code = (precip >= 0.1 || blend.precip >= 0.1) ? 63 : 3;
   }
+  // Fast mode has no blend vote: main-only thunder needs real
+  // rain proof, else it waits for the next full 5-min check.
+  if (fast && isThunder(code) && precip < 0.5)
+    code = precip >= 0.1 ? 63 : 3;
   if (code <= 3 && cloudCover >= 0) code = cloudCode(code, cloudCover);
   if (code === 45 || code === 48) code = 3; // model fog alone is not proof
 
@@ -719,7 +743,9 @@ async function runCheck(env) {
   const alerts = [];
 
   // Route emergency/departure first (app priority), from /sync route.
-  if (sync && sync.route && !routeExpired(sync, now)) {
+  if (sync && sync.route && !routeExpired(sync, now) &&
+      (!fast || (sync.departure > now &&
+        sync.departure - now <= 3 * 3600 * 1000))) {
     const ra = await routeAlerts(sync, now, prev).catch(() => []);
     alerts.push(...ra);
   }
@@ -848,6 +874,21 @@ async function runCheck(env) {
         : a.key === "lightning" ? 20 * 60 : 2 * 3600;
       await cachePut("alert/" + locKey + "/" + a.key, { sev: a.sev, at: now }, window);
     }
+  }
+  // Arm/clear 1-min risk mode for the next cron minutes.
+  const routeWindow = !!(sync && sync.route && sync.departure > now &&
+    sync.departure - now <= 3 * 3600 * 1000);
+  const riskNow = isThunder(code) || thunderNext || nowRaining ||
+    rainProbNext >= 50 || minutelyProbNext >= 50 || gustNext >= 40 ||
+    routeWindow;
+  if (riskNow) {
+    await cachePut("riskmode", { until: now + 15 * 60 * 1000,
+      why: isThunder(code) ? "thunder" : thunderNext ? "thunder-next"
+        : nowRaining ? "raining" : routeWindow ? "route" : "rain-risk" },
+      3600).catch(() => {});
+    sources.riskMode = true;
+  } else {
+    await cachePut("riskmode", { until: 0 }, 60).catch(() => {});
   }
   await saveLastRun(now, sources, fresh.map(a => a.key), { code, temp: Math.round(temp) });
 }

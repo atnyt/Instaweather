@@ -28,8 +28,8 @@ public class PendingAlerts {
         "https://instaweather-push.pallobhasan62.workers.dev/pending-alerts";
     public static final String PENDING_TEST_URL =
         "https://instaweather-push.pallobhasan62.workers.dev/pending-test";
-    static final long STALE_MS = 3 * 60 * 1000L;
-    static final long DEBOUNCE_MS = 60 * 1000L;
+    static final long STALE_MS = 2 * 60 * 1000L;
+    static final long DEBOUNCE_MS = 30 * 1000L;
 
     // ---- Pure helpers (unit-tested in tests/SelfCheck.java) ----
     static long expiryMs(int sev) {
@@ -104,8 +104,8 @@ public class PendingAlerts {
         try {
             con = (HttpURLConnection) new URL(url).openConnection();
             con.setRequestMethod("POST");
-            con.setConnectTimeout(6000);
-            con.setReadTimeout(8000);
+            con.setConnectTimeout(3000);
+            con.setReadTimeout(5000);
             con.setDoOutput(true);
             con.setRequestProperty("Content-Type", "application/json");
             con.setRequestProperty("x-app-secret", token);
@@ -164,11 +164,13 @@ public class PendingAlerts {
         try {
             shown += flushLocal(app, now);
             String resp = postJson(app, PENDING_URL, "{}");
+            if (resp == null) resp = postJson(app, PENDING_URL, "{}");
             if (resp == null) {
                 prefs(app).edit().putLong("pendingFlushAt", now)
                     .putString("pendingFlushResult",
                         why + ": server unreachable, pending kept")
                     .apply();
+                recordFlush(app, why + ": unreachable");
                 return shown;
             }
             JSONObject root = new JSONObject(resp);
@@ -208,6 +210,8 @@ public class PendingAlerts {
                 .putString("pendingFlushResult", why + ": "
                     + total + " pending, " + shown + " shown")
                 .apply();
+            recordFlush(app, why + ": " + total + " pending, "
+                + shown + " shown");
         } catch (Exception e) {
             try {
                 prefs(app).edit().putLong("pendingFlushAt", now)
@@ -217,6 +221,26 @@ public class PendingAlerts {
             } catch (Exception ignored) {}
         }
         return shown;
+    }
+
+    // Flush history: last 5 lines, never silently overwritten
+    // (v3.54 test could not tell which flush a status was).
+    static void recordFlush(Context app, String line) {
+        try {
+            SharedPreferences pr = prefs(app);
+            String stamp = new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.US).format(new java.util.Date());
+            String old = pr.getString("pendingFlushHistory", "");
+            String[] lines = (stamp + " " + line +
+                (old.length() > 0 ? "\n" + old : "")).split("\n");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < Math.min(5, lines.length); i++) {
+                if (i > 0) sb.append("\n");
+                sb.append(lines[i]);
+            }
+            pr.edit().putString("pendingFlushHistory",
+                sb.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     // Local queue: a local alert whose notification was blocked
@@ -267,13 +291,33 @@ public class PendingAlerts {
     public static void createTestPendingAsync(final Context ctx,
             final Runnable onDone) {
         final Context app = ctx.getApplicationContext();
+        // Confirmation gate: status must show Creating/wait
+        // BEFORE any remove+lock, then Created time+id. The
+        // v3.54 race was removing before the POST finished.
+        prefs(app).edit()
+            .putString("pendingTestResult", "Creating... wait")
+            .apply();
         new Thread(new Runnable() { public void run() {
             String resp = postJson(app, PENDING_TEST_URL, "{}");
+            String result = "failed: server/token unreachable";
+            long at = System.currentTimeMillis();
+            if (resp != null) {
+                try {
+                    JSONObject o = new JSONObject(resp);
+                    at = o.optLong("createdAt", at);
+                    String id = o.optString("alertId", "");
+                    result = "Created " + new java.text.SimpleDateFormat(
+                        "HH:mm:ss", java.util.Locale.US)
+                        .format(new java.util.Date(at))
+                        + (id.length() > 0 ? " id " + id : "")
+                        + " - now remove + lock";
+                } catch (Exception e) {
+                    result = "created on server, no push sent";
+                }
+            }
             prefs(app).edit()
-                .putLong("pendingTestAt", System.currentTimeMillis())
-                .putString("pendingTestResult",
-                    resp != null ? "created on server, no push sent"
-                        : "failed: server/token unreachable")
+                .putLong("pendingTestAt", at)
+                .putString("pendingTestResult", result)
                 .apply();
             if (onDone != null) {
                 try { onDone.run(); } catch (Exception ignored) {}
@@ -302,6 +346,9 @@ public class PendingAlerts {
                              : ", data fresh or debounced");
         sb.append("\nTest pending: ")
           .append(pr.getString("pendingTestResult", "not created"));
+        String hist = pr.getString("pendingFlushHistory", "");
+        if (hist.length() > 0)
+            sb.append("\nFlush history:\n").append(hist);
         return sb.toString();
     }
 }

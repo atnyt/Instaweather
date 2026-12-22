@@ -798,7 +798,7 @@ public class MainActivity extends Activity{
             +"App open holei pending + new alert ekshathe asbe.\n\n"
             +"1. Tap Create pending test alert below. "
             +"No push is sent.\n"
-            +"2. Lock the screen for 2 minutes. "
+            +"2. Wait for Created time below, then remove the app and lock the screen for 30 seconds. "
             +"Nothing should arrive.\n"
             +"3. Unlock and open Instaweather. "
             +"The pending test alert must arrive with sound "
@@ -828,7 +828,8 @@ public class MainActivity extends Activity{
                     new Runnable(){public void run(){
                         runOnUiThread(new Runnable(){public void run(){
                             refreshPendingStatus();
-                            showPopup("Pending test alert created on server. Lock screen 2 minutes, then open app.");
+                            refreshPendingStatus();
+                            showPopup("Created. Now remove app, lock 30 seconds, then open app.");
                         }});
                     }});
                 showPopup("Creating pending test alert...");

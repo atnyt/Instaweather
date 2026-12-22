@@ -1,6 +1,6 @@
 {
-  "versionCode": 74,
-  "versionName": "3.54",
+  "versionCode": 75,
+  "versionName": "3.55",
   "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
-  "notes": "v3.54: Pending alerts + screen-on catch-up. Server keeps every alert pending (sev3 6h, sev2 3h, sev1 1h) until the phone acks it was shown; app open flushes pending + new check together, duplicate-safe by alertId. Screen-on/unlock catch-up check when data is stale and app alive. Local blocked alerts queue on phone. Test page: Pending alert test (server pending, no push, lock 2 min, open app). Limit: pending guarantees app-open delivery, not screen-off instant."
+  "notes": "v3.55: Super fast. Server risk mode: thunder/rain/lightning/route risk thakle check 5 min theke 1 min (daily cap, blend main-only fast run-e). Pending flush faster timeout + retry, screen-on catch-up stale 2 min debounce 30s. Pending test: Creating wait, Created time+id confirmation, flush history last 5. Test: Create, Created dekhle remove+lock 30s, open app."
 }

@@ -625,7 +625,7 @@ public class SelfCheck{
         scu.setAccessible(true);
         ok((Boolean)scu.invoke(null,pt0,pt0,pt0+10*60*1000L),"catchup stale data fires");
         ok(!(Boolean)scu.invoke(null,pt0+9*60*1000L,0L,pt0+10*60*1000L),"catchup fresh data skips");
-        ok(!(Boolean)scu.invoke(null,pt0,pt0+570*1000L,pt0+600*1000L),"catchup debounce 60s");
+        ok(!(Boolean)scu.invoke(null,pt0,pt0+585*1000L,pt0+600*1000L),"catchup debounce 30s");
 
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
