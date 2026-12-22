@@ -798,6 +798,7 @@ public class MainActivity extends Activity{
     // Self-test is an option inside Test with the other tests.
     void openTest(){
         showPanel(testScroll);
+        refreshAlwaysOnBtn();
         refreshBgInfo();
     }
     void openSound(){
@@ -1516,25 +1517,6 @@ public class MainActivity extends Activity{
         }}));
         updLabel[0]=menuRowLabel;
         page.addView(updBox);
-        page.addView(sectionHeader("BACKGROUND"));
-        LinearLayout bgBox=card();
-        // Manual Always-on ON/OFF (authorised): 60-min auto-off,
-        // label shows live reason + auto-off time.
-        bgBox.addView(menuRow("Always-on: OFF - tap to turn ON (60 min)",
-            new View.OnClickListener(){public void onClick(View v){
-                if(AlwaysOnService.shouldBeOn(MainActivity.this)){
-                    AlwaysOnService.stopManual(MainActivity.this);
-                    showPopup("Always-on OFF");
-                } else {
-                    AlwaysOnService.startManual(MainActivity.this);
-                    showPopup("Always-on ON (manual), auto-off "
-                        +clockText(AlwaysOnService.deadlineOf(
-                            MainActivity.this)));
-                }
-                refreshAlwaysOnBtn();
-            }}));
-        alwaysOnLabel=menuRowLabel;
-        page.addView(bgBox);
         TextView ver=tv("Instaweather "+UpdateManager.installedName(this),11,SUB,1);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0,dp(10),0,0);
@@ -1621,6 +1603,24 @@ public class MainActivity extends Activity{
         actionBox.addView(toggleRow("Prefetch system","sysPrefetch"));
         actionBox.addView(menuDivider());
         actionBox.addView(toggleRow("Screen-off sound","sysScreenOffSound"));
+        actionBox.addView(menuDivider());
+        // v3.74: manual Always-on system ALERT SYSTEMS group-e
+        // (Asif 22 Dec 21:45, eksathe premium serial). Automatic
+        // panel kokhonoi launch hobe na; manual option functional.
+        actionBox.addView(menuRow("Always-on: OFF - tap to turn ON (60 min)",
+            new View.OnClickListener(){public void onClick(View v){
+                if(AlwaysOnService.shouldBeOn(MainActivity.this)){
+                    AlwaysOnService.stopManual(MainActivity.this);
+                    showPopup("Always-on OFF");
+                } else {
+                    AlwaysOnService.startManual(MainActivity.this);
+                    showPopup("Always-on ON (manual), auto-off "
+                        +clockText(AlwaysOnService.deadlineOf(
+                            MainActivity.this)));
+                }
+                refreshAlwaysOnBtn();
+            }}));
+        alwaysOnLabel=menuRowLabel;
         page.addView(actionBox);
         page.addView(sectionHeader("EMERGENCY"));
         LinearLayout emergBox=card();

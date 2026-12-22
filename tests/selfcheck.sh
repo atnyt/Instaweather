@@ -611,8 +611,14 @@ for pat in 'EmergencyCoordinator' 'emergWakeLock' 'setWakeMode' 'ACTION_STOP' 'm
 done
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS v3.72 emergency listener stack, no WifiLock"
-for pat in 'sectionHeader' 'ALERT SYSTEMS' 'EMERGENCY' 'PHONE SETTINGS' 'WEATHER API KEYS' 'PLACE & GOOGLE' 'BACKGROUND'; do
+for pat in 'sectionHeader' 'ALERT SYSTEMS' 'EMERGENCY' 'PHONE SETTINGS' 'WEATHER API KEYS' 'PLACE & GOOGLE'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.73 settings serial missing: $pat"; exit 1; }
 done
 echo "PASS v3.73 premium serial settings groups"
+# v3.74: manual Always-on in ALERT SYSTEMS, no BACKGROUND section
+if grep -qF 'sectionHeader("BACKGROUND")' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v3.74 BACKGROUND section still present"; exit 1; fi
+grep -qF 'manual Always-on system ALERT SYSTEMS' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.74 always-on move missing"; exit 1; }
+grep -qF 'manualOrTestOpen' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v3.74 automatic panel gate missing"; exit 1; }
+if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
+echo "PASS v3.74 always-on in ALERT SYSTEMS, no BACKGROUND, no WifiLock"
 echo "ALL_SELFCHECKS_OK"

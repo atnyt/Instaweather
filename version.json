@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.73: Premium serial settings - grouped sections (Alert systems/Emergency/Tests/Phone settings, API keys/Place/SERVER) + v3.72 emergency listener stack.",
- "versionCode": 93,
- "versionName": "3.73"
+ "notes": "v3.74: Manual Always-on system moved into Test ALERT SYSTEMS group (premium serial), separate BACKGROUND section removed. Automatic panel still never launches.",
+ "versionCode": 94,
+ "versionName": "3.74"
 }
