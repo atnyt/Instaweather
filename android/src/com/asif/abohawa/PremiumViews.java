@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(1600); // slow natural gallop cycle
+            anim.setDuration(1100); // real gallop cycle, 16 frames
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
@@ -214,11 +214,11 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            float pos=gallop*8f;
-            int frame=(int)pos%8;
-            int next=(frame+1)%8;
+            float pos=gallop*16f;
+            int frame=(int)pos%16;
+            int next=(frame+1)%16;
             float mix=pos-(int)pos;
-            int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
+            int fw=horseSheet.getWidth()/16, fh=horseSheet.getHeight();
             float w=r*1.58f, h=w*fh/fw;
             float bob=(float)Math.sin(gallop*Math.PI*4)*r*0.015f;
             RectF dst=new RectF(cx-w/2f,cy+r*0.20f-h/2f+bob,
