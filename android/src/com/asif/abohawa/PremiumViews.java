@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(640); // one full gallop cycle; glow breathes from it
+            anim.setDuration(1600); // slow natural gallop cycle
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
@@ -214,16 +214,25 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            int frame=(int)(gallop*8)%8;
+            float pos=gallop*8f;
+            int frame=(int)pos%8;
+            int next=(frame+1)%8;
+            float mix=pos-(int)pos;
             int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
             float w=r*1.58f, h=w*fh/fw;
             float bob=(float)Math.sin(gallop*Math.PI*4)*r*0.015f;
-            Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
             RectF dst=new RectF(cx-w/2f,cy+r*0.20f-h/2f+bob,
                                 cx+w/2f,cy+r*0.20f+h/2f+bob);
             p.setShader(null);
             p.setFilterBitmap(true);
-            cv.drawBitmap(horseSheet,src,dst,p);
+            p.setAlpha(255);
+            cv.drawBitmap(horseSheet,
+                new Rect(frame*fw,0,(frame+1)*fw,fh),dst,p);
+            // crossfade into the next pose so legs never jump
+            p.setAlpha((int)(mix*255));
+            cv.drawBitmap(horseSheet,
+                new Rect(next*fw,0,(next+1)*fw,fh),dst,p);
+            p.setAlpha(255);
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
