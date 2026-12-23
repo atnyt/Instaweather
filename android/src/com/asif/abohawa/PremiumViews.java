@@ -224,7 +224,7 @@ public class PremiumViews {
             for(int i=0;i<26;i++){
                 float t=i/25f;
                 float gx=cx+(t-0.5f)*r*1.55f;
-                float gy=cy+Math.sqrt(Math.max(0f,r*r-(gx-cx)*(gx-cx)))*0.92f;
+                float gy=cy+(float)Math.sqrt(Math.max(0f,r*r-(gx-cx)*(gx-cx)))*0.92f;
                 float sway=(float)Math.sin(ph*2+i*0.55)*r*0.035f;
                 float gh=r*(0.16f+0.07f*(float)Math.sin(i*2.3));
                 p.setStrokeWidth(r*0.022f);
