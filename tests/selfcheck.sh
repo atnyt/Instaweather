@@ -44,7 +44,7 @@ echo "PASS radar wiring present"
 # Moon v3.28 wiring: compact view in Salat line, breathing start/stop
 # paths, background full/new check, no blur/shadow-layer glow.
 for pat in 'MoonView' 'moonView.startBreathing()' 'moonView.stopBreathing()' \
-           'setAutoSizeTextTypeUniformWithConfiguration' 'dp(52),dp(52)'; do
+           'setAutoSizeTextTypeUniformWithConfiguration' 'dp(44),dp(44)'; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL moon wiring missing in MainActivity: $pat"; exit 1; }
 done

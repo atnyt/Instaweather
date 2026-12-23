@@ -2914,7 +2914,7 @@ public class MainActivity extends Activity{
         moonView=new PremiumViews.MoonView(this);
         moonView.setPhase(WeatherEngine.moonIllumFraction(nowMs),
                           WeatherEngine.moonWaxing(nowMs));
-        moonView.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(52)));
+        moonView.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
         moonRow.addView(moonView);
         TextView moon=tv(WeatherEngine.moonName(nowMs)
             +" \u00B7 "+WeatherEngine.moonPercent(nowMs)+"%",12,MUTED,1);
