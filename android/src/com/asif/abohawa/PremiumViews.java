@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(1050); // nonstop gallop cycle
+            anim.setDuration(900); // nonstop gallop cycle
             anim.setInterpolator(new android.view.animation.LinearInterpolator()); // nonstop, no pause
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
@@ -228,8 +228,8 @@ public class PremiumViews {
                 float gx=cx+tufts[i]*r;
                 for(int k=-1;k<=1;k++){
                     float sway=(float)Math.sin(ph*2+i*0.8+k)*r*0.03f;
-                    float gh=r*(0.13f+0.03f*Math.abs(k));
-                    p.setStrokeWidth(r*0.02f);
+                    float gh=r*(0.20f+0.04f*Math.abs(k));
+                    p.setStrokeWidth(r*0.03f);
                     Path g=new Path();
                     g.moveTo(gx+k*r*0.03f,groundY);
                     g.quadTo(gx+k*r*0.05f+sway*0.4f,groundY-gh*0.6f,
