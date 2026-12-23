@@ -228,8 +228,8 @@ public class PremiumViews {
                 float gx=cx+tufts[i]*r;
                 for(int k=-4;k<=4;k++){
                     float sway=-r*0.06f+(float)Math.sin(ph+i*0.9+k*0.7)*r*0.045f;
-                    float gh=r*(0.16f+0.02f*Math.abs(k));
-                    p.setStrokeWidth(r*0.016f);
+                    float gh=r*(0.22f+0.03f*Math.abs(k));
+                    p.setStrokeWidth(r*0.028f);
                     Path g=new Path();
                     g.moveTo(gx+k*r*0.03f,groundY);
                     g.quadTo(gx+k*r*0.05f+sway*0.4f,groundY-gh*0.6f,
