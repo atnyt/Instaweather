@@ -114,6 +114,9 @@ public class PremiumViews {
         double illum=1; boolean waxing=true;
         float glow=0.5f;
         float gallop=0f;
+        // v4.15: grass sway runs at 70% of gallop speed (30% slower),
+        // accumulated continuously so the loop never jumps.
+        float grassPhase=0f, lastGallop=-1f;
         ValueAnimator anim=null;
         Bitmap cache=null; int cacheSize=0;
         // v4.13 M11: reused draw objects + precomputed grass
@@ -143,6 +146,12 @@ public class PremiumViews {
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
                     gallop=(Float)a.getAnimatedValue();
+                    if(lastGallop>=0f){
+                        float delta=gallop-lastGallop;
+                        if(delta<0f) delta+=1f;
+                        grassPhase=(grassPhase+delta*0.7f)%1f;
+                    }
+                    lastGallop=gallop;
                     glow=0.5f+0.5f*(float)Math.sin(gallop*Math.PI*0.64);
                     invalidate(0,0,getWidth(),getHeight()); // moon rect only
                 }});
@@ -150,6 +159,7 @@ public class PremiumViews {
         }
         public void stopBreathing(){
             if(anim!=null){ anim.cancel(); anim=null; }
+            lastGallop=-1f;
             glow=0.5f;
         }
         protected void onDetachedFromWindow(){
@@ -226,7 +236,7 @@ public class PremiumViews {
                 if(horseSheet==null) return;
             }
             // Realistic grass clusters, swaying left, slow.
-            float ph=gallop*(float)(Math.PI*2);
+            float ph=grassPhase*(float)(Math.PI*2);
             p.setShader(null);
             p.setColor(0xFF000000);
             p.setStyle(Paint.Style.STROKE);

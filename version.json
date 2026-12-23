@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.14 server secret auth only, design/sound same.",
- "versionCode": 134,
- "versionName": "4.14"
+ "notes": "v4.15 grass sway 30% slower only, design/sound same.",
+ "versionCode": 135,
+ "versionName": "4.15"
 }
