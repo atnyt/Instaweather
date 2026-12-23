@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(900); // smooth gallop bob cycle
+            anim.setDuration(1050); // natural gallop cycle
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
@@ -214,23 +214,36 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            // One single horse design, never changes shape. Living
-            // gallop feel from body bob + slight rock + forward surge,
-            // all on one smooth cycle. No frame jump, no ghost.
+            // Premium black grass along the moon bottom, swaying
+            // with the gallop. Drawn first, horse runs over it.
             float ph=gallop*(float)(Math.PI*2);
-            float bob=(float)Math.sin(ph*2)*r*0.045f;
-            float surge=(float)Math.sin(ph)*r*0.03f;
-            float rock=(float)Math.sin(ph*2+0.6)*2.2f;
-            float w=r*1.58f, h=w*horseSheet.getHeight()/horseSheet.getWidth();
-            float hx=cx+surge, hy=cy+r*0.20f+bob;
-            RectF dst=new RectF(hx-w/2f,hy-h/2f,hx+w/2f,hy+h/2f);
             p.setShader(null);
+            p.setColor(0xFF000000);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            for(int i=0;i<26;i++){
+                float t=i/25f;
+                float gx=cx+(t-0.5f)*r*1.55f;
+                float gy=cy+Math.sqrt(Math.max(0f,r*r-(gx-cx)*(gx-cx)))*0.92f;
+                float sway=(float)Math.sin(ph*2+i*0.55)*r*0.035f;
+                float gh=r*(0.16f+0.07f*(float)Math.sin(i*2.3));
+                p.setStrokeWidth(r*0.022f);
+                Path g=new Path();
+                g.moveTo(gx,gy);
+                g.quadTo(gx+sway*0.4f,gy-gh*0.6f,gx+sway,gy-gh);
+                cv.drawPath(g,p);
+            }
+            // Real gallop frames: same horse, legs truly run.
+            int frame=(int)(gallop*16)%16;
+            int fw=horseSheet.getWidth()/16, fh=horseSheet.getHeight();
+            float w=r*1.58f, h=w*fh/fw;
+            Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
+            RectF dst=new RectF(cx-w/2f,cy+r*0.16f-h/2f,
+                                cx+w/2f,cy+r*0.16f+h/2f);
+            p.setStyle(Paint.Style.FILL);
             p.setFilterBitmap(true);
             p.setAlpha(255);
-            cv.save();
-            cv.rotate(rock,hx,hy);
-            cv.drawBitmap(horseSheet,null,dst,p);
-            cv.restore();
+            cv.drawBitmap(horseSheet,src,dst,p);
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
