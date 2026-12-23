@@ -70,6 +70,7 @@ public class Scheduler{
             try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
         }
         pr.edit().putLong("nextCheckAt",ok?trigger:0).apply();
+        schedulePendingPoll(ctx);
         // Backup repeating watchdog, offset so it does not duplicate the
         // exact alarm: if the one-shot chain is killed, this revives it.
         // Its period follows the adaptive interval (calm/low battery
@@ -228,6 +229,46 @@ public class Scheduler{
             try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}
             catch(Exception e2){}
         }
+        }catch(Exception e){}
+    }
+    // v4.16 pending-poll alarm backup: if the listener is
+    // dead/frozen, an exact alarm every ~60s (120s low
+    // battery) fetches server pending and shows it at once.
+    // Separate request code/action: the 3-min check chain
+    // and its tests are untouched. Shared prefetchAt gate
+    // stops poll+alarm double-fetch in the same minute.
+    static long pendingPollAlarmMs(boolean lowBattery){
+        return lowBattery?2*60*1000L:60*1000L;
+    }
+    public static void schedulePendingPoll(Context ctx){
+        try{
+        AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return;
+        SharedPreferences pr=ctx.getSharedPreferences(
+            WeatherEngine.PREFS,Context.MODE_PRIVATE);
+        long now=System.currentTimeMillis();
+        long next=pr.getLong("pendingPollNextAt",0);
+        if(next>now) return; // already armed, keep cadence
+        long trigger=now+pendingPollAlarmMs(
+            ListenerProbeService.lowBattery(ctx));
+        Intent i=new Intent(ctx,AlarmReceiver.class);
+        i.setAction("com.asif.abohawa.PENDING_POLL");
+        i.putExtra("pending_poll",true);
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,2030,i,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        boolean ok=false;
+        try{
+            if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+            }else if(Build.VERSION.SDK_INT>=23){
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+            }else{
+                am.set(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;
+            }
+        }catch(Exception e){
+            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
+        }
+        pr.edit().putLong("pendingPollNextAt",ok?trigger:0).apply();
         }catch(Exception e){}
     }
     public static boolean canExact(Context ctx){

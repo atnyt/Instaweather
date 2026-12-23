@@ -129,6 +129,27 @@ public class ListenerProbeService extends NotificationListenerService {
         if (interactive) return false;
         return lastPrefetch <= 0 || now - lastPrefetch >= intervalMs;
     }
+    // v4.16 screen-on pending poll: screen on but user in
+    // another app had NO pending backup (only FCM), so a
+    // stalled push waited for repush. Poll every 60s, 120s
+    // on low battery/power saver; failure backoff doubles
+    // to the same 4-min cap. Screen-off keeps the existing
+    // risk-aware prefetch intervals above.
+    static long pendingPollIntervalMs(boolean lowBattery,
+            int failStreak) {
+        long base = lowBattery ? 2 * 60 * 1000L : 60 * 1000L;
+        long iv = base;
+        long cap = Math.max(base, 4 * 60 * 1000L);
+        for (int i = 0; i < failStreak && iv < cap; i++) iv *= 2;
+        return Math.min(iv, cap);
+    }
+    // Shared gate: listener poll and alarm backup read/write
+    // the same prefetchAt last-fetch time, so the two paths
+    // never double-fetch inside one interval.
+    static boolean shouldPendingPoll(long lastFetch, long now,
+            long intervalMs) {
+        return lastFetch <= 0 || now - lastFetch >= intervalMs;
+    }
     static boolean lowBattery(Context app) {
         try {
             android.os.PowerManager pm = (android.os.PowerManager)
@@ -458,11 +479,19 @@ public class ListenerProbeService extends NotificationListenerService {
             boolean interactive = pm != null && pm.isInteractive();
             SharedPreferences pr = prefs(app);
             long now = System.currentTimeMillis();
-            long interval = prefetchIntervalMs(lowBattery(app),
-                pr.getInt("prefetchFailStreak", 0), currentRisk(pr),
-                EmergencyCoordinator.isWindowOpen(app));
-            if (!shouldPrefetch(pr.getLong("prefetchAt", 0), now,
-                    interval, interactive)
+            long interval = interactive
+                ? pendingPollIntervalMs(lowBattery(app),
+                    pr.getInt("prefetchFailStreak", 0))
+                : prefetchIntervalMs(lowBattery(app),
+                    pr.getInt("prefetchFailStreak", 0),
+                    currentRisk(pr),
+                    EmergencyCoordinator.isWindowOpen(app));
+            boolean due = interactive
+                ? shouldPendingPoll(pr.getLong("prefetchAt", 0),
+                    now, interval)
+                : shouldPrefetch(pr.getLong("prefetchAt", 0), now,
+                    interval, false);
+            if (!due
                     || ServerWatch.isServerDown(app)) {
                 // Held entries past MAX_HOLD buzz even screen-off
                 // (local only, no network), off the main thread.
@@ -536,6 +565,24 @@ public class ListenerProbeService extends NotificationListenerService {
             if (tag != null && tag.startsWith("pushtest-"))
                 PushTest.recordShown(getApplicationContext(), tag,
                     System.currentTimeMillis());
+            // v4.16 dual-track tray dedupe: server notification
+            // track tag = alertId. If the app already buzzed
+            // this alertId, remove the tray duplicate; if the
+            // tray copy landed first, record it so the data
+            // track / poll copy is acked without a second buzz.
+            if (tag != null && tag.length() > 0
+                    && !tag.equals(pr.getString(
+                        "pendingCompanionId", ""))
+                    && !tag.startsWith("pushtest-")) {
+                long tnow = System.currentTimeMillis();
+                if (PushReceiver.recentAlertSeen(pr, tag, tnow)) {
+                    try { cancelNotification(sbn.getKey()); }
+                    catch (Exception ignored) {}
+                } else {
+                    PushReceiver.recordTrayAlert(
+                        getApplicationContext(), tag, tnow);
+                }
+            }
             pr.edit().putLong("listenerOwnNotifAt",
                     System.currentTimeMillis())
                 .putLong("listenerOwnNotifCount",
@@ -605,8 +652,8 @@ public class ListenerProbeService extends NotificationListenerService {
               .append(" (screen off thakle)");
         }
         long pf = pr.getLong("prefetchAt", 0);
-        sb.append("\nPrefetch (risk/emergency 60s, calm 2 min, "
-            + "low-battery longer): ")
+        sb.append("\nPrefetch/poll (screen-on 60s, low-battery "
+            + "2 min; screen-off risk 60s, calm 2 min): ")
           .append(pr.getLong("prefetchCount", 0)).append(" runs");
         if (pf > 0) sb.append(", last ")
             .append(tf.format(new java.util.Date(pf)))

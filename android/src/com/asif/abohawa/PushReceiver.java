@@ -978,6 +978,18 @@ public class PushReceiver extends BroadcastReceiver {
                 pr.edit().putLong("fcmLastPushAt", now).apply();
                 return;
             }
+            // v4.16 tray track already buzzed this alertId:
+            // record + ack, never buzz the data copy again.
+            if (sev >= 2 && alertId != null
+                    && alertId.length() > 0
+                    && trayAlertSeen(pr, alertId, now)) {
+                recordServerAlert(ctx, alertId, serverType,
+                    bundleKeys, eventId, now, true);
+                pr.edit().putLong("fcmLastPushAt", now).apply();
+                try { PendingAlerts.ackStageAsync(ctx, alertId,
+                    "shown"); } catch (Exception ignored) {}
+                return;
+            }
             // v3.87 one sound per event: the local check already
             // buzzed this exact event (same eventId, or every
             // bundle key locally at >= sev within 2 h), so this
@@ -1064,6 +1076,55 @@ public class PushReceiver extends BroadcastReceiver {
             && alertId.equals(pr.getString("serverAlertId", ""))
             && pr.getBoolean("serverAlertDelivered", false)
             && serverSuppresses(pr.getLong("serverAlertAt", 0), now);
+    }
+
+    // v4.16 dual-track (sev2+sev3) tray dedupe: the server
+    // notification track carries tag=alertId and is shown by
+    // the system even when the app process is frozen. The
+    // listener records that tray landing here; a later data
+    // track / pending-poll copy of the same alertId is then
+    // acked without a second buzz. 30-min window, set of 12.
+    static boolean trayAlertSeen(SharedPreferences pr,
+            String alertId, long now) {
+        if (alertId == null || alertId.length() == 0) return false;
+        for (String e : pr.getString("trayAlertIds", "")
+                .split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0) continue;
+            if (e.substring(0, at).equals(encId(alertId))) {
+                try {
+                    long ts = Long.parseLong(e.substring(at + 1));
+                    if (now - ts >= 0
+                            && now - ts < 30 * 60 * 1000L)
+                        return true;
+                } catch (Exception ignored) {}
+            }
+        }
+        return false;
+    }
+    static void recordTrayAlert(Context ctx, String alertId,
+            long now) {
+        if (alertId == null || alertId.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        if (trayAlertSeen(pr, alertId, now)) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append(encId(alertId)).append('@').append(now);
+        int kept = 1;
+        for (String e : pr.getString("trayAlertIds", "")
+                .split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0 || kept >= 12) continue;
+            if (e.substring(0, at).equals(encId(alertId)))
+                continue;
+            try {
+                long ts = Long.parseLong(e.substring(at + 1));
+                if (now - ts >= 0 && now - ts < 30 * 60 * 1000L) {
+                    sb.append(';').append(e); kept++;
+                }
+            } catch (Exception ignored) {}
+        }
+        pr.edit().putString("trayAlertIds", sb.toString())
+            .commit();
     }
 
     static void recordServerAlert(Context ctx, String alertId,

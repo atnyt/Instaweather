@@ -33,6 +33,59 @@ public class AlarmReceiver extends BroadcastReceiver{
             }}).start();
             return;
         }
+        // v4.16 pending-poll backup alarm: re-arm first, then
+        // fetch+show pending only. Never touches the check
+        // chain, weather check or test alarms.
+        if(intent!=null&&intent.getBooleanExtra("pending_poll",false)){
+            final Context papp=ctx.getApplicationContext();
+            try{
+                papp.getSharedPreferences(WeatherEngine.PREFS,
+                    Context.MODE_PRIVATE).edit()
+                    .putLong("pendingPollNextAt",0).apply();
+                Scheduler.schedulePendingPoll(papp);
+            }catch(Exception e){}
+            final PendingResult ppr=goAsync();
+            PowerManager ppm=(PowerManager)papp.getSystemService(Context.POWER_SERVICE);
+            final PowerManager.WakeLock pwl=ppm!=null
+                ?ppm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:pendingpoll"):null;
+            if(pwl!=null) try{ pwl.setReferenceCounted(false); pwl.acquire(60000); }catch(Exception e){}
+            new Thread(new Runnable(){public void run(){
+                try{
+                    SharedPreferences pr2=papp.getSharedPreferences(
+                        WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                    long now=System.currentTimeMillis();
+                    long iv=ListenerProbeService.pendingPollIntervalMs(
+                        ListenerProbeService.lowBattery(papp),
+                        pr2.getInt("prefetchFailStreak",0));
+                    // Shared gate with listener poll.
+                    if(pr2.getBoolean("sysPrefetch",true)
+                            && !ServerWatch.isServerDown(papp)
+                            && ListenerProbeService.shouldPendingPoll(
+                                pr2.getLong("prefetchAt",0),now,iv)){
+                        boolean[] ok=new boolean[1];
+                        PendingAlerts.flushServerHoldOk(papp,
+                            "pending-poll",false,
+                            PendingAlerts.prefetchHold(
+                                PendingAlerts.screenOffSoundOn(papp)),
+                            ok);
+                        SharedPreferences pr3=papp.getSharedPreferences(
+                            WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                        pr3.edit().putInt("prefetchFailStreak",
+                            ok[0]?0:pr3.getInt("prefetchFailStreak",0)+1)
+                            .putLong("pendingPollAlarmAt",now)
+                            .apply();
+                    }else{
+                        PendingAlerts.flushLocal(papp,now,
+                            PendingAlerts.interactive(papp));
+                    }
+                }catch(Exception e){}
+                finally{
+                    try{if(pwl!=null&&pwl.isHeld())pwl.release();}catch(Exception e){}
+                    try{ppr.finish();}catch(Exception e){}
+                }
+            }}).start();
+            return;
+        }
         PendingAlerts.ensureRegistered(ctx);
         try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         final PendingResult pr=goAsync();

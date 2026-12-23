@@ -968,6 +968,33 @@ public class SelfCheck{
         ok(((String)vd.invoke(null,100000L,130000L,130000L)).startsWith("PASS"),"push test PASS v3.89");
         ok(((String)vd.invoke(null,100000L,220000L,220000L)).startsWith("LATE"),"push test LATE v3.89");
         ok(((String)vd.invoke(null,100000L,0L,500000L)).startsWith("FAIL"),"push test FAIL v3.89");
+        // v4.16 delivery fix pure tests.
+        Method ppi=lp.getDeclaredMethod("pendingPollIntervalMs",
+            boolean.class,int.class);
+        ppi.setAccessible(true);
+        ok((Long)ppi.invoke(null,false,0)==60*1000L,"poll 60s normal v4.16");
+        ok((Long)ppi.invoke(null,true,0)==2*60*1000L,"poll 120s low battery v4.16");
+        ok((Long)ppi.invoke(null,false,1)==2*60*1000L,"poll backoff doubles v4.16");
+        ok((Long)ppi.invoke(null,false,9)==4*60*1000L,"poll backoff cap 4min v4.16");
+        Method spp=lp.getDeclaredMethod("shouldPendingPoll",
+            long.class,long.class,long.class);
+        spp.setAccessible(true);
+        ok((Boolean)spp.invoke(null,pt0,pt0+60000L,60000L),"poll due 60s shared gate v4.16");
+        ok(!(Boolean)spp.invoke(null,pt0,pt0+30000L,60000L),"poll gate blocks double-fetch v4.16");
+        ok((Boolean)spp.invoke(null,0L,pt0,60000L),"poll first due v4.16");
+        Method ppa=sch.getDeclaredMethod("pendingPollAlarmMs",boolean.class);
+        ppa.setAccessible(true);
+        ok((Long)ppa.invoke(null,false)==60*1000L,"poll alarm 60s v4.16");
+        ok((Long)ppa.invoke(null,true)==2*60*1000L,"poll alarm 120s low v4.16");
+        Class<?> pa416=Class.forName("com.asif.abohawa.PendingAlerts");
+        Method adt=pa416.getDeclaredMethod("alertDiagText",
+            long.class,long.class,long.class);
+        adt.setAccessible(true);
+        String diag=(String)adt.invoke(null,pt0,pt0+4000L,pt0+5000L);
+        ok(diag.startsWith("sent ")&&diag.contains(", received ")
+            &&diag.contains(", shown "),"alert diag sent/received/shown v4.16");
+        ok(((String)adt.invoke(null,0L,0L,pt0)).contains("sent -"),
+            "alert diag missing sent dash v4.16");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

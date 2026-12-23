@@ -83,7 +83,7 @@
 // FCM priority: HIGH only sev2/sev3 alerts + server_down; NORMAL
 // for loc/pending_wake/sev1/server_ok/test. collapse_key on loc
 // ("loc") and control pushes ("control"). Unacked pending alerts
-// repush: sev3 at +10/+30 min, sev2 once at +30 min (test keys
+// repush: sev3 at +1/+3/+10 min, sev2 at +2/+5 min (test keys
 // excluded). Main source (Open-Meteo) failing 2 checks in a row =
 // one sev2 source_down alert + healthchecks /fail ping; recovery
 // sends a sev1 source_ok notice. Open-Meteo calls are counted in
@@ -908,12 +908,20 @@ async function pendingAckByEvent(eventId) {
     await cachePut("pending-list", kept, 7 * 24 * 3600);
   return list.length - kept.length;
 }
-// Unacked repush: sev3 at +10 and +30 min, sev2 once at +30 min,
-// sev1 never. Claim-before-send (conditional UPDATE on the old
-// repushCount) so overlapping crons cannot double-send; a failed
-// send rolls the count back but keeps lastPushAt, spacing the
-// retry >=5 min. Test pendings are never repushed (they exist to
-// prove the no-push app-open flush).
+// Unacked repush (v4.16 early stages): sev3 at +1/+3/+10 min,
+// sev2 at +2/+5 min, sev1 never. Claim-before-send (conditional
+// UPDATE on the old repushCount) so overlapping crons cannot
+// double-send; a failed send rolls the count back but keeps
+// lastPushAt, spacing the retry >=90 s. Test pendings are never
+// repushed (they exist to prove the no-push app-open flush).
+function repushStage(sev, ageMs) {
+  if (sev >= 3)
+    return ageMs >= 10*60*1000 ? 3 : ageMs >= 3*60*1000 ? 2
+      : ageMs >= 60*1000 ? 1 : 0;
+  if (sev === 2)
+    return ageMs >= 5*60*1000 ? 2 : ageMs >= 2*60*1000 ? 1 : 0;
+  return 0;
+}
 async function pendingClaimRepush(alertId, from, to, now) {
   if (await pendingInit().catch(() => false)) {
     bumpSubreq();
@@ -969,12 +977,10 @@ async function maybeRepushPending(env, maxSends) {
     const age = now - row.createdAt;
     // Stage reached by age; a late first check sends once and
     // jumps straight to that stage (no back-to-back duplicates).
-    const stage = row.sev >= 3
-      ? (age >= 30*60*1000 ? 3 : age >= 10*60*1000 ? 2 : age >= 2*60*1000 ? 1 : 0)
-      : (age >= 30 * 60 * 1000 ? 1 : 0);
+    const stage = repushStage(row.sev, age);
     const done = row.repushCount || 0;
     if (!stage || done >= stage) continue;
-    if (row.lastPushAt && now - row.lastPushAt < (row.sev>=3?90*1000:5*60*1000)) continue;
+    if (row.lastPushAt && now - row.lastPushAt < 90*1000) continue;
     if (!(await pendingClaimRepush(row.alertId, done, stage, now)
         .catch(() => false))) continue;
     n++; // attempt counts toward the per-invocation cap
@@ -3287,13 +3293,19 @@ async function sendPush(env, token, msg) {
       await cachePut("token-dead", { at: Date.now() }, 30 * 24 * 3600).catch(() => {});
     return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
   };
-  // v3.83 dual-track sev3: notification track (system tray even if
-  // guest frozen) + data track (app wakes, sound loop). Same
-  // alertId/tag, app dedupe by alertId prevents double buzz.
-  if (sev >= 3 && msg.title && data.alertId) {
+  // v3.83 dual-track sev3, v4.16 dual-track sev2 too:
+  // notification track (system tray even if guest frozen) +
+  // data track (app wakes, sound loop). Notification tag =
+  // alertId; app dedupe by alertId/eventId/tray record
+  // prevents double buzz whichever track lands first.
+  if (sev >= 2 && msg.title && data.alertId) {
     const dataMsg = { token, data: { ...data, track: "data" },
       android: { priority: "HIGH", ttl: message.android.ttl } };
-    const notifMsg = { ...message, data: { ...data, track: "notif" } };
+    const notifMsg = { ...message,
+      data: { ...data, track: "notif" },
+      android: { ...message.android,
+        notification: { ...message.android.notification,
+          tag: data.alertId } } };
     const [a, b] = await Promise.all([sendOne(notifMsg), sendOne(dataMsg)]);
     return { ok: a.ok || b.ok, status: a.status, dual: true,
       notifOk: a.ok, dataOk: b.ok, body: (a.body||"").slice(0,150) };

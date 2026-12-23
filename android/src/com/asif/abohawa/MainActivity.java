@@ -790,9 +790,12 @@ public class MainActivity extends Activity{
         if(lastAlertTv!=null){
             long la=pr2.getLong("lastAlertAt",0);
             String lt=pr2.getString("lastAlertText","");
-            if(la>0&&lt.length()>0)
+            if(la>0&&lt.length()>0){
+                String diag=PendingAlerts.lastAlertDiagText(this);
                 lastAlertTv.setText(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH)
-                    .format(new Date(la))+"\n"+lt);
+                    .format(new Date(la))+"\n"+lt
+                    +(diag.length()>0?"\n"+diag:""));
+            }
             else lastAlertTv.setText("No alert yet");
         }
     }
@@ -1472,6 +1475,8 @@ public class MainActivity extends Activity{
             String laTx=pr.getString("lastAlertText","");
             if(laAt>0&&laTx.length()>0)
                 sb.append("\n\u00B7 Last alert ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(laAt))).append(": ").append(laTx.replace("\n"," "));
+                String laDiag=PendingAlerts.lastAlertDiagText(MainActivity.this);
+                if(laDiag.length()>0) sb.append("\n\u00B7 Last alert times: ").append(laDiag);
             else sb.append("\n\u00B7 Last alert: none yet");
             // ON only when the loop heartbeat is fresh (<7 min);
             // a stale flag says starting/stale, never ON.

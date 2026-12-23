@@ -136,6 +136,42 @@ public class PendingAlerts {
     static boolean shouldScreenFlush(long lastScreenFlushAt, long now) {
         return now - lastScreenFlushAt >= 3 * 1000L;
     }
+    // v4.16 last-alert delivery diagnostic: server sent time
+    // (createdAt), phone received time (push arrival / pending
+    // fetch queue time) and shown time, so a delay shows
+    // exactly which leg stalled. Pure formatter, unit-tested.
+    static String alertDiagText(long sentAt, long receivedAt,
+            long shownAt) {
+        java.text.SimpleDateFormat tf =
+            new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.US);
+        return "sent " + (sentAt > 0
+                ? tf.format(new java.util.Date(sentAt)) : "-")
+            + ", received " + (receivedAt > 0
+                ? tf.format(new java.util.Date(receivedAt)) : "-")
+            + ", shown " + (shownAt > 0
+                ? tf.format(new java.util.Date(shownAt)) : "-");
+    }
+    static String lastAlertDiagText(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long shown = pr.getLong("lastAlertShownAt", 0);
+        if (shown <= 0) return "";
+        return alertDiagText(pr.getLong("lastAlertSentAt", 0),
+            pr.getLong("lastAlertReceivedAt", 0), shown);
+    }
+    static void recordAlertShown(Context app, String body,
+            long sentAt, long receivedAt, long shownAt) {
+        try {
+            prefs(app).edit()
+                .putLong("lastAlertAt", shownAt)
+                .putString("lastAlertText",
+                    body == null ? "" : body)
+                .putLong("lastAlertSentAt", sentAt)
+                .putLong("lastAlertReceivedAt", receivedAt)
+                .putLong("lastAlertShownAt", shownAt)
+                .apply();
+        } catch (Exception ignored) {}
+    }
     static void onScreenOn(final Context app, String action) {
         // v3.79 screen-on due check: delayed emergency due par
         // hole songe songe fire, toggle OFF thakleo.
@@ -351,6 +387,12 @@ public class PendingAlerts {
                 if (deliveredEntry != null)
                     burnLocalDedupe(app, deliveredEntry,
                         System.currentTimeMillis());
+                if (deliveredEntry != null)
+                    recordAlertShown(app,
+                        deliveredEntry.optString("body", ""),
+                        deliveredEntry.optLong("createdAt", 0),
+                        deliveredEntry.optLong("queuedAt", 0),
+                        System.currentTimeMillis());
                 PushReceiver.recordServerAlert(app, alertId, key,
                     keys, eventId, System.currentTimeMillis(), true);
             } catch (Exception ignored) {}
@@ -518,7 +560,11 @@ public class PendingAlerts {
         long now = System.currentTimeMillis();
         lastFetchOk = false;
         try {
+            // v4.16 shared gate: every pending fetch stamps
+            // prefetchAt, so listener poll and alarm backup
+            // never double-fetch inside one interval.
             prefs(app).edit().putLong("diagFetchStartAt", now)
+                .putLong("prefetchAt", now)
                 .putString("diagFetchWhy", why).apply();
             String resp;
             if ("screen-on".equals(why)) {
@@ -559,6 +605,17 @@ public class PendingAlerts {
                 }
                 if (PushReceiver.recentAlertSeen(pr, alertId, now)) {
                     ackAlertAsync(app, alertId); // already shown
+                    continue;
+                }
+                if (sev >= 2
+                        && PushReceiver.trayAlertSeen(pr,
+                            alertId, now)) {
+                    // Tray track already buzzed: ack, no repeat.
+                    PushReceiver.recordServerAlert(app, alertId,
+                        a.optString("key", "alert"),
+                        a.optString("keys", ""),
+                        a.optString("eventId", ""), now, true);
+                    ackAlertAsync(app, alertId);
                     continue;
                 }
                 if (enqueueServer(app, alertId,
@@ -641,6 +698,10 @@ public class PendingAlerts {
                 if (PushReceiver.eventSeen(pr, "serverEventIds",
                         eventId, now))
                     return false;
+                if (sev >= 2 && alertId != null
+                        && PushReceiver.trayAlertSeen(pr,
+                            alertId, now))
+                    return false; // tray already buzzed
                 JSONArray arr;
                 try { arr = new JSONArray(
                     pr.getString("localPending", "[]")); }
@@ -764,6 +825,11 @@ public class PendingAlerts {
             ed.putString("localEventIds", localEvents)
               .putLong("lastAlertAt", now)
               .putString("lastAlertText", a.optString("body", ""))
+              .putLong("lastAlertSentAt",
+                  a.optLong("createdAt", now))
+              .putLong("lastAlertReceivedAt",
+                  a.optLong("queuedAt", now))
+              .putLong("lastAlertShownAt", now)
               .apply();
         } catch (Exception ignored) {}
     }
@@ -813,6 +879,10 @@ screenOffSoundOn(app))) claim.add(a);
                         a.optInt("nid", 1098), sev, alertId);
                     if (delivered) {
                         shown++;
+                        recordAlertShown(app,
+                            a.optString("body", ""),
+                            a.optLong("createdAt", 0),
+                            a.optLong("queuedAt", 0), now);
                         burnLocalDedupe(app, a, now);
                         prefs(app).edit().putLong("diagNotifyAt",
                             System.currentTimeMillis()).apply();
@@ -831,6 +901,10 @@ screenOffSoundOn(app))) claim.add(a);
                         // Async main-thread delivery already
                         // confirmed (hash claimed): ack, no requeue.
                         shown++;
+                        recordAlertShown(app,
+                            a.optString("body", ""),
+                            a.optLong("createdAt", 0),
+                            a.optLong("queuedAt", 0), now);
                         burnLocalDedupe(app, a, now);
                         if (alertId.length() > 0) {
                             PushReceiver.recordServerAlert(app,

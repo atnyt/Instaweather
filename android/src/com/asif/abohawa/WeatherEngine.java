@@ -1323,7 +1323,11 @@ public class WeatherEngine {
              .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
              .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE);
         }
-        nm.notify(id,b.build());
+        // v4.16 tag=alertId so the listener can match/cancel
+        // the server tray-track duplicate of the same alert.
+        if(canonicalId!=null&&canonicalId.length()>0)
+            nm.notify(canonicalId,id,b.build());
+        else nm.notify(id,b.build());
         // Confirmed posted: now claim the dedupe hash.
         if(!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
         return true;

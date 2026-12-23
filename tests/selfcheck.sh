@@ -533,7 +533,7 @@ echo "PASS tatkhonik instant + back one step v3.63 wiring present, no WifiLock"
 for pat in 'fetchPendingStaggered' 'shouldStagger' 'diagFetchStartAt' 'diagNotifyAt' 'Diagnostics: screenOn' 'prefetchAsync'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.64 pending missing: $pat"; exit 1; }
 done
-for pat in 'offscreenIntervalMs' 'listenerCheckDurationMs' 'Next off-screen' 'Prefetch (risk/emergency 60s'; do
+for pat in 'offscreenIntervalMs' 'listenerCheckDurationMs' 'Next off-screen' 'Prefetch/poll (screen-on 60s'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.64 listener missing: $pat"; exit 1; }
 done
 grep -qF 'alarm flush sobar age' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v3.64 alarm flush first missing"; exit 1; }
@@ -789,4 +789,19 @@ for f in server-push/worker/src/index.js server-push/watchdog/src/index.js; do
 done
 grep -qF 'env.DEVICE_TOKEN' server-push/worker/src/index.js || { echo "FAIL v4.14 DEVICE_TOKEN FCM fallback removed"; exit 1; }
 echo "PASS v4.14 token-auth removal"
+# v4.16 delivery fix wiring
+for pat in 'pendingPollIntervalMs' 'shouldPendingPoll' 'trayAlertSeen' 'recordTrayAlert' 'cancelNotification'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v4.16 $pat"; exit 1; }; done
+grep -qF 'schedulePendingPoll' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.16 poll alarm scheduler"; exit 1; }
+grep -qF 'pending_poll' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v4.16 poll alarm receiver"; exit 1; }
+grep -qF 'putLong("prefetchAt", now)' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 shared gate stamp"; exit 1; }
+grep -qF 'lastAlertShownAt' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 diag store"; exit 1; }
+grep -qF 'Last alert times' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.16 diag selftest"; exit 1; }
+grep -qF 'function repushStage(sev, ageMs)' server-push/worker/src/index.js || { echo "FAIL v4.16 repushStage"; exit 1; }
+grep -qF 'ageMs >= 60*1000 ? 1' server-push/worker/src/index.js || { echo "FAIL v4.16 sev3 repush +1"; exit 1; }
+grep -qF 'ageMs >= 2*60*1000 ? 1' server-push/worker/src/index.js || { echo "FAIL v4.16 sev2 repush +2"; exit 1; }
+grep -qF 'dual-track sev2' server-push/worker/src/index.js || { echo "FAIL v4.16 dual sev2"; exit 1; }
+grep -qF 'sev >= 2 && msg.title && data.alertId' server-push/worker/src/index.js || { echo "FAIL v4.16 dual gate"; exit 1; }
+grep -qF 'tag: data.alertId' server-push/worker/src/index.js || { echo "FAIL v4.16 tray tag alertId"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.16 worker syntax"; exit 1; }
+echo "PASS v4.16 delivery fix"
 echo ALL_SELFCHECKS_OK

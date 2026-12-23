@@ -32,8 +32,10 @@ Dedupe windows mirror the app; severity increase re-alerts. Every
 real alert is stored pending until the app acks it shown
 (sev3 6 h / sev2 3 h / sev1 1 h expiry, severity-aware cap:
 soft 20 unacked, sev3 overflow to hard 50, lowest severity evicted
-first). Unacked repush: sev3 at +2/+10/+30 min stages, sev2 at
-+30 min, capped per invocation, highest severity first.
+first). Unacked repush: sev3 at +1/+3/+10 min stages, sev2 at
++2/+5 min, capped per invocation, highest severity first.
+Sev2/sev3 pushes are dual-track (notification + data, tag =
+alertId); app dedupe prevents double buzz.
 
 Sources, tiered with a quota ledger (server share of each free
 limit, so app + server stay inside it):
