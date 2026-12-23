@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.02 ghora ek gotite, kesor silhouette e mesano uronto.",
- "versionCode": 122,
- "versionName": "4.02"
+ "notes": "v4.03 12-frame gallop cycle, ek gotite nonstop, kesor uronto.",
+ "versionCode": 123,
+ "versionName": "4.03"
 }
