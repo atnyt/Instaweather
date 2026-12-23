@@ -31,7 +31,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv, pushStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv, pushStatusTv, appSecretStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -1464,7 +1464,10 @@ public class MainActivity extends Activity{
             sb.append("\n").append(battOk?"\u2713 Battery unrestricted"
                                          :"! Battery optimized - set Instaweather battery to Unrestricted");
             int aqiNow=pr.getInt("lastAqi",-1);
-            sb.append("\n").append(aqiNow>=0?"\u00B7 AQI "+aqiNow:"\u00B7 AQI not checked yet");
+            String aqiAge=aqiNow>=0?aqiAgeText(pr.getLong("lastAqiAt",0)):"";
+            sb.append("\n").append(aqiNow>=0?"\u00B7 AQI "+aqiNow
+                +(aqiAge.length()>0?" ("+aqiAge+")":"")
+                :"\u00B7 AQI not checked yet");
             long laAt=pr.getLong("lastAlertAt",0);
             String laTx=pr.getString("lastAlertText","");
             if(laAt>0&&laTx.length()>0)
@@ -2210,6 +2213,7 @@ public class MainActivity extends Activity{
         if(xweatherStatusTv!=null) xweatherStatusTv.setText(xweatherStatusText());
         if(googleStatusTv!=null) googleStatusTv.setText(googleStatusText());
         if(pushStatusTv!=null) pushStatusTv.setText(pushStatusText());
+        if(appSecretStatusTv!=null) appSecretStatusTv.setText(appSecretStatusText());
     }
     // Safe page: separate page, API key options live here only.
     void buildSafePage(){
@@ -2283,6 +2287,13 @@ public class MainActivity extends Activity{
             public void onClick(View v){ showPushDialog(pu); }}));
         pu.setPadding(dp(4),0,0,dp(8));
         serverBox.addView(pu);
+        serverBox.addView(menuDivider());
+        final TextView as=tv(appSecretStatusText(),12,SUB,1);
+        appSecretStatusTv=as;
+        serverBox.addView(menuRow("Server secret (APP_SECRET)",new View.OnClickListener(){
+            public void onClick(View v){ showAppSecretDialog(as); }}));
+        as.setPadding(dp(4),0,0,dp(8));
+        serverBox.addView(as);
         page.addView(serverBox);
         safeScroll=new ScrollView(this);
         safeScroll.setBackgroundColor(BLACK);
@@ -2298,15 +2309,37 @@ public class MainActivity extends Activity{
     // It is never put in the source code or uploaded anywhere.
     // Settings line showing whether Rainbow really answered last time,
     // not just that a key is saved.
+    // v4.13 M13: a Safe status is last-known, never implied
+    // current. Show when it was checked; legacy values with no
+    // timestamp say so plainly.
+    String statusAge(String statusPref){
+        long at=pr.getLong(statusPref+"At",0);
+        if(at<=0) return " \u00B7 last known, time unknown";
+        long min=Math.max(0,(System.currentTimeMillis()-at)/60000);
+        if(min<60) return " \u00B7 checked "+min+" min ago";
+        long hr=min/60;
+        if(hr<24) return " \u00B7 checked "+hr+(hr==1?" hour ago":" hours ago");
+        long d=hr/24;
+        return " \u00B7 checked "+d+(d==1?" day ago":" days ago");
+    }
+    String aqiAgeText(long aqiAt){
+        if(aqiAt<=0) return "last known";
+        long min=Math.max(0,(System.currentTimeMillis()-aqiAt)/60000);
+        if(min<=60) return "";
+        long hr=min/60;
+        if(hr<24) return hr+(hr==1?" hour ago":" hours ago");
+        long d=hr/24;
+        return d+(d==1?" day ago":" days ago");
+    }
     String rainbowStatusText(){
         if(SecretStore.get(pr,"rainbowKey").length()==0) return "Rainbow: key needed";
         String st=pr.getString("rainbowStatus","");
-        if("ok".equals(st)) return "Rainbow: working";
-        if("401".equals(st)) return "Rainbow: key not accepted";
-        if("404".equals(st)||"nodata".equals(st)) return "Rainbow: no data here";
-        if("429".equals(st)) return "Rainbow: monthly limit used";
-        if("cap".equals(st)) return "Rainbow: app monthly share used, Open-Meteo fallback";
-        if(st!=null&&st.length()>0) return "Rainbow: not answering";
+        if("ok".equals(st)) return "Rainbow: working"+statusAge("rainbowStatus");
+        if("401".equals(st)) return "Rainbow: key not accepted"+statusAge("rainbowStatus");
+        if("404".equals(st)||"nodata".equals(st)) return "Rainbow: no data here"+statusAge("rainbowStatus");
+        if("429".equals(st)) return "Rainbow: monthly limit used"+statusAge("rainbowStatus");
+        if("cap".equals(st)) return "Rainbow: app monthly share used, Open-Meteo fallback"+statusAge("rainbowStatus");
+        if(st!=null&&st.length()>0) return "Rainbow: not answering"+statusAge("rainbowStatus");
         return "Rainbow: on, not checked yet";
     }
     // Optional Fog/Cloudy vote keys (WeatherAPI / OpenWeather classic
@@ -2315,11 +2348,11 @@ public class MainActivity extends Activity{
     String apiKeyStatusText(String label,String pref,String statusPref){
         if(SecretStore.get(pr,pref).length()==0) return label+": off (optional key)";
         String st=pr.getString(statusPref,"");
-        if("ok".equals(st)) return label+": working";
-        if("401".equals(st)||"403".equals(st)) return label+": key not accepted";
-        if("429".equals(st)) return label+": limit used";
-        if("cap".equals(st)) return label+": app monthly cap reached, other sources used";
-        if(st!=null&&st.length()>0) return label+": not answering";
+        if("ok".equals(st)) return label+": working"+statusAge(statusPref);
+        if("401".equals(st)||"403".equals(st)) return label+": key not accepted"+statusAge(statusPref);
+        if("429".equals(st)) return label+": limit used"+statusAge(statusPref);
+        if("cap".equals(st)) return label+": app monthly cap reached, other sources used"+statusAge(statusPref);
+        if(st!=null&&st.length()>0) return label+": not answering"+statusAge(statusPref);
         return label+": on, not checked yet";
     }
 
@@ -2418,11 +2451,11 @@ public class MainActivity extends Activity{
                 ==WeatherEngine.lightningMonthKey(System.currentTimeMillis())
                 &&pr.getInt("lightningPollCount",0)>=WeatherEngine.LIGHTNING_MONTH_CAP)
             return "Xweather: saved (local lightning reserve cap reached)";
-        if("ok".equals(st)) return "Xweather: working (local lightning reserve)";
-        if("401".equals(st)) return "Xweather: ID/secret not accepted";
-        if("429".equals(st)) return "Xweather: limit used";
-        if("cap".equals(st)) return "Xweather: app monthly reserve used, server lightning still on";
-        if(st!=null&&st.length()>0) return "Xweather: not answering";
+        if("ok".equals(st)) return "Xweather: working (local lightning reserve)"+statusAge("xweatherStatus");
+        if("401".equals(st)) return "Xweather: ID/secret not accepted"+statusAge("xweatherStatus");
+        if("429".equals(st)) return "Xweather: limit used"+statusAge("xweatherStatus");
+        if("cap".equals(st)) return "Xweather: app monthly reserve used, server lightning still on"+statusAge("xweatherStatus");
+        if(st!=null&&st.length()>0) return "Xweather: not answering"+statusAge("xweatherStatus");
         return "Xweather: on, not checked yet";
     }
     void showXweatherDialog(final TextView status,final boolean secret){
@@ -2478,7 +2511,7 @@ public class MainActivity extends Activity{
         // the check entirely when the app reserve is spent (the
         // saved pair stays saved; server lightning is unaffected).
         if(!WeatherEngine.ledgerAllowAndCount(this,"xweather")){
-            pr.edit().putString("xweatherStatus","cap").apply();
+            pr.edit().putString("xweatherStatus","cap").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             return;
         }
         try{
@@ -2489,27 +2522,27 @@ public class MainActivity extends Activity{
                 +"&client_secret="+URLEncoder.encode(secret,"UTF-8");
             JSONObject root=new JSONObject(WeatherEngine.httpGet(url));
             if(root.optBoolean("success",false)){
-                pr.edit().putString("xweatherStatus","ok").apply();
+                pr.edit().putString("xweatherStatus","ok").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
                 return;
             }
             JSONObject err=root.optJSONObject("error");
             String code=err!=null?err.optString("code",""):"";
             // warn_no_data = pair accepted, just no strikes nearby.
             if(code.contains("warn_no_data")){
-                pr.edit().putString("xweatherStatus","ok").apply();
+                pr.edit().putString("xweatherStatus","ok").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             }else if(code.contains("invalid")||code.contains("unauthorized")
                     ||code.contains("auth")){
-                pr.edit().putString("xweatherStatus","401").apply();
+                pr.edit().putString("xweatherStatus","401").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             }else if(code.contains("maxhits")||code.contains("limit")){
-                pr.edit().putString("xweatherStatus","429").apply();
+                pr.edit().putString("xweatherStatus","429").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             }else{
-                pr.edit().putString("xweatherStatus","err").apply();
+                pr.edit().putString("xweatherStatus","err").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             }
         }catch(Exception e){
             String m=e.getMessage()==null?"":e.getMessage();
             String st=(m.contains("401")||m.contains("403"))?"401"
                 :(m.contains("429")?"429":"err");
-            pr.edit().putString("xweatherStatus",st).apply();
+            pr.edit().putString("xweatherStatus",st).putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
         }
     }
 
@@ -2519,8 +2552,15 @@ public class MainActivity extends Activity{
     // stays in private prefs; tap copies it for the Cloudflare
     // DEVICE_TOKEN secret. Never send the token to chat/GitHub.
     String clockText(long ms){
-        return new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+        String today=new SimpleDateFormat("yyyyMMdd",Locale.ENGLISH)
+            .format(new Date());
+        String day=new SimpleDateFormat("yyyyMMdd",Locale.ENGLISH)
             .format(new Date(ms));
+        String hm=new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+            .format(new Date(ms));
+        return today.equals(day)?hm
+            :new SimpleDateFormat("dd MMM, ",Locale.ENGLISH)
+                .format(new Date(ms))+hm;
     }
     // Last Background test result as two separate lines (screen
     // off / app removed), shown in Self-test and Safe so the two
@@ -2584,6 +2624,40 @@ public class MainActivity extends Activity{
         if(err.length()>0) return "Server push: not registered ("+err+"), tap to retry"+ao;
         return "Server push: registering, tap to check"+ao;
     }
+    String appSecretStatusText(){
+        return SecretStore.get(pr,"appSecret").length()>=16
+            ? "Server secret: set on this phone (same APP_SECRET must be in both Cloudflare workers)"
+            : "Server secret: not set (old token auth still works)";
+    }
+    void showAppSecretDialog(final TextView status){
+        final EditText input=new EditText(this);
+        input.setHint(SecretStore.get(pr,"appSecret").length()>0
+            ?"Saved - paste a new secret to replace":"Paste your server secret");
+        input.setHintTextColor(SUB);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            |android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setPadding(dp(16),dp(12),dp(16),dp(12));
+        android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
+        b.setTitle("Server secret");
+        b.setMessage("First set the same APP_SECRET secret in both Cloudflare workers (instaweather-push and instaweather-watchdog), then paste it here. Until then leave this empty: old token auth keeps working. Never send the secret in chat.");
+        final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
+        b.setView(keyDialogView(input,"appSecret","Server secret",
+            new Runnable(){public void run(){ SecretStore.remove(pr,"appSecret"); status.setText(appSecretStatusText()); showPopup("Server secret removed"); PushReceiver.syncAsync(MainActivity.this,true,false); }},holder));
+        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
+            public void onClick(DialogInterface d,int w){
+                String key=input.getText().toString().trim();
+                if(key.length()<16){ showPopup("Secret too short - use at least 16 characters"); return; }
+                SecretStore.put(pr,"appSecret",key);
+                status.setText(appSecretStatusText());
+                showPopup("Server secret saved - syncing");
+                PushReceiver.syncAsync(MainActivity.this,true,false);
+            }});
+        b.setNegativeButton("Cancel",null);
+        holder[0]=b.show();
+    }
     void showPushDialog(final TextView status){
         final String token=pr.getString("fcmToken","");
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
@@ -2638,14 +2712,14 @@ public class MainActivity extends Activity{
         if(SecretStore.get(pr,"googleDemoKey").length()==0)
             return "Google: off (optional Demo Key)";
         String st=pr.getString("googleStatus","");
-        if("cap".equals(st)) return "Google: app quota cap reached, other sources used";
+        if("cap".equals(st)) return "Google: app quota cap reached, other sources used"+statusAge("googleStatus");
         if("ok".equals(st)) return "Google: working (Weather "
             +WeatherEngine.googleCallsToday(pr,"googleWeatherCalls")
-            +"/"+WeatherEngine.GOOGLE_DAY_CAP+" today)";
+            +"/"+WeatherEngine.GOOGLE_DAY_CAP+" today)"+statusAge("googleStatus");
         if("400".equals(st)||"401".equals(st)||"403".equals(st))
-            return "Google: key not accepted";
-        if("429".equals(st)) return "Google: daily demo limit used";
-        if(st!=null&&st.length()>0) return "Google: not answering";
+            return "Google: key not accepted"+statusAge("googleStatus");
+        if("429".equals(st)) return "Google: daily demo limit used"+statusAge("googleStatus");
+        if(st!=null&&st.length()>0) return "Google: not answering"+statusAge("googleStatus");
         return "Google: on, not checked yet";
     }
     void showGoogleKeyDialog(final TextView status){
@@ -2796,7 +2870,7 @@ public class MainActivity extends Activity{
         final String cacheKey="v2|"+today+"|"+String.format(Locale.US,"%.3f,%.3f",lat,lon);
         String cached=pr.getString("salatCache","");
         if(cached.startsWith(cacheKey+"\n")){
-            showSalat(place,cached.substring(cacheKey.length()+1));
+            showSalat(place,cached.substring(cacheKey.length()+1),null);
             return;
         }
         salatBody.removeAllViews();
@@ -2818,6 +2892,7 @@ public class MainActivity extends Activity{
                 try{ t.join(wait); }catch(Exception e){}
             }
             String out=null;
+            boolean completeOut=false;
             JSONObject h=box[0];
             if(h!=null&&hm(h,"Fajr").length()==5){
                 String shafiAsr=hm(box[1],"Asr");
@@ -2836,22 +2911,35 @@ public class MainActivity extends Activity{
                   +"\nAsr "+hm(h,"Asr")+" "+hm(h,"Maghrib")
                   +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
                   +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
+                completeOut=complete;
                 if(complete) pr.edit().putString("salatCache",cacheKey+"\n"+out)
                     .putString("salatCacheLast",cacheKey+"\n"+out).apply();
             }
             final String fout=out;
+            final boolean fcomplete=completeOut;
             runOnUiThread(new Runnable(){public void run(){
                 if(gen!=salatGen) return; // newer load wins
-                if(fout!=null) showSalat(place,fout);
+                if(fout!=null) showSalat(place,fout,fcomplete?null
+                    :"Partial \u00B7 "+place+" \u00B7 "+today);
                 else{
                     // Total fetch failure: last complete day for THIS
                     // place is better than nothing, clearly told.
                     String last=pr.getString("salatCacheLast","");
-                    String placeKey=cacheKey.substring(cacheKey.indexOf('|'));
-                    if(last.contains("\n")&&last.substring(0,last.indexOf('\n'))
-                            .endsWith(placeKey)){
-                        showSalat(place,last.substring(last.indexOf('\n')+1));
-                        showPopup("Offline: last saved Salat times");
+                    // Match coords only: the saved key carries ITS
+                    // date, so including today made this fallback
+                    // unreachable on any later day (v4.13 M2).
+                    String coordKey="|"+String.format(Locale.US,
+                        "%.3f,%.3f",lat,lon);
+                    String lastKey=last.contains("\n")
+                        ?last.substring(0,last.indexOf('\n')):"";
+                    if(lastKey.endsWith(coordKey)){
+                        String[] kp=lastKey.split("\\|");
+                        String savedDate=kp.length>=2?kp[1]:"";
+                        showSalat(place,
+                            last.substring(last.indexOf('\n')+1),
+                            "Offline \u00B7 "+place+" \u00B7 "+savedDate);
+                        showPopup("Offline: Salat times for "+place
+                            +", saved "+savedDate);
                     }else{
                         salatBody.removeAllViews();
                         salatBody.addView(tv("Could not load. Check internet.",13,MUTED,1));
@@ -2860,8 +2948,15 @@ public class MainActivity extends Activity{
             }});
         }}).start();
     }
-    void showSalat(String place,String data){
+    void showSalat(String place,String data,String note){
         salatBody.removeAllViews();
+        if(note!=null&&note.length()>0){
+            TextView nt=tv(note,11,MUTED,1);
+            nt.setSingleLine(true);
+            nt.setEllipsize(TextUtils.TruncateAt.END);
+            nt.setPadding(dp(1),0,dp(1),dp(3));
+            salatBody.addView(nt);
+        }
         String nowHm=new SimpleDateFormat("HH:mm",Locale.ENGLISH).format(new Date());
         String[] lines=data.split("\n");
         int nextIdx=-1;
@@ -3836,13 +3931,13 @@ public class MainActivity extends Activity{
                 r.put("lat",la); r.put("lon",lo);
                 out.put(r);
             }
-            pr.edit().putString("barikoiStatus","ok").apply();
+            pr.edit().putString("barikoiStatus","ok").putLong("barikoiStatusAt",System.currentTimeMillis()).apply();
             return out;
         }catch(Exception e){
             String m=e.getMessage()==null?"":e.getMessage();
             String st=(m.contains("401")||m.contains("403"))?"401"
                 :(m.contains("429")?"429":"err");
-            pr.edit().putString("barikoiStatus",st).apply();
+            pr.edit().putString("barikoiStatus",st).putLong("barikoiStatusAt",System.currentTimeMillis()).apply();
             return null;
         }
     }
@@ -3854,7 +3949,7 @@ public class MainActivity extends Activity{
     JSONArray googleFetch(String q,String key){
         if(key==null||key.length()<8) return null;
         if(!WeatherEngine.googleAllowAndCount(this,pr,"googlePlacesCalls")){
-            pr.edit().putString("googleStatus","cap").apply();
+            pr.edit().putString("googleStatus","cap").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return null; // capped: Barikoi/Open-Meteo search takes over
         }
         try{
@@ -3909,14 +4004,14 @@ public class MainActivity extends Activity{
                 out.put(r);
             }
             if(!"ok".equals(pr.getString("googleStatus","")))
-                pr.edit().putString("googleStatus","ok").apply();
+                pr.edit().putString("googleStatus","ok").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return out;
         }catch(Exception e){
             String m=e.getMessage()==null?"":e.getMessage();
             if(m.contains("400")||m.contains("401")||m.contains("403"))
-                pr.edit().putString("googleStatus","403").apply();
+                pr.edit().putString("googleStatus","403").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             else if(m.contains("429"))
-                pr.edit().putString("googleStatus","429").apply();
+                pr.edit().putString("googleStatus","429").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return null;
         }
     }
@@ -4246,9 +4341,10 @@ public class MainActivity extends Activity{
         double uv=ui.optDouble("uv",-1);
         if(uv<0&&today!=null) uv=today.optDouble("uvMax",-1);
         int aqi=ui.optInt("aqi",-1);
+        String aqiAge=aqi>=0?aqiAgeText(ui.optLong("aqiAt",0)):"";
         float screenDp2=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi):"No data",true);
+        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true);
         View cUv=detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
         View cWind=detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
             windDir(ui.optDouble("windDir",0)),true);

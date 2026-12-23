@@ -433,12 +433,14 @@ export default {
 async function cacheGetRO(name) {
   if (ENV && ENV.DB) {
     try {
+      bumpSubreq();
       const row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
         .bind(name).first();
       if (row) return row.exp > Date.now() ? JSON.parse(row.v) : null;
     } catch {}
   }
   try {
+    bumpSubreq();
     const r = await caches.default.match(cacheKey(name));
     return r ? await r.json() : null;
   } catch { return null; }
@@ -449,6 +451,7 @@ async function cacheGetManyRO(names) {
   const out = {};
   if (ENV && ENV.DB) {
     try {
+      bumpSubreq();
       const ph = names.map(() => "?").join(",");
       const r = await ENV.DB.prepare(
         "SELECT k, v, exp FROM kv WHERE k IN (" + ph + ")")
@@ -531,11 +534,13 @@ async function claimLock(name, lockMs) {
   }
   await dbInit();
   const now = Date.now();
+  bumpSubreq();
   const row = await ENV.DB.prepare("SELECT v FROM kv WHERE k = ?")
     .bind(name).first();
   if (row) { try { if ((JSON.parse(row.v).until || 0) > now) return null; } catch {} }
   const v = JSON.stringify({ owner: crypto.randomUUID(), until: now + lockMs });
   const exp = now + lockMs + 60000;
+  bumpSubreq();
   const r = row
     ? await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
         .bind(v, exp, name, row.v).run()
@@ -546,6 +551,7 @@ async function claimLock(name, lockMs) {
 async function releaseLock(lock) {
   if (!lock) return;
   if (lock.mem) { locksInFlight[lock.mem] = false; return; }
+  bumpSubreq();
   await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
     .bind(JSON.stringify({ owner: null, until: 0 }), Date.now() + 60000,
       lock.name, lock.v).run();
@@ -594,6 +600,7 @@ async function updateControl(mutator) {
       let row;
       try {
         await dbInit();
+        bumpSubreq();
         row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
           .bind("control-last").first();
       } catch { return { value: null, changed: false }; }
@@ -605,6 +612,7 @@ async function updateControl(mutator) {
       if (!next) return { value: cur, changed: false };
       const exp = Date.now() + 30 * 24 * 3600 * 1000;
       try {
+        bumpSubreq();
         const r = row
           ? await ENV.DB.prepare("UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
               .bind(JSON.stringify(next), exp, "control-last", row.v).run()
@@ -752,6 +760,7 @@ async function pendingInit() {
   if (!ENV || !ENV.DB) return false;
   if (pendingReady) return true;
   await dbInit();
+  bumpSubreq();
   await ENV.DB.prepare(
     "CREATE TABLE IF NOT EXISTS pending_alerts (" +
     "alertId TEXT PRIMARY KEY, key TEXT, title TEXT, body TEXT," +
@@ -763,6 +772,7 @@ async function pendingInit() {
   for (const col of ["repushCount INTEGER", "lastPushAt INTEGER",
       "eventId TEXT", "keys TEXT", "place TEXT", "placeId TEXT"]) {
     try {
+      bumpSubreq();
       await ENV.DB.prepare(
         "ALTER TABLE pending_alerts ADD COLUMN " + col).run();
     } catch {}
@@ -807,6 +817,7 @@ async function pendingStore(a) {
     // Same event already pending unacked: a retry after FCM
     // failure must not create another row per check.
     if (row.eventId) {
+      bumpSubreq();
       const dup = await ENV.DB.prepare(
         "SELECT alertId FROM pending_alerts WHERE eventId = ?" +
         " AND ackedAt IS NULL AND expiresAt > ? LIMIT 1")
@@ -814,6 +825,7 @@ async function pendingStore(a) {
       if (dup) return true;
     }
     // Batched: prune expired + insert in one D1 batch (Bug5).
+    bumpSubreq(2);
     await ENV.DB.batch([
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
         .bind(now),
@@ -825,12 +837,14 @@ async function pendingStore(a) {
           row.repushCount, row.lastPushAt, row.eventId, row.keys,
           row.place, row.placeId),
     ]);
+    bumpSubreq();
     const r = await ENV.DB.prepare(
       "SELECT alertId, sev, createdAt FROM pending_alerts" +
       " WHERE ackedAt IS NULL").all();
     const evict = pendingEvictIds((r && r.results) || []);
     if (evict.length) {
       const ph = evict.map(() => "?").join(",");
+      bumpSubreq();
       await ENV.DB.prepare(
         "DELETE FROM pending_alerts WHERE alertId IN (" + ph + ")")
         .bind(...evict).run();
@@ -851,6 +865,7 @@ async function pendingStore(a) {
 async function pendingRows() {
   const now = Date.now();
   if (await pendingInit().catch(() => false)) {
+    bumpSubreq(2);
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
@@ -866,6 +881,7 @@ async function pendingRows() {
 }
 async function pendingAck(alertId) {
   if (await pendingInit().catch(() => false)) {
+    bumpSubreq();
     const r = await ENV.DB.prepare(
       "UPDATE pending_alerts SET ackedAt = ? WHERE alertId = ? AND ackedAt IS NULL")
       .bind(Date.now(), alertId).run();
@@ -882,6 +898,7 @@ async function pendingAck(alertId) {
 async function pendingAckByEvent(eventId) {
   if (!eventId) return 0;
   if (await pendingInit().catch(() => false)) {
+    bumpSubreq();
     const r = await ENV.DB.prepare(
       "UPDATE pending_alerts SET ackedAt = ?" +
       " WHERE eventId = ? AND ackedAt IS NULL")
@@ -902,6 +919,7 @@ async function pendingAckByEvent(eventId) {
 // prove the no-push app-open flush).
 async function pendingClaimRepush(alertId, from, to, now) {
   if (await pendingInit().catch(() => false)) {
+    bumpSubreq();
     const r = await ENV.DB.prepare(
       "UPDATE pending_alerts SET repushCount = ?, lastPushAt = ?" +
       " WHERE alertId = ? AND ackedAt IS NULL" +
@@ -918,6 +936,7 @@ async function pendingClaimRepush(alertId, from, to, now) {
 }
 async function pendingUnclaimRepush(alertId, claimed, backTo) {
   if (await pendingInit().catch(() => false)) {
+    bumpSubreq();
     await ENV.DB.prepare(
       "UPDATE pending_alerts SET repushCount = ?" +
       " WHERE alertId = ? AND ackedAt IS NULL AND repushCount = ?")
@@ -982,8 +1001,13 @@ async function maybeRepushPending(env, maxSends) {
   return { repushed: n, deferred: ordered.length - n };
 }
 async function deviceAuthed(req, env) {
-  const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
+  // v4.13 auth migration: APP_SECRET (set by Asif in the
+  // dashboard, entered by him in the app) is accepted alongside
+  // the legacy token. Token auth is NOT removed until he has
+  // set the secret everywhere and sync/ack are verified.
+  if (env.APP_SECRET && safeEq(header, env.APP_SECRET)) return true;
+  const stored = await cacheGet("sync");
   return (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
     (stored && stored.token && safeEq(header, stored.token));
 }
@@ -1177,7 +1201,8 @@ async function ack(req, env) {
   } catch { return json({ ok: false, error: "bad json" }, 400); }
   const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
-  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+  const authed = (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
+    (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
     (stored && stored.token && safeEq(header, stored.token));
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   // Alert ack (v3.54 pending): app showed this alert, drop it
@@ -2406,8 +2431,16 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
       .catch(() => { sources.google = tierSourceStatus("google", null); }));
   await Promise.all(jobs);
 
-  const fogVotes = src.filter(v => v.fog === 1).length;
-  const fog = (fogVotes >= 2 || (src[0].fog === 1 && bmdFreshNear)) ? 1 : 0;
+  // v4.13 stale fog age cap: a tier serving stale cache
+  // (degraded:*:stale, up to 2x TTL = 2h at night, Google 4h)
+  // must not keep voting fog. Only a fresh tier (status ok,
+  // inside its TTL) counts as a fog vote; sky votes unchanged.
+  const fogFresh = ["bmd", "weatherapi", "openweather", "google"]
+    .map(n => tierStatus[n] === "ok");
+  const fogVotes = src.filter((v, i) =>
+    v.fog === 1 && fogFresh[i]).length;
+  const fog = (fogVotes >= 2 ||
+    (src[0].fog === 1 && bmdFreshNear && fogFresh[0])) ? 1 : 0;
   let sky = src[0].sky >= 0 ? src[0].sky : -1;
   const agreed = agreedSky([src[1].sky, src[2].sky, src[3].sky]);
   if (agreed >= 0) sky = Math.max(sky, agreed);
@@ -2796,6 +2829,7 @@ async function pingHealthFail(env) {
 let dbReady = false;
 async function dbInit() {
   if (dbReady || !ENV || !ENV.DB) return;
+  bumpSubreq();
   await ENV.DB.prepare(
     "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)"
   ).run();
@@ -2816,6 +2850,7 @@ async function cacheGet(name) {
     } catch { /* fall through to Cache */ }
   }
   try {
+    if (ENV && ENV.DB) bumpSubreq(); // D1 miss/error + Cache match
     const r = await caches.default.match(cacheKey(name));
     return r ? await r.json() : null;
   } catch { return null; }
@@ -2829,6 +2864,7 @@ async function cachePut(name, value, ttlSec) {
         "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
         "ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp"
       ).bind(name, JSON.stringify(value), Date.now() + ttlSec * 1000).run();
+      bumpSubreq(); // Cache delete is a second op
       try { await caches.default.delete(cacheKey(name)); } catch {}
       return;
     } catch { /* fall through to Cache */ }
@@ -2847,7 +2883,9 @@ async function cachePutMany(entries) {
   if (ENV && ENV.DB) {
     try {
       await dbInit();
-      bumpSubreq();
+      // Conservative: count each batched statement plus each
+      // Cache delete below, not one op for the whole batch.
+      bumpSubreq(entries.length * 2);
       await ENV.DB.batch(entries.map(([name, value, ttlSec]) =>
         ENV.DB.prepare(
           "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
@@ -2914,31 +2952,54 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
     const msgType = xmlTag(xml, "msgType");
     if (msgType !== "Alert" && msgType !== "Update")
       return { ok: false, why: "msgType" };
-    const expires = Date.parse(xmlTag(xml, "expires"));
-    if (!Number.isFinite(expires) || expires <= now)
-      return { ok: false, why: "expired" };
-    const areas = xmlTags(xml, "areaDesc");
-    const polys = xmlTags(xml, "polygon");
-    // Optional second relevance point (e.g. a regular travel
-    // destination) comes from BMD_EXTRA_LAT/LON env, not code.
-    // Dual synced places are relevance points too; the first
-    // place inside a polygon is named on the alert.
-    const matched = (places || []).find(pl =>
-      polys.some(p => pointInPolygon(pl.lat, pl.lon, p))) || null;
-    const relevant = areas.some(a => /dhaka/i.test(a)) ||
-      polys.some(p => pointInPolygon(lat, lon, p)) || !!matched ||
-      (extraLat != null && extraLon != null &&
-        polys.some(p => pointInPolygon(extraLat, extraLon, p)));
-    if (!relevant) return { ok: false, why: "area" };
-    const headline = xmlTag(xml, "headline");
-    if (!headline) return { ok: false, why: "headline" };
-    return { ok: true, sev: bmdSev(xmlTag(xml, "severity")),
-      event: xmlTag(xml, "event"), headline,
-      description: xmlTag(xml, "description"),
-      instruction: xmlTag(xml, "instruction"),
-      expires, areas,
-      place: matched ? matched.name : "",
-      placeId: matched ? matched.id : "" };
+    // v4.13 multi-info: a CAP alert may carry several <info>
+    // blocks (languages/areas/severities). Reading only the
+    // first expires/headline/severity could reject a valid
+    // alert or understate severity. Evaluate each info block:
+    // relevant + unexpired + headline, highest severity wins,
+    // English preferred on a tie.
+    const infos = xmlTags(xml, "info");
+    const blocks = infos.length ? infos : [xml];
+    let best = null;
+    for (const info of blocks) {
+      const expires = Date.parse(xmlTag(info, "expires"));
+      if (!Number.isFinite(expires) || expires <= now) continue;
+      const areas = xmlTags(info, "areaDesc");
+      const polys = xmlTags(info, "polygon");
+      const matched = (places || []).find(pl =>
+        polys.some(p => pointInPolygon(pl.lat, pl.lon, p))) || null;
+      const relevant = areas.some(a => /dhaka/i.test(a)) ||
+        polys.some(p => pointInPolygon(lat, lon, p)) || !!matched ||
+        (extraLat != null && extraLon != null &&
+          polys.some(p => pointInPolygon(extraLat, extraLon, p)));
+      if (!relevant) continue;
+      const headline = xmlTag(info, "headline");
+      if (!headline) continue;
+      const sev = bmdSev(xmlTag(info, "severity"));
+      const lang = xmlTag(info, "language").toLowerCase();
+      const cand = { ok: true, sev,
+        event: xmlTag(info, "event"), headline,
+        description: xmlTag(info, "description"),
+        instruction: xmlTag(info, "instruction"),
+        expires, areas,
+        place: matched ? matched.name : "",
+        placeId: matched ? matched.id : "",
+        english: lang.startsWith("en") ? 1 : 0 };
+      if (!best || cand.sev > best.sev ||
+          (cand.sev === best.sev && cand.english > best.english))
+        best = cand;
+    }
+    if (!best) {
+      // Preserve the old terminal-reject reasons where clear.
+      const expires = Date.parse(xmlTag(xml, "expires"));
+      if (!Number.isFinite(expires) || expires <= now)
+        return { ok: false, why: "expired" };
+      if (!xmlTag(xml, "headline"))
+        return { ok: false, why: "headline" };
+      return { ok: false, why: "area" };
+    }
+    delete best.english;
+    return best;
   } catch { return { ok: false, why: "parse" }; }
 }
 const BMD_QUEUE_CAP = 50;

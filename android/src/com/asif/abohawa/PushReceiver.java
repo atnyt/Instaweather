@@ -53,6 +53,18 @@ public class PushReceiver extends BroadcastReceiver {
     public static final String WATCHDOG_ACK_URL =
         "https://instaweather-watchdog.pallobhasan62.workers.dev/ack";
     static final long SERVER_DEDUPE_MS = 2*3600*1000L;
+    // v4.13 auth migration prep: if Asif has entered his own
+    // server secret in Safe > Server, send that as x-app-secret;
+    // the FCM token then travels only as the delivery address in
+    // the /sync body. No secret entered = old token auth, so
+    // nothing breaks before he sets APP_SECRET in Cloudflare.
+    static String authHeader(Context ctx, String token) {
+        try {
+            String s = SecretStore.get(prefs(ctx), "appSecret");
+            if (s != null && s.length() >= 16) return s;
+        } catch (Exception ignored) {}
+        return token == null ? "" : token;
+    }
     static final long SYNC_THROTTLE_MS = 10*60*1000L;
 
     public static void ensureChannel(Context ctx) {
@@ -259,6 +271,39 @@ public class PushReceiver extends BroadcastReceiver {
             String[] localKeys, String eventId, int sev, long now) {
         if (eventSeen(pr, "localEventIds", eventId, now)) return true;
         if (localKeys == null || localKeys.length == 0) return false;
+        // v4.13 H6 held claim: a queued held local alert covering
+        // every bundle key at >= sev suppresses the server copy
+        // while held; expiry/eviction removes the entry and the
+        // claim with it, so nothing is burned for a lost alert.
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(
+                pr.getString("localPending", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject q = arr.optJSONObject(i);
+                if (q == null) continue;
+                String lk = q.optString("localKeys", "");
+                if (lk.length() == 0) continue;
+                long created = q.optLong("createdAt", 0);
+                if (PendingAlerts.pendingExpired(created,
+                        q.optInt("sev", 1), now)) continue;
+                boolean covers = true;
+                for (String k : localKeys) {
+                    boolean found = false;
+                    for (String part : lk.split(",")) {
+                        int c = part.lastIndexOf(':');
+                        if (c > 0 && part.substring(0, c).equals(k)) {
+                            int ks = 1;
+                            try { ks = Integer.parseInt(
+                                part.substring(c + 1)); }
+                            catch (Exception ignored) {}
+                            if (ks >= sev) found = true;
+                        }
+                    }
+                    if (!found) { covers = false; break; }
+                }
+                if (covers) return true;
+            }
+        } catch (Exception ignored) {}
         for (String k : localKeys) {
             long at = pr.getLong("alert_" + k, 0);
             int localSev = pr.getInt("alertsev_" + k, 0);
@@ -414,7 +459,7 @@ public class PushReceiver extends BroadcastReceiver {
     // One ack POST. Failures are ignored by design (the sender
     // resends throttled until acked; a resend is deduped here
     // by controlId). Never throws, never logs the token.
-    static void ackOnce(String url, String token, String body) {
+    static void ackOnce(Context ctx, String url, String token, String body) {
         try {
             HttpURLConnection con = (HttpURLConnection)
                 new URL(url).openConnection();
@@ -424,7 +469,8 @@ public class PushReceiver extends BroadcastReceiver {
                 con.setReadTimeout(5000);
                 con.setDoOutput(true);
                 con.setRequestProperty("Content-Type", "application/json");
-                con.setRequestProperty("x-app-secret", token);
+                con.setRequestProperty("x-app-secret",
+                    authHeader(ctx, token));
                 byte[] bytes = body.getBytes("UTF-8");
                 con.setFixedLengthStreamingMode(bytes.length);
                 OutputStream out = con.getOutputStream();
@@ -446,7 +492,7 @@ public class PushReceiver extends BroadcastReceiver {
     static void ackControlAsync(Context ctx, final PendingResult pending,
             String controlId, String type, long ts) {
         final String token = prefs(ctx).getString("fcmToken", "");
-        if (token == null || token.length() == 0
+        if ((authHeader(ctx, token).length() == 0)
                 || controlId == null || controlId.length() == 0) {
             try { pending.finish(); } catch (Exception ignored) {}
             return;
@@ -456,7 +502,7 @@ public class PushReceiver extends BroadcastReceiver {
             new java.util.concurrent.atomic.AtomicInteger(2);
         for (final String url : new String[]{ACK_URL, WATCHDOG_ACK_URL}) {
             new Thread(new Runnable() { public void run() {
-                try { ackOnce(url, token, body); }
+                try { ackOnce(ctx, url, token, body); }
                 finally {
                     if (left.decrementAndGet() == 0) {
                         try { pending.finish(); }
@@ -556,7 +602,8 @@ public class PushReceiver extends BroadcastReceiver {
                 con.setReadTimeout(8000);
                 con.setDoOutput(true);
                 con.setRequestProperty("Content-Type", "application/json");
-                con.setRequestProperty("x-app-secret", token);
+                con.setRequestProperty("x-app-secret",
+                    authHeader(ctx, token));
                 byte[] body = syncBodyFull(ctx, coords[0], coords[1],
                     token).getBytes("UTF-8");
                 con.setFixedLengthStreamingMode(body.length);
@@ -830,11 +877,18 @@ public class PushReceiver extends BroadcastReceiver {
                 if (companion && !sameControl && !staleControl
                         && controlId != null
                         && controlId.length() > 0) {
-                    // System companion already displayed/sounded;
-                    // mark seen so a resend never buzzes twice.
+                    // v4.13 M9: data receipt does NOT prove the
+                    // system companion displayed/sounded. Do not
+                    // mark seen here (a suppressed companion would
+                    // lose the control silently for 2h, and device
+                    // now broke the server-ts-only rule). Record
+                    // pending; the listener marks seen only when
+                    // the own notification (tag=controlId) posts.
                     prefs(ctx).edit()
-                        .putString("lastControlId", controlId)
-                        .putLong("lastControlAt", now).apply();
+                        .putString("pendingCompanionId", controlId)
+                        .putLong("pendingCompanionTs",
+                            pushTs > 0 ? pushTs : now)
+                        .putLong("pendingCompanionAt", now).apply();
                 }
                 if (!companion && !sameControl && !staleControl) {
                     String title = first(intent,

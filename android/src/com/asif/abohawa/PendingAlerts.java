@@ -248,7 +248,8 @@ public class PendingAlerts {
     static String postJson(Context ctx, String url, String body,
             int connectMs, int readMs) {
         String token = prefs(ctx).getString("fcmToken", "");
-        if (token == null || token.length() == 0) return null;
+        String auth = PushReceiver.authHeader(ctx, token);
+        if (auth.length() == 0) return null;
         HttpURLConnection con = null;
         try {
             con = (HttpURLConnection) new URL(url).openConnection();
@@ -257,7 +258,7 @@ public class PendingAlerts {
             con.setReadTimeout(readMs);
             con.setDoOutput(true);
             con.setRequestProperty("Content-Type", "application/json");
-            con.setRequestProperty("x-app-secret", token);
+            con.setRequestProperty("x-app-secret", auth);
             con.setRequestProperty("User-Agent", "Instaweather/3.69");
             con.setRequestProperty("Accept", "application/json");
             byte[] bytes = body.getBytes("UTF-8");
@@ -327,12 +328,14 @@ public class PendingAlerts {
                     pr.getString("localPending", "[]")); }
                 catch (Exception e) { arr = new JSONArray(); }
                 JSONArray keep = new JSONArray();
+                JSONObject deliveredEntry = null;
                 String key = "alert";
                 String keys = "", eventId = "";
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject a = arr.optJSONObject(i);
                     if (a == null) continue;
                     if (alertId.equals(a.optString("alertId", ""))) {
+                        deliveredEntry = a;
                         key = a.optString("key", "alert");
                         keys = a.optString("keys", "");
                         eventId = a.optString("eventId", "");
@@ -343,6 +346,11 @@ public class PendingAlerts {
                 pr.edit().putString("localPending", keep.toString())
                     .putLong("diagNotifyAt",
                         System.currentTimeMillis()).commit();
+                // H6: async-confirmed local held delivery burns
+                // its dedupe only now.
+                if (deliveredEntry != null)
+                    burnLocalDedupe(app, deliveredEntry,
+                        System.currentTimeMillis());
                 PushReceiver.recordServerAlert(app, alertId, key,
                     keys, eventId, System.currentTimeMillis(), true);
             } catch (Exception ignored) {}
@@ -724,6 +732,41 @@ public class PendingAlerts {
     // for screen-on (or MAX_HOLD) unless screenOn is true.
     // No 2-arg flushLocal: screenOn must always be explicit,
     // or screen-off sound OFF could be bypassed by a default.
+    // v4.13 H6: held local alert dedupe is burned only on
+    // confirmed delivery, never at queue time. localKeys is
+    // "key:sev,key:sev" carried inside the queue entry.
+    static void burnLocalDedupe(Context app, JSONObject a, long now) {
+        try {
+            String lk = a.optString("localKeys", "");
+            if (lk.length() == 0) return;
+            SharedPreferences pr = prefs(app);
+            SharedPreferences.Editor ed = pr.edit();
+            String localEvents = pr.getString("localEventIds", "");
+            for (String part : lk.split(",")) {
+                int c = part.lastIndexOf(':');
+                if (c <= 0) continue;
+                String key = part.substring(0, c);
+                int ksev = 1;
+                try { ksev = Integer.parseInt(part.substring(c + 1)); }
+                catch (Exception ignored) {}
+                ed.putLong("alert_" + key, now)
+                  .putInt("alertsev_" + key, ksev);
+                if ("rain_start".equals(key))
+                    ed.putLong("proofPendingRainAt", now);
+                if ("thunder".equals(key))
+                    ed.putLong("proofPendingThunderAt", now);
+                String ev = PushReceiver.eventIdFor(key, now);
+                localEvents = PushReceiver.eventSetAdd(
+                    localEvents, ev, now, 24);
+                Outage.journalAdd(app, "alert", key, ksev, ev,
+                    a.optString("body", ""));
+            }
+            ed.putString("localEventIds", localEvents)
+              .putLong("lastAlertAt", now)
+              .putString("lastAlertText", a.optString("body", ""))
+              .apply();
+        } catch (Exception ignored) {}
+    }
     static int flushLocal(Context app, long now, boolean screenOn) {
         synchronized (SHOW_LOCK) {
             int shown = 0;
@@ -770,6 +813,7 @@ screenOffSoundOn(app))) claim.add(a);
                         a.optInt("nid", 1098), sev, alertId);
                     if (delivered) {
                         shown++;
+                        burnLocalDedupe(app, a, now);
                         prefs(app).edit().putLong("diagNotifyAt",
                             System.currentTimeMillis()).apply();
                         if (alertId.length() > 0) {
@@ -787,6 +831,7 @@ screenOffSoundOn(app))) claim.add(a);
                         // Async main-thread delivery already
                         // confirmed (hash claimed): ack, no requeue.
                         shown++;
+                        burnLocalDedupe(app, a, now);
                         if (alertId.length() > 0) {
                             PushReceiver.recordServerAlert(app,
                                 alertId, a.optString("key", "alert"),
@@ -815,10 +860,20 @@ screenOffSoundOn(app))) claim.add(a);
         }
     }
 
-    static void storeLocal(Context ctx, String title, String body,
-            int sev, int nid) { storeLocal(ctx,title,body,sev,nid,false); }
-    static void storeLocal(Context ctx, String title, String body,
+    static boolean storeLocal(Context ctx, String title, String body,
+            int sev, int nid) {
+        return storeLocal(ctx,title,body,sev,nid,false,"");
+    }
+    static boolean storeLocal(Context ctx, String title, String body,
             int sev, int nid, boolean hold) {
+        return storeLocal(ctx,title,body,sev,nid,hold,"");
+    }
+    // localKeys "key:sev,..." for held dedupe-on-delivery (H6).
+    // Returns true only when the entry is queued (or an identical
+    // queued copy was upgraded); false on cap-drop/failure so the
+    // caller must not burn dedupe for a lost alert.
+    static boolean storeLocal(Context ctx, String title, String body,
+            int sev, int nid, boolean hold, String localKeys) {
         synchronized (SHOW_LOCK) {
             try {
                 SharedPreferences pr = prefs(ctx);
@@ -836,10 +891,12 @@ screenOffSoundOn(app))) claim.add(a);
                         if(sev>q.optInt("sev",1)){
                             q.put("sev",sev);
                             q.put("hold",false);
-                            pr.edit().putString("localPending",
-                                arr.toString()).commit();
                         }
-                        return;
+                        if(localKeys!=null&&localKeys.length()>0)
+                            q.put("localKeys",localKeys);
+                        pr.edit().putString("localPending",
+                            arr.toString()).commit();
+                        return true;
                     }
                 }
                 JSONObject a = new JSONObject();
@@ -848,11 +905,14 @@ screenOffSoundOn(app))) claim.add(a);
                 long now = System.currentTimeMillis();
                 a.put("createdAt", now); a.put("queuedAt", now);
                 a.put("hold", hold&&sev<3);
-                if(!makeRoom(ctx,arr,sev)) return;
+                if(localKeys!=null&&localKeys.length()>0)
+                    a.put("localKeys",localKeys);
+                if(!makeRoom(ctx,arr,sev)) return false;
                 arr.put(a);
                 pr.edit().putString("localPending",
                     arr.toString()).commit();
-            } catch (Exception ignored) {}
+                return true;
+            } catch (Exception ignored) { return false; }
         }
     }
 

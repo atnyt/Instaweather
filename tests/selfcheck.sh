@@ -755,4 +755,27 @@ grep -qF 'watchdogArmedAt' android/src/com/asif/abohawa/Scheduler.java || { echo
 for pat in 'lastrun-error' 'pushtest-lock' 'staleSending' 'journal partly acked' ; do grep -rqF "$pat" server-push/ android/src/ || { echo "FAIL v4.12 $pat"; exit 1; }; done
 grep -qF 'cachedToken = null' server-push/worker/src/index.js || { echo "FAIL v4.12 fcm 401 retry"; exit 1; }
 echo "PASS v4.12 audit bug fix"
+
+# v4.13 remaining audit items
+for pat in 'burnLocalDedupe' 'localKeys'; do grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.13 H6 $pat"; exit 1; }; done
+grep -qF 'localAlreadyBuzzed' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 H6 held claim"; exit 1; }
+grep -qF 'Offline \u00B7 "+place' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M2 offline label"; exit 1; }
+grep -qF 'Partial \u00B7 "+place' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M2 partial label"; exit 1; }
+grep -qF 'placeGen0' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M4 placeGen"; exit 1; }
+grep -qF 'flushHeldAsync' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M8 async flush"; exit 1; }
+grep -qF 'pendingCompanionId' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 M9 pending companion"; exit 1; }
+grep -qF 'pendingCompanionId' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M9 seen on display"; exit 1; }
+grep -qF 'anim.setDuration(900)' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked 900ms"; exit 1; }
+grep -qF 'float w=r*2.10f' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked horse width"; exit 1; }
+grep -qF 'lastAqiAt' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M13 aqi age"; exit 1; }
+grep -qF 'statusAge' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M13 status age"; exit 1; }
+grep -qF 'tierStatus[n] === "ok"' server-push/worker/src/index.js || { echo "FAIL v4.13 fog fresh only"; exit 1; }
+grep -qF 'bumpSubreq(entries.length * 2)' server-push/worker/src/index.js || { echo "FAIL v4.13 subreq batch count"; exit 1; }
+grep -qF 'env.APP_SECRET' server-push/worker/src/index.js || { echo "FAIL v4.13 worker app secret"; exit 1; }
+grep -qF 'env.APP_SECRET' server-push/watchdog/src/index.js || { echo "FAIL v4.13 watchdog app secret"; exit 1; }
+grep -qF 'authHeader' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 app auth header"; exit 1; }
+grep -qF 'validateBmdCapPure' android/src/com/asif/abohawa/Outage.java || { echo "FAIL v4.13 bmd multi-info app"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.13 worker syntax"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.13 watchdog syntax"; exit 1; }
+echo "PASS v4.13 remaining audit items"
 echo ALL_SELFCHECKS_OK

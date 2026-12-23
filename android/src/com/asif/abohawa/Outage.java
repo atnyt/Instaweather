@@ -684,23 +684,43 @@ public class Outage {
         String msgType = xmlTag(xml, "msgType");
         if (!"Alert".equals(msgType) && !"Update".equals(msgType))
             return new String[]{"msgType"};
+        // v4.13 multi-info mirror of the server: evaluate each
+        // <info> block, highest severity wins, English on tie.
+        java.util.List<String> infos = xmlTags(xml, "info");
+        if (infos.isEmpty()) infos.add(xml);
+        String[] best = null;
+        int bestSev = -1, bestEn = -1;
+        for (String info : infos) {
+            long expires = parseCapTime(xmlTag(info, "expires"));
+            if (expires <= now) continue;
+            boolean relevant = false;
+            for (String a : xmlTags(info, "areaDesc"))
+                if (a.toLowerCase(Locale.US).contains("dhaka"))
+                    relevant = true;
+            if (!relevant && points != null)
+                for (String poly : xmlTags(info, "polygon"))
+                    for (double[] pt : points)
+                        if (pt != null
+                                && pointInPolygon(pt[0], pt[1], poly))
+                            relevant = true;
+            if (!relevant) continue;
+            String headline = xmlTag(info, "headline");
+            if (headline.length() == 0) continue;
+            int sev = bmdSev(xmlTag(info, "severity"));
+            int en = xmlTag(info, "language")
+                .toLowerCase(Locale.US).startsWith("en") ? 1 : 0;
+            if (sev > bestSev || (sev == bestSev && en > bestEn)) {
+                bestSev = sev; bestEn = en;
+                best = new String[]{"ok", String.valueOf(sev),
+                    headline, xmlTag(info, "instruction")};
+            }
+        }
+        if (best != null) return best;
         long expires = parseCapTime(xmlTag(xml, "expires"));
         if (expires <= now) return new String[]{"expired"};
-        boolean relevant = false;
-        for (String a : xmlTags(xml, "areaDesc"))
-            if (a.toLowerCase(Locale.US).contains("dhaka"))
-                relevant = true;
-        if (!relevant && points != null)
-            for (String p : xmlTags(xml, "polygon"))
-                for (double[] pt : points)
-                    if (pt != null && pointInPolygon(pt[0], pt[1], p))
-                        relevant = true;
-        if (!relevant) return new String[]{"area"};
-        String headline = xmlTag(xml, "headline");
-        if (headline.length() == 0) return new String[]{"headline"};
-        return new String[]{"ok",
-            String.valueOf(bmdSev(xmlTag(xml, "severity"))),
-            headline, xmlTag(xml, "instruction")};
+        if (xmlTag(xml, "headline").length() == 0)
+            return new String[]{"headline"};
+        return new String[]{"area"};
     }
 
     private static boolean bmdSeen(Context ctx, String guid) {

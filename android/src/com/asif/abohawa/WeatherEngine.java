@@ -645,9 +645,9 @@ public class WeatherEngine {
                 +"&client_secret="+URLEncoder.encode(secret,"UTF-8");
             String body=httpGet(url); // no retry: each poll costs 10 accesses
             String kind=lightningErrorKind(body);
-            if("ok".equals(kind)) pr.edit().putString("xweatherStatus","ok").apply();
+            if("ok".equals(kind)) pr.edit().putString("xweatherStatus","ok").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             else if("401".equals(kind)||"429".equals(kind))
-                pr.edit().putString("xweatherStatus",kind).apply();
+                pr.edit().putString("xweatherStatus",kind).putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             double[] hit=parseLightningClosest(body,now);
             if(hit==null) return null;
             return new Alert("lightning",3,
@@ -659,9 +659,9 @@ public class WeatherEngine {
             try{
                 String m=e.getMessage()==null?"":e.getMessage();
                 if(m.contains("401")||m.contains("403"))
-                    p(ctx).edit().putString("xweatherStatus","401").apply();
+                    p(ctx).edit().putString("xweatherStatus","401").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
                 else if(m.contains("429"))
-                    p(ctx).edit().putString("xweatherStatus","429").apply();
+                    p(ctx).edit().putString("xweatherStatus","429").putLong("xweatherStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e2){}
             return null;
         }
@@ -1491,7 +1491,7 @@ public class WeatherEngine {
             }catch(Exception e){}
         }
         if(!googleAllowAndCount(ctx,pr,"googleWeatherCalls")){
-            pr.edit().putString("googleStatus","cap").apply();
+            pr.edit().putString("googleStatus","cap").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return false; // capped: other sky votes still run
         }
         try{
@@ -1513,7 +1513,7 @@ public class WeatherEngine {
             JSONObject cond=root.optJSONObject("weatherCondition");
             String type=cond!=null?cond.optString("type",""):"";
             if(googleFogFlag(type,row[1])) row[2]=1;
-            pr.edit().putString("googleStatus","ok")
+            pr.edit().putString("googleStatus","ok").putLong("googleStatusAt",System.currentTimeMillis())
                 .putLong("googleVoteAt",now)
                 .putFloat("googleVoteLat",(float)lat)
                 .putFloat("googleVoteLon",(float)lon)
@@ -1523,7 +1523,7 @@ public class WeatherEngine {
         }catch(Exception e){
             String m=e.getMessage()==null?"":e.getMessage();
             String st=m.startsWith("HTTP ")?m.substring(5):"error";
-            pr.edit().putString("googleStatus",st).apply();
+            pr.edit().putString("googleStatus",st).putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return false;
         }
     }
@@ -1632,7 +1632,7 @@ public class WeatherEngine {
     // a sudden change at the old place.
     static void resetWeatherState(SharedPreferences pr,SharedPreferences.Editor ed){
         ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
-          .remove("lastPrecip").remove("stableCode").remove("stableAt").remove("lastAqi").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
+          .remove("lastPrecip").remove("stableCode").remove("stableAt").remove("lastAqi").remove("lastAqiAt").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
         for(String k:pr.getAll().keySet())
             if(k.startsWith("alert_")||k.startsWith("alertsev_")
                ||k.startsWith("serverAlert_")) ed.remove(k);
@@ -1672,7 +1672,8 @@ public class WeatherEngine {
             .putFloat("locAccuracy",loc.hasAccuracy()?loc.getAccuracy():-1f)
             .putLong("locTime",loc.getTime()>0?loc.getTime():System.currentTimeMillis())
             .putBoolean("manualPlace",false);
-        if(far) resetWeatherState(pr,ed);
+        if(far){ resetWeatherState(pr,ed);
+            ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
         ed.apply();
         if(far) Outage.journalAdd(ctx,"place","",0,"",
             "location place changed");
@@ -1703,7 +1704,8 @@ public class WeatherEngine {
             .putFloat("locAccuracy",-1f)
             .putLong("locTime",System.currentTimeMillis())
             .putBoolean("manualPlace",true);
-        if(far) resetWeatherState(pr,ed);
+        if(far){ resetWeatherState(pr,ed);
+            ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
         ed.apply();
         Outage.journalAdd(ctx,"place","",0,"",
             "manual place: "+place);
@@ -2134,20 +2136,20 @@ public class WeatherEngine {
                 double[] best=null;
                 for(double[] st:stations.values())
                     if((st[2]>=0||st[3]>=0)&&(best==null||st[0]<best[0])) best=st;
-                if(best==null){ pr.edit().putString("bmdStatus","nodata").apply(); return; }
+                if(best==null){ pr.edit().putString("bmdStatus","nodata").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); return; }
                 if(best[3]>=0) src[0][0]=cloudCode(0,best[3]);
                 src[0][1]=best[2];
                 if((best[2]>=0&&best[2]<1000)||best[4]==1) src[0][2]=1;
                 bmdFreshNear[0]=best[0]<=40000
                     &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
-                pr.edit().putString("bmdStatus","ok").apply();
-            }catch(Exception e){ pr.edit().putString("bmdStatus","error").apply(); }
+                pr.edit().putString("bmdStatus","ok").putLong("bmdStatusAt",System.currentTimeMillis()).apply();
+            }catch(Exception e){ pr.edit().putString("bmdStatus","error").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); }
         }});
         th[1]=new Thread(new Runnable(){public void run(){
             String key=SecretStore.get(pr,"weatherApiKey");
             if(key==null||key.length()<8) return;
             if(!ledgerAllowAndCount(ctx,"weatherapi")){
-                pr.edit().putString("weatherApiStatus","cap").apply();
+                pr.edit().putString("weatherApiStatus","cap").putLong("weatherApiStatusAt",System.currentTimeMillis()).apply();
                 return; // capped: BMD/OpenWeather/Google/main still vote
             }
             try{
@@ -2158,17 +2160,17 @@ public class WeatherEngine {
                 if(!cur.isNull("cloud")) src[1][0]=cloudCode(0,cur.optDouble("cloud",-1));
                 if(!cur.isNull("vis_km")) src[1][1]=cur.optDouble("vis_km",-1)*1000;
                 if(src[1][1]>=0&&src[1][1]<1000) src[1][2]=1;
-                pr.edit().putString("weatherApiStatus","ok").apply();
+                pr.edit().putString("weatherApiStatus","ok").putLong("weatherApiStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){
                 String m=e.getMessage()==null?"":e.getMessage();
-                pr.edit().putString("weatherApiStatus",m.startsWith("HTTP ")?m.substring(5):"error").apply();
+                pr.edit().putString("weatherApiStatus",m.startsWith("HTTP ")?m.substring(5):"error").putLong("weatherApiStatusAt",System.currentTimeMillis()).apply();
             }
         }});
         th[2]=new Thread(new Runnable(){public void run(){
             String key=SecretStore.get(pr,"openWeatherKey");
             if(key==null||key.length()<8) return;
             if(!ledgerAllowAndCount(ctx,"openweather")){
-                pr.edit().putString("openWeatherStatus","cap").apply();
+                pr.edit().putString("openWeatherStatus","cap").putLong("openWeatherStatusAt",System.currentTimeMillis()).apply();
                 return; // capped: BMD/WeatherAPI/Google/main still vote
             }
             try{
@@ -2181,10 +2183,10 @@ public class WeatherEngine {
                     src[2][0]=cloudCode(0,clouds.optDouble("all",-1));
                 if(!root.isNull("visibility")) src[2][1]=root.optDouble("visibility",-1);
                 if(src[2][1]>=0&&src[2][1]<1000) src[2][2]=1;
-                pr.edit().putString("openWeatherStatus","ok").apply();
+                pr.edit().putString("openWeatherStatus","ok").putLong("openWeatherStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){
                 String m=e.getMessage()==null?"":e.getMessage();
-                pr.edit().putString("openWeatherStatus",m.startsWith("HTTP ")?m.substring(5):"error").apply();
+                pr.edit().putString("openWeatherStatus",m.startsWith("HTTP ")?m.substring(5):"error").putLong("openWeatherStatusAt",System.currentTimeMillis()).apply();
             }
         }});
         th[3]=new Thread(new Runnable(){public void run(){
@@ -2477,7 +2479,7 @@ public class WeatherEngine {
     }
     private static String finishCheck(Context ctx,boolean background,String r,boolean joined){
         // Offline label in UI: true only when the last fetch really failed.
-        if(!"shadow".equals(r))
+        if(!"shadow".equals(r)&&!"moved".equals(r))
             p(ctx).edit().putBoolean("offline","error".equals(r)).apply();
         if("error".equals(r)&&!joined) offlineEmergency(ctx);
         // Always keep the net-return job armed when offline (it is a
@@ -2487,6 +2489,7 @@ public class WeatherEngine {
         if(background){
             String result="alert".equals(r)?"Alert sent"
                 :"shadow".equals(r)?"OK, server primary (shadow)"
+                :"moved".equals(r)?"Place changed, rechecking"
                 :"ok".equals(r)?"OK, no sudden change"
                 :"noloc".equals(r)?"Location not set yet"
                 :"alert_failed".equals(r)?"Alert could not be shown (notification permission?)"
@@ -2503,6 +2506,9 @@ public class WeatherEngine {
         double lat=pr.getFloat("lat",0);
         double lon=pr.getFloat("lon",0);
         if(!validLatLon(lat,lon)) return "noloc";
+        // v4.13 M4: place generation; a far move during the
+        // long fetch must not let old-place writes land.
+        final long placeGen0=pr.getLong("placeGen",0);
         String place=pr.getString("place","");
         if(place==null||place.length()==0||place.matches(".*[\u0980-\u09FF].*")){
             String dist=nearestDistrict(lat,lon);
@@ -2630,6 +2636,7 @@ public class WeatherEngine {
             // Stable status: Fog<->Cloudy small flips hold 30 minutes so the
             // pill does not jump back and forth. Big changes (rain/storm)
             // are never held.
+            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             if(code==45||code<=3){
                 int stable=pr.getInt("stableCode",-999);
                 long stableAt=pr.getLong("stableAt",0);
@@ -2738,6 +2745,10 @@ public class WeatherEngine {
             joinUntil(aqiThread,Math.min(deadline,System.currentTimeMillis()+1000));
             int aqi=aqiBox[0]; double pm25=pmBox[0];
             // A failed AQI fetch must not erase the baseline (false alerts).
+            // v4.13 M13: AQI age travels with the value; a
+            // fallback lastAqi is never re-stamped as fresh.
+            long aqiAt=aqi>=0?System.currentTimeMillis()
+                :pr.getLong("lastAqiAt",0);
             if(aqi<0) aqi=pr.getInt("lastAqi",-1);
             if(pm25<0) pm25=pr.getFloat("lastPm25",-1);
 
@@ -2761,6 +2772,7 @@ public class WeatherEngine {
                 rainProbNext,minutelyProbNext,gustNext);
             // Barometer weak hint: cadence risk only, never an alert.
             if(riskLvl<1&&pr.getBoolean("pressureDropHint",false)) riskLvl=1;
+            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             pr.edit().putInt("riskLevel",riskLvl)
                 .putLong("riskUntil",riskLvl>0?System.currentTimeMillis()+60*60*1000L:0)
                 .apply();
@@ -2873,7 +2885,7 @@ public class WeatherEngine {
             ui.put("gust",gust); ui.put("windDir",cur.optDouble("wind_direction_10m",0));
             ui.put("humidity",cur.optDouble("relative_humidity_2m",0));
             ui.put("pressure",cur.optDouble("pressure_msl",0));
-            ui.put("precip",precip); ui.put("cloudCover",cloudCover); ui.put("aqi",aqi); ui.put("pm25",pm25);
+            ui.put("precip",precip); ui.put("cloudCover",cloudCover); ui.put("aqi",aqi); ui.put("pm25",pm25); ui.put("aqiAt",aqiAt);
             ui.put("updated",updated); ui.put("curTime",curTime);
             boolean emergNow=isThunder(code)||thunderNext||code==65||code==82
                 ||gustNext>=40||Math.abs(tempIn3h-temp)>=6.0;
@@ -2936,11 +2948,13 @@ public class WeatherEngine {
                 ud.put(o);
             }
             ui.put("daily",ud);
+            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             // UI data always updates; baseline+dedupe only when any alert
             // was actually delivered (else retry next check).
             pr.edit().putString("uiData",ui.toString())
               .putInt("uiCode",code).putInt("uiIsDay",effIsDay).apply();
             boolean delivered=true;
+            boolean heldStored=false;
             if(!fresh.isEmpty()){
                 StringBuilder body=new StringBuilder();
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
@@ -2954,10 +2968,21 @@ public class WeatherEngine {
                 delivered=mayBuzz?notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0):false;
                 if(!delivered){
                     int maxSev=1; for(Alert a:fresh) if(a.sev>maxSev) maxSev=a.sev;
-                    PendingAlerts.storeLocal(ctx,
+                    // v4.13 H6: held (screen off + sound OFF) is
+                    // NOT delivered. Queue carries keys; dedupe
+                    // burns only on confirmed flush delivery.
+                    StringBuilder lk=new StringBuilder();
+                    for(Alert a:fresh){
+                        if(lk.length()>0) lk.append(",");
+                        lk.append(a.key).append(":").append(a.sev);
+                    }
+                    heldStored=!mayBuzz&&PendingAlerts.storeLocal(ctx,
                         anyEmerg?"Emergency":"Weather suddenly changed",
-                        body.toString(),maxSev,nid,!mayBuzz);
-                    if(!mayBuzz) delivered=true;
+                        body.toString(),maxSev,nid,true,lk.toString());
+                    if(!mayBuzz&&!heldStored)
+                        PendingAlerts.storeLocal(ctx,
+                            anyEmerg?"Emergency":"Weather suddenly changed",
+                            body.toString(),maxSev,nid,false);
                 }
                 // Local emergency (sev 3, already deduped above:
                 // server-suppressed and repeat alerts never reach
@@ -2973,18 +2998,19 @@ public class WeatherEngine {
                     catch(Exception ignored){}
                 }
             }
-            if(delivered){
+            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
+            if(delivered||heldStored){
                 SharedPreferences.Editor ed=pr.edit();
                 ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
                   .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
-                  .putInt("lastAqi",aqi).putFloat("lastPm25",(float)pm25)
+                  .putInt("lastAqi",aqi).putLong("lastAqiAt",aqiAt).putFloat("lastPm25",(float)pm25)
                   .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
-                for(Alert a:fresh){
+                if(delivered) for(Alert a:fresh){
                     ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
                     if("rain_start".equals(a.key)) ed.putLong("proofPendingRainAt",now);
                     if("thunder".equals(a.key)) ed.putLong("proofPendingThunderAt",now);
                 }
-                if(!fresh.isEmpty()){
+                if(delivered&&!fresh.isEmpty()){
                     StringBuilder lt=new StringBuilder();
                     for(Alert a:fresh){ if(lt.length()>0)lt.append("\n"); lt.append(a.text); }
                     ed.putLong("lastAlertAt",now).putString("lastAlertText",lt.toString());
@@ -3006,7 +3032,8 @@ public class WeatherEngine {
                 }
                 ed.apply();
             }
-            if(!fresh.isEmpty()) return delivered?"alert":"alert_failed";
+            if(!fresh.isEmpty())
+                return (delivered||heldStored)?"alert":"alert_failed";
             return "ok";
         }catch(Exception e){
             p(ctx).edit().putString("lastError",String.valueOf(e)).putLong("lastErrorAt",System.currentTimeMillis()).apply();

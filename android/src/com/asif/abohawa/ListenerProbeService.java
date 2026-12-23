@@ -435,6 +435,20 @@ public class ListenerProbeService extends NotificationListenerService {
     }
 
     private volatile boolean prefetching = false;
+    private volatile boolean heldFlushing = false;
+    // v4.13 M8: held flush does JSON + synchronous commit under
+    // SHOW_LOCK; never on the main (heartbeat) thread.
+    private void flushHeldAsync(final Context app) {
+        if (heldFlushing) return;
+        heldFlushing = true;
+        new Thread(new Runnable() { public void run() {
+            try {
+                PendingAlerts.flushLocal(app,
+                    System.currentTimeMillis(), false);
+            } catch (Throwable ignored) {
+            } finally { heldFlushing = false; }
+        }}).start();
+    }
     private void maybePrefetch(final Context app) {
         try {
             if (!prefs(app).getBoolean("sysPrefetch", true)) return; // OFF absolute
@@ -444,15 +458,17 @@ public class ListenerProbeService extends NotificationListenerService {
             boolean interactive = pm != null && pm.isInteractive();
             SharedPreferences pr = prefs(app);
             long now = System.currentTimeMillis();
-            // Held entries past MAX_HOLD buzz even screen-off
-            // (local only, cheap, no network).
-            PendingAlerts.flushLocal(app, now, false);
             long interval = prefetchIntervalMs(lowBattery(app),
                 pr.getInt("prefetchFailStreak", 0), currentRisk(pr),
                 EmergencyCoordinator.isWindowOpen(app));
             if (!shouldPrefetch(pr.getLong("prefetchAt", 0), now,
-                    interval, interactive)) return;
-            if (ServerWatch.isServerDown(app)) return;
+                    interval, interactive)
+                    || ServerWatch.isServerDown(app)) {
+                // Held entries past MAX_HOLD buzz even screen-off
+                // (local only, no network), off the main thread.
+                flushHeldAsync(app);
+                return;
+            }
             prefetching = true;
             pr.edit().putLong("prefetchAt", now).apply();
             new Thread(new Runnable() { public void run() {
@@ -470,6 +486,9 @@ public class ListenerProbeService extends NotificationListenerService {
                     }
                 } catch (Exception ignored) { wl = null; }
                 try {
+                    // Order preserved: held flush before fetch.
+                    PendingAlerts.flushLocal(app,
+                        System.currentTimeMillis(), false);
                     boolean ok = PendingAlerts.prefetch(app);
                     SharedPreferences pr2 = prefs(app);
                     pr2.edit()
@@ -501,6 +520,19 @@ public class ListenerProbeService extends NotificationListenerService {
                 return;
             SharedPreferences pr = prefs(getApplicationContext());
             String tag = sbn.getTag();
+            // v4.13 M9: companion control display confirmed by
+            // its tag (=controlId): only now mark it seen, with
+            // the stored server ts, never device now.
+            if (tag != null && tag.length() > 0 && tag.equals(
+                    pr.getString("pendingCompanionId", ""))) {
+                pr.edit().putString("lastControlId", tag)
+                    .putLong("lastControlAt",
+                        pr.getLong("pendingCompanionTs",
+                            System.currentTimeMillis()))
+                    .remove("pendingCompanionId")
+                    .remove("pendingCompanionTs")
+                    .remove("pendingCompanionAt").apply();
+            }
             if (tag != null && tag.startsWith("pushtest-"))
                 PushTest.recordShown(getApplicationContext(), tag,
                     System.currentTimeMillis());

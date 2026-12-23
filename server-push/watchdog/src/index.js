@@ -383,7 +383,8 @@ async function ack(req, env) {
   } catch { return Response.json({ ok: false, error: "bad json" }, { status: 400 }); }
   const sync = await kvGet(env, "sync");
   const header = req.headers.get("x-app-secret") || "";
-  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
+  const authed = (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
+    (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
     (sync && sync.token && safeEq(header, sync.token));
   if (!authed)
     return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
@@ -428,6 +429,7 @@ export default {
       const sync = header ? await kvGet(env, "sync") : null;
       const authed = (env.TEST_SECRET &&
           safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
+        (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
         (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
         (sync && sync.token && safeEq(header, sync.token));
       if (!authed)

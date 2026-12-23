@@ -108,7 +108,7 @@ public class PremiumViews {
     // real places and are clipped by the same shading, so a mare on
     // the dark side only shows as faint earthshine. The same face
     // always faces us: no rotation, ever. Only the soft white glow
-    // breathes (~4s), drawn as a RadialGradient each frame - no
+    // breathes with the gallop cycle, drawn as a RadialGradient each frame - no
     // BlurMaskFilter, no shadow layer - and only this view redraws.
     public static class MoonView extends View{
         double illum=1; boolean waxing=true;
@@ -116,6 +116,16 @@ public class PremiumViews {
         float gallop=0f;
         ValueAnimator anim=null;
         Bitmap cache=null; int cacheSize=0;
+        // v4.13 M11: reused draw objects + precomputed grass
+        // params. Same values, same order, same pixels; only
+        // per-frame allocation is removed.
+        final Path grassPath=new Path();
+        final Path clipPath=new Path();
+        final Rect horseSrc=new Rect();
+        final RectF horseDst=new RectF();
+        float[][] grassParams=null;
+        int glowA0=-1, glowA1=-1, glowSize=0;
+        RadialGradient glowShader=null;
         double cacheIllum=-1; boolean cacheWaxing=true;
         final Paint p=paint();
         public MoonView(Context c){ super(c); }
@@ -204,7 +214,7 @@ public class PremiumViews {
         }
 
         // Pure-black galloping horse low in the moon disk, as in the
-        // approved preview: no grass, no extra decoration. Eight-frame
+        // approved preview: no grass, no extra decoration. 12-frame
         // sprite cycle, only while the Salat panel is open
         // (start/stopBreathing), so it never runs in the background.
         Bitmap horseSheet=null;
@@ -222,27 +232,44 @@ public class PremiumViews {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
             float groundY=cy+r*0.62f;
-            float[] tufts={-0.58f,-0.30f,0.08f,0.42f};
-            java.util.Random rnd=new java.util.Random(7);
-            for(int i=0;i<tufts.length;i++){
-                for(int k=0;k<9;k++){
-                    float gx=cx+tufts[i]*r+(rnd.nextFloat()-0.5f)*r*0.18f;
-                    float gh=r*(0.16f+rnd.nextFloat()*0.14f);
-                    float sway=-r*0.11f+(float)Math.sin(ph+rnd.nextFloat()*6.28f)*r*0.08f;
-                    p.setStrokeWidth(r*0.02f);
-                    Path g=new Path();
-                    g.moveTo(gx,groundY);
-                    g.quadTo(gx+sway*0.5f,groundY-gh*0.6f,gx+sway,groundY-gh);
-                    cv.drawPath(g,p);
+            if(grassParams==null){
+                float[] tufts={-0.58f,-0.30f,0.08f,0.42f};
+                grassParams=new float[36][4];
+                java.util.Random rnd=new java.util.Random(7);
+                int n=0;
+                for(int i=0;i<tufts.length;i++){
+                    for(int k=0;k<9;k++){
+                        // Raw values; per-frame math below is the
+                        // exact original expression/order.
+                        grassParams[n][0]=tufts[i];
+                        grassParams[n][1]=rnd.nextFloat();
+                        grassParams[n][2]=rnd.nextFloat();
+                        grassParams[n][3]=rnd.nextFloat();
+                        n++;
+                    }
                 }
+            }
+            p.setStrokeWidth(r*0.02f);
+            for(int i=0;i<grassParams.length;i++){
+                float gx=cx+grassParams[i][0]*r
+                    +(grassParams[i][1]-0.5f)*r*0.18f;
+                float gh=r*(0.16f+grassParams[i][2]*0.14f);
+                float sway=-r*0.11f+(float)Math.sin(
+                    ph+grassParams[i][3]*6.28f)*r*0.08f;
+                grassPath.reset();
+                grassPath.moveTo(gx,groundY);
+                grassPath.quadTo(gx+sway*0.5f,groundY-gh*0.6f,
+                    gx+sway,groundY-gh);
+                cv.drawPath(grassPath,p);
             }
             // Real gallop frames: same horse, legs truly run.
             int frame=(int)(gallop*12)%12;
             int fw=horseSheet.getWidth()/12, fh=horseSheet.getHeight();
             float w=r*2.10f, h=w*fh/fw;
-            Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
-            RectF dst=new RectF(cx-w/2f,cy+r*0.16f-h/2f,
-                                cx+w/2f,cy+r*0.16f+h/2f);
+            horseSrc.set(frame*fw,0,(frame+1)*fw,fh);
+            horseDst.set(cx-w/2f,cy+r*0.16f-h/2f,
+                         cx+w/2f,cy+r*0.16f+h/2f);
+            Rect src=horseSrc; RectF dst=horseDst;
             p.setStyle(Paint.Style.FILL);
             p.setFilterBitmap(true);
             p.setAlpha(255);
@@ -259,11 +286,16 @@ public class PremiumViews {
             float strength=(0.25f+0.75f*(float)illum)*(0.55f+0.45f*glow);
             int a0=(int)(58*strength), a1=(int)(20*strength); // v3.33 slight lift
             p.setStyle(Paint.Style.FILL);
-            p.setShader(new RadialGradient(cx,cy,size*0.5f,
-                new int[]{Color.argb(a0,255,255,255),
-                          Color.argb(a1,255,255,255),
-                          Color.argb(0,255,255,255)},
-                new float[]{0f,0.62f,1f},Shader.TileMode.CLAMP));
+            if(glowShader==null||glowA0!=a0||glowA1!=a1
+                    ||glowSize!=size){
+                glowShader=new RadialGradient(cx,cy,size*0.5f,
+                    new int[]{Color.argb(a0,255,255,255),
+                              Color.argb(a1,255,255,255),
+                              Color.argb(0,255,255,255)},
+                    new float[]{0f,0.62f,1f},Shader.TileMode.CLAMP);
+                glowA0=a0; glowA1=a1; glowSize=size;
+            }
+            p.setShader(glowShader);
             cv.drawCircle(cx,cy,size*0.5f,p);
             p.setShader(null);
             if(cache==null||cacheSize!=size
@@ -276,9 +308,9 @@ public class PremiumViews {
             p.setFilterBitmap(true);
             cv.drawBitmap(cache,cx-size/2f,cy-size/2f,p);
             cv.save();
-            Path clip=new Path();
-            clip.addCircle(cx,cy,size*0.41f,Path.Direction.CW);
-            cv.clipPath(clip);
+            clipPath.reset();
+            clipPath.addCircle(cx,cy,size*0.41f,Path.Direction.CW);
+            cv.clipPath(clipPath);
             drawHorse(cv,cx,cy,size*0.41f);
             cv.restore();
         }
