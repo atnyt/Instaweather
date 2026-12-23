@@ -215,8 +215,7 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            // Sparse premium black grass tufts on a straight ground
-            // line under the horse, swaying with the gallop.
+            // Realistic grass clusters, swaying left, slow.
             float ph=gallop*(float)(Math.PI*2);
             p.setShader(null);
             p.setColor(0xFF000000);
@@ -224,16 +223,16 @@ public class PremiumViews {
             p.setStrokeCap(Paint.Cap.ROUND);
             float groundY=cy+r*0.62f;
             float[] tufts={-0.58f,-0.30f,0.08f,0.42f};
+            java.util.Random rnd=new java.util.Random(7);
             for(int i=0;i<tufts.length;i++){
-                float gx=cx+tufts[i]*r;
-                for(int k=-4;k<=4;k++){
-                    float sway=-r*0.06f+(float)Math.sin(ph+i*0.9+k*0.7)*r*0.045f;
-                    float gh=r*(0.22f+0.03f*Math.abs(k));
-                    p.setStrokeWidth(r*0.028f);
+                for(int k=0;k<9;k++){
+                    float gx=cx+tufts[i]*r+(rnd.nextFloat()-0.5f)*r*0.18f;
+                    float gh=r*(0.16f+rnd.nextFloat()*0.14f);
+                    float sway=-r*0.11f+(float)Math.sin(ph+rnd.nextFloat()*6.28f)*r*0.08f;
+                    p.setStrokeWidth(r*0.02f);
                     Path g=new Path();
-                    g.moveTo(gx+k*r*0.03f,groundY);
-                    g.quadTo(gx+k*r*0.05f+sway*0.4f,groundY-gh*0.6f,
-                             gx+k*r*0.07f+sway,groundY-gh);
+                    g.moveTo(gx,groundY);
+                    g.quadTo(gx+sway*0.5f,groundY-gh*0.6f,gx+sway,groundY-gh);
                     cv.drawPath(g,p);
                 }
             }
