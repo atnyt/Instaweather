@@ -239,7 +239,7 @@ public class PremiumViews {
             // Real gallop frames: same horse, legs truly run.
             int frame=(int)(gallop*12)%12;
             int fw=horseSheet.getWidth()/12, fh=horseSheet.getHeight();
-            float w=r*1.58f, h=w*fh/fw;
+            float w=r*2.10f, h=w*fh/fw;
             Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
             RectF dst=new RectF(cx-w/2f,cy+r*0.16f-h/2f,
                                 cx+w/2f,cy+r*0.16f+h/2f);
