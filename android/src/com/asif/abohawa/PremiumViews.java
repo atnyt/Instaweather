@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(1600); // slow natural gallop cycle
+            anim.setDuration(900); // smooth gallop bob cycle
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
@@ -214,25 +214,23 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            float pos=gallop*8f;
-            int frame=(int)pos%8;
-            int next=(frame+1)%8;
-            float mix=pos-(int)pos;
-            int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
-            float w=r*1.58f, h=w*fh/fw;
-            float bob=(float)Math.sin(gallop*Math.PI*4)*r*0.015f;
-            RectF dst=new RectF(cx-w/2f,cy+r*0.20f-h/2f+bob,
-                                cx+w/2f,cy+r*0.20f+h/2f+bob);
+            // One single horse design, never changes shape. Living
+            // gallop feel from body bob + slight rock + forward surge,
+            // all on one smooth cycle. No frame jump, no ghost.
+            float ph=gallop*(float)(Math.PI*2);
+            float bob=(float)Math.sin(ph*2)*r*0.045f;
+            float surge=(float)Math.sin(ph)*r*0.03f;
+            float rock=(float)Math.sin(ph*2+0.6)*2.2f;
+            float w=r*1.58f, h=w*horseSheet.getHeight()/horseSheet.getWidth();
+            float hx=cx+surge, hy=cy+r*0.20f+bob;
+            RectF dst=new RectF(hx-w/2f,hy-h/2f,hx+w/2f,hy+h/2f);
             p.setShader(null);
             p.setFilterBitmap(true);
             p.setAlpha(255);
-            cv.drawBitmap(horseSheet,
-                new Rect(frame*fw,0,(frame+1)*fw,fh),dst,p);
-            // crossfade into the next pose so legs never jump
-            p.setAlpha((int)(mix*255));
-            cv.drawBitmap(horseSheet,
-                new Rect(next*fw,0,(next+1)*fw,fh),dst,p);
-            p.setAlpha(255);
+            cv.save();
+            cv.rotate(rock,hx,hy);
+            cv.drawBitmap(horseSheet,null,dst,p);
+            cv.restore();
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
