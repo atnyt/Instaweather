@@ -367,9 +367,8 @@ async function check(env, simulate) {
 }
 
 // POST /ack: app confirms a control push. Auth x-app-secret must
-// equal the device token: env DEVICE_TOKEN if set on this worker,
-// otherwise (or after rotation) the token stored by main /sync in
-// shared D1. Unknown/simulated/stale controlId is ignored with 200
+// equal APP_SECRET (v4.14; device token is never auth).
+// Unknown/simulated/stale controlId is ignored with 200
 // so the app does not retry and real state is never faked.
 async function ack(req, env) {
   if (req.method !== "POST")
@@ -381,11 +380,8 @@ async function ack(req, env) {
       return Response.json({ ok: false, error: "too large" }, { status: 413 });
     body = JSON.parse(text);
   } catch { return Response.json({ ok: false, error: "bad json" }, { status: 400 }); }
-  const sync = await kvGet(env, "sync");
   const header = req.headers.get("x-app-secret") || "";
-  const authed = (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
-    (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
-    (sync && sync.token && safeEq(header, sync.token));
+  const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
   if (!authed)
     return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
   const controlId = typeof body.controlId === "string" ? body.controlId : "";
@@ -426,12 +422,9 @@ export default {
       // Public shape minimal; detail behind x-test-secret or
       // x-app-secret = device token (same auth as /ack).
       const header = req.headers.get("x-app-secret") || "";
-      const sync = header ? await kvGet(env, "sync") : null;
       const authed = (env.TEST_SECRET &&
           safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
-        (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
-        (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
-        (sync && sync.token && safeEq(header, sync.token));
+        !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
       if (!authed)
         return Response.json({ ok: true, down: st ? !!st.down : null });
       // Auth-only diagnostics (v3.87): state/epoch/last handover

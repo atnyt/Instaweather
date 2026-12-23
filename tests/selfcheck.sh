@@ -778,4 +778,15 @@ grep -qF 'validateBmdCapPure' android/src/com/asif/abohawa/Outage.java || { echo
 node --check server-push/worker/src/index.js || { echo "FAIL v4.13 worker syntax"; exit 1; }
 node --check server-push/watchdog/src/index.js || { echo "FAIL v4.13 watchdog syntax"; exit 1; }
 echo "PASS v4.13 remaining audit items"
+# v4.14 token-auth removal: APP_SECRET only, token never auth
+if grep -rq 'old token auth' android/src/; then echo "FAIL v4.14 old token wording"; exit 1; fi
+if grep -qF 'return token == null' android/src/com/asif/abohawa/PushReceiver.java; then echo "FAIL v4.14 token fallback"; exit 1; fi
+for f in server-push/worker/src/index.js server-push/watchdog/src/index.js; do
+  if grep -qF 'safeEq(header, env.DEVICE_TOKEN)' "$f"; then echo "FAIL v4.14 DEVICE_TOKEN auth $f"; exit 1; fi
+  if grep -qF 'safeEq(header, stored.token)' "$f"; then echo "FAIL v4.14 stored token auth $f"; exit 1; fi
+  if grep -qF 'safeEq(header, sync.token)' "$f"; then echo "FAIL v4.14 sync token auth $f"; exit 1; fi
+  grep -qF 'env.APP_SECRET && safeEq(header, env.APP_SECRET)' "$f" || { echo "FAIL v4.14 APP_SECRET auth $f"; exit 1; }
+done
+grep -qF 'env.DEVICE_TOKEN' server-push/worker/src/index.js || { echo "FAIL v4.14 DEVICE_TOKEN FCM fallback removed"; exit 1; }
+echo "PASS v4.14 token-auth removal"
 echo ALL_SELFCHECKS_OK

@@ -36,17 +36,14 @@
 //                    {controlId, ts, title, body} reuses that exact
 //                    control (watchdog fallback/resend); simulate:true
 //                    sends without writing any control state.
-//   POST /ack        header x-app-secret == device token (env
-//                    DEVICE_TOKEN or stored sync token), JSON
+//   POST /ack        header x-app-secret must equal APP_SECRET, JSON
 //                    {controlId, type, ts} -> marks control acked.
 //                    Unknown/simulated controlId: 200 ignored.
-//   POST /sync       header x-app-secret must equal the current device
-//                    token (env DEVICE_TOKEN or the stored token).
+//   POST /sync       header x-app-secret must equal APP_SECRET.
 //                    Body JSON: {lat, lon, name, token,
 //                    route:{lat,lon,name} | null, departure}
-//                    departure = epoch ms or ISO string. On token
-//                    rotation the app sends the OLD token in the
-//                    header and the NEW token in the body.
+//                    departure = epoch ms or ISO string. The FCM
+//                    token in the body is only the delivery address.
 //                    v3.87 adds (all optional, v3.86 body unchanged):
 //                    places:[{id,name,lat,lon}] (dual saved places,
 //                    max 2; aliases dualPlaces/savedPlaces),
@@ -1002,16 +999,11 @@ async function maybeRepushPending(env, maxSends) {
 }
 async function deviceAuthed(req, env) {
   const header = req.headers.get("x-app-secret") || "";
-  // v4.13 auth migration: APP_SECRET (set by Asif in the
-  // dashboard, entered by him in the app) is accepted alongside
-  // the legacy token. Token auth is NOT removed until he has
-  // set the secret everywhere and sync/ack are verified.
-  if (env.APP_SECRET && safeEq(header, env.APP_SECRET)) return true;
-  const stored = await cacheGet("sync");
-  return (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
-    (stored && stored.token && safeEq(header, stored.token));
+  // v4.14: APP_SECRET only (set by Asif in both workers and in
+  // the app Safe field). The device token is never auth.
+  return !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
 }
-// POST /pending: app-open flush source. Auth = device token.
+// POST /pending: app-open flush source. Auth = APP_SECRET.
 async function pendingList(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env)))
@@ -1187,8 +1179,7 @@ async function materializePushTest(env) {
 }
 
 // POST /ack: app confirms a control push. Auth x-app-secret must
-// equal the device token (env DEVICE_TOKEN or stored sync token,
-// same token check as /sync). Unknown/simulated/stale controlId is
+// equal APP_SECRET (same check as /sync). Unknown/simulated/stale controlId is
 // ignored with 200 so the app does not retry and real state is
 // never faked; duplicate ack keeps the first ackedAt.
 async function ack(req, env) {
@@ -1199,11 +1190,8 @@ async function ack(req, env) {
     if (text.length > 2048) return json({ ok: false, error: "too large" }, 413);
     body = JSON.parse(text);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
-  const authed = (env.APP_SECRET && safeEq(header, env.APP_SECRET)) ||
-    (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
-    (stored && stored.token && safeEq(header, stored.token));
+  const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   // Alert ack (v3.54 pending): app showed this alert, drop it
   // from the pending store. Same auth as control ack.
@@ -1297,11 +1285,10 @@ async function sync(req, env) {
   } catch { return json({ ok: false, error: "bad json" }, 400); }
   const stored = await cacheGet("sync");
   const header = req.headers.get("x-app-secret") || "";
-  // Token-as-auth: header must match env DEVICE_TOKEN or stored token.
-  // (No shared secret in the APK — anything embedded is extractable.)
-  const authed = (env.DEVICE_TOKEN && safeEq(header, env.DEVICE_TOKEN)) ||
-    (stored && stored.token && safeEq(header, stored.token)) ||
-    (env.APP_SECRET && safeEq(header, env.APP_SECRET));
+  // v4.14: APP_SECRET only. No secret is embedded in the APK;
+  // Asif pastes his own in Safe. DEVICE_TOKEN/stored token are
+  // only the FCM delivery address, never auth.
+  const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
   if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   const prev = stored || {};
 
@@ -1383,8 +1370,7 @@ async function sync(req, env) {
         const hr = await handover(new Request(
           "https://instaweather.invalid/handover",
           { method: "POST",
-            headers: { "x-app-secret":
-              (typeof body.token === "string" && body.token) || header },
+            headers: { "x-app-secret": header },
             body: JSON.stringify({ ...body, epoch: jEpoch }) }), env);
         const hj = await hr.json().catch(() => null);
         if (hj && hj.ok) journalAckEpoch = jEpoch;

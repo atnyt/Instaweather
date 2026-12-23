@@ -2627,7 +2627,7 @@ public class MainActivity extends Activity{
     String appSecretStatusText(){
         return SecretStore.get(pr,"appSecret").length()>=16
             ? "Server secret: set on this phone (same APP_SECRET must be in both Cloudflare workers)"
-            : "Server secret: not set (old token auth still works)";
+            : "Server secret: not set (server sync will not work)";
     }
     void showAppSecretDialog(final TextView status){
         final EditText input=new EditText(this);
@@ -2642,7 +2642,7 @@ public class MainActivity extends Activity{
         input.setPadding(dp(16),dp(12),dp(16),dp(12));
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle("Server secret");
-        b.setMessage("First set the same APP_SECRET secret in both Cloudflare workers (instaweather-push and instaweather-watchdog), then paste it here. Until then leave this empty: old token auth keeps working. Never send the secret in chat.");
+        b.setMessage("The same APP_SECRET secret must be set in both Cloudflare workers (instaweather-push and instaweather-watchdog) and pasted here. Without it server sync will not work. Never send the secret in chat.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"appSecret","Server secret",
             new Runnable(){public void run(){ SecretStore.remove(pr,"appSecret"); status.setText(appSecretStatusText()); showPopup("Server secret removed"); PushReceiver.syncAsync(MainActivity.this,true,false); }},holder));

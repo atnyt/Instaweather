@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.13 remaining audit fix, design/sound same.",
- "versionCode": 133,
- "versionName": "4.13"
+ "notes": "v4.14 server secret auth only, design/sound same.",
+ "versionCode": 134,
+ "versionName": "4.14"
 }

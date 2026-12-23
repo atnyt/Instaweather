@@ -53,17 +53,17 @@ public class PushReceiver extends BroadcastReceiver {
     public static final String WATCHDOG_ACK_URL =
         "https://instaweather-watchdog.pallobhasan62.workers.dev/ack";
     static final long SERVER_DEDUPE_MS = 2*3600*1000L;
-    // v4.13 auth migration prep: if Asif has entered his own
-    // server secret in Safe > Server, send that as x-app-secret;
-    // the FCM token then travels only as the delivery address in
-    // the /sync body. No secret entered = old token auth, so
-    // nothing breaks before he sets APP_SECRET in Cloudflare.
+    // v4.14: x-app-secret is ONLY Asif's own server secret from
+    // Safe > Server (same APP_SECRET in both Cloudflare workers).
+    // The FCM token is never auth; it travels only as the delivery
+    // address in the /sync body. No secret entered = empty header,
+    // server calls fail closed until he pastes it in Safe.
     static String authHeader(Context ctx, String token) {
         try {
             String s = SecretStore.get(prefs(ctx), "appSecret");
             if (s != null && s.length() >= 16) return s;
         } catch (Exception ignored) {}
-        return token == null ? "" : token;
+        return "";
     }
     static final long SYNC_THROTTLE_MS = 10*60*1000L;
 
