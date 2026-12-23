@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v3.89 Server push delayed test: Test page 2/10/30 min, cancel, due/sent/received delay PASS-LATE-FAIL. Test only, container limit same. Sob phone default, app volume baray na.",
- "versionCode": 109,
- "versionName": "3.89"
+ "notes": "v3.90 Salat moon 2x boro, vitore pure black ghora jibonto douray, shudhu Salat panel khola thakle. Background e charge khay na.",
+ "versionCode": 110,
+ "versionName": "3.90"
 }

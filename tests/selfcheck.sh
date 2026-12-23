@@ -44,7 +44,7 @@ echo "PASS radar wiring present"
 # Moon v3.28 wiring: compact view in Salat line, breathing start/stop
 # paths, background full/new check, no blur/shadow-layer glow.
 for pat in 'MoonView' 'moonView.startBreathing()' 'moonView.stopBreathing()' \
-           'setAutoSizeTextTypeUniformWithConfiguration' 'dp(26),dp(26)'; do
+           'setAutoSizeTextTypeUniformWithConfiguration' 'dp(52),dp(52)'; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL moon wiring missing in MainActivity: $pat"; exit 1; }
 done
@@ -738,4 +738,8 @@ echo "PASS v3.88 watchdog notification companion"
 for pat in 'push-test-delayed' 'materializePushTest' 'push_test'; do grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v3.89 worker $pat"; exit 1; }; done
 for pat in 'class PushTest' 'Server push test' 'push_test'; do grep -rqF "$pat" android/src/ || { echo "FAIL v3.89 app $pat"; exit 1; }; done
 echo "PASS v3.89 server push delayed test"
+# v3.90 Salat moon horse gallop
+for pat in 'HorseSprite' 'drawHorse' 'gallop'; do grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.90 $pat"; exit 1; }; done
+[ -f android/src/com/asif/abohawa/HorseSprite.java ] || { echo "FAIL v3.90 sprite"; exit 1; }
+echo "PASS v3.90 salat moon horse"
 echo "ALL_SELFCHECKS_OK"

@@ -113,6 +113,7 @@ public class PremiumViews {
     public static class MoonView extends View{
         double illum=1; boolean waxing=true;
         float glow=0.5f;
+        float gallop=0f;
         ValueAnimator anim=null;
         Bitmap cache=null; int cacheSize=0;
         double cacheIllum=-1; boolean cacheWaxing=true;
@@ -126,12 +127,12 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(2000); // 2s up + 2s down = ~4s breath
-            anim.setRepeatMode(ValueAnimator.REVERSE);
+            anim.setDuration(640); // one full gallop cycle; glow breathes from it
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
-                    glow=(Float)a.getAnimatedValue();
+                    gallop=(Float)a.getAnimatedValue();
+                    glow=0.5f+0.5f*(float)Math.sin(gallop*Math.PI*0.64);
                     invalidate(0,0,getWidth(),getHeight()); // moon rect only
                 }});
             anim.start();
@@ -200,6 +201,30 @@ public class PremiumViews {
             if(small!=big) big.recycle();
             return small;
         }
+
+        // Pure-black galloping horse low in the moon disk, as in the
+        // approved preview: no grass, no extra decoration. Eight-frame
+        // sprite cycle, only while the Salat panel is open
+        // (start/stopBreathing), so it never runs in the background.
+        Bitmap horseSheet=null;
+        void drawHorse(Canvas cv,float cx,float cy,float r){
+            if(horseSheet==null){
+                byte[] raw=android.util.Base64.decode(
+                    HorseSprite.b64(),android.util.Base64.DEFAULT);
+                horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
+                if(horseSheet==null) return;
+            }
+            int frame=(int)(gallop*8)%8;
+            int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
+            float w=r*1.58f, h=w*fh/fw;
+            float bob=(float)Math.sin(gallop*Math.PI*4)*r*0.015f;
+            Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
+            RectF dst=new RectF(cx-w/2f,cy+r*0.20f-h/2f+bob,
+                                cx+w/2f,cy+r*0.20f+h/2f+bob);
+            p.setShader(null);
+            p.setFilterBitmap(true);
+            cv.drawBitmap(horseSheet,src,dst,p);
+        }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
             if(w==0||h==0) return;
@@ -226,6 +251,12 @@ public class PremiumViews {
             }
             p.setFilterBitmap(true);
             cv.drawBitmap(cache,cx-size/2f,cy-size/2f,p);
+            cv.save();
+            Path clip=new Path();
+            clip.addCircle(cx,cy,size*0.41f,Path.Direction.CW);
+            cv.clipPath(clip);
+            drawHorse(cv,cx,cy,size*0.41f);
+            cv.restore();
         }
     }
 
@@ -268,6 +299,7 @@ public class PremiumViews {
         public void set(int code,int isDay){ this.code=code; this.isDay=isDay; this.sunset=false; this.sunrise=false; invalidate(); }
         public void setSunset(){ this.sunset=true; this.sunrise=false; invalidate(); }
         public void setSunrise(){ this.sunrise=true; this.sunset=false; invalidate(); }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             // Respect padding: 44dp touch target, only ~18dp visual glyph.
@@ -440,6 +472,7 @@ public class PremiumViews {
             if(mm15<2.50) return 0xFFE8E8E8; // near white: heavy
             return 0xFFFFFFFF;               // pure white: very heavy
         }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float cx=w/2f, cy=h/2f;
@@ -541,6 +574,7 @@ public class PremiumViews {
         final Paint p=paint();
         public TopIconView(Context c,int type){ super(c); this.type=type; }
         public void setTint(int c){ tint=c; invalidate(); }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             // Respect padding: 44dp touch target, only ~18dp visual glyph.
@@ -596,6 +630,7 @@ public class PremiumViews {
         final Paint p=paint();
         public SunArcView(Context c){ super(c); }
         public void set(float f,boolean d){ frac=Math.max(0,Math.min(1,f)); day=d; invalidate(); }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0) return;
             float pad=w*0.08f, base=h*0.82f, top=h*0.16f;
@@ -624,6 +659,7 @@ public class PremiumViews {
         public void set(double lo,double hi,double wMin,double wMax){
             this.lo=lo; this.hi=hi; this.wMin=wMin; this.wMax=wMax; invalidate();
         }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float cy=h/2f, th=Math.max(3f,h*0.42f);
@@ -648,6 +684,7 @@ public class PremiumViews {
         public void setPressure(double hpa){
             frac=(float)Math.max(0,Math.min(1,(hpa-980.0)/60.0)); invalidate();
         }
+
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float sw=Math.max(3f,w*0.055f);
