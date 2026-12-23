@@ -128,6 +128,7 @@ public class PremiumViews {
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
             anim.setDuration(1050); // natural gallop cycle
+            anim.setInterpolator(new android.view.animation.LinearInterpolator()); // nonstop, no pause
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
@@ -214,24 +215,27 @@ public class PremiumViews {
                 horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
                 if(horseSheet==null) return;
             }
-            // Premium black grass along the moon bottom, swaying
-            // with the gallop. Drawn first, horse runs over it.
+            // Sparse premium black grass tufts on a straight ground
+            // line under the horse, swaying with the gallop.
             float ph=gallop*(float)(Math.PI*2);
             p.setShader(null);
             p.setColor(0xFF000000);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
-            for(int i=0;i<26;i++){
-                float t=i/25f;
-                float gx=cx+(t-0.5f)*r*1.55f;
-                float gy=cy+(float)Math.sqrt(Math.max(0f,r*r-(gx-cx)*(gx-cx)))*0.92f;
-                float sway=(float)Math.sin(ph*2+i*0.55)*r*0.035f;
-                float gh=r*(0.16f+0.07f*(float)Math.sin(i*2.3));
-                p.setStrokeWidth(r*0.022f);
-                Path g=new Path();
-                g.moveTo(gx,gy);
-                g.quadTo(gx+sway*0.4f,gy-gh*0.6f,gx+sway,gy-gh);
-                cv.drawPath(g,p);
+            float groundY=cy+r*0.62f;
+            float[] tufts={-0.62f,-0.38f,-0.12f,0.18f,0.44f,0.66f};
+            for(int i=0;i<tufts.length;i++){
+                float gx=cx+tufts[i]*r;
+                for(int k=-1;k<=1;k++){
+                    float sway=(float)Math.sin(ph*2+i*0.8+k)*r*0.03f;
+                    float gh=r*(0.13f+0.03f*Math.abs(k));
+                    p.setStrokeWidth(r*0.02f);
+                    Path g=new Path();
+                    g.moveTo(gx+k*r*0.03f,groundY);
+                    g.quadTo(gx+k*r*0.05f+sway*0.4f,groundY-gh*0.6f,
+                             gx+k*r*0.07f+sway,groundY-gh);
+                    cv.drawPath(g,p);
+                }
             }
             // Real gallop frames: same horse, legs truly run.
             int frame=(int)(gallop*16)%16;
