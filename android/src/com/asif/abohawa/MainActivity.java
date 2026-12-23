@@ -3285,6 +3285,9 @@ public class MainActivity extends Activity{
         final int z=radarZoom;
         new Thread(new Runnable(){public void run(){
             try{
+                if(!WeatherEngine.ledgerAllowAndCount(
+                        MainActivity.this,"rainviewer"))
+                    throw new Exception("RainViewer monthly cap reached");
                 JSONObject root=new JSONObject(WeatherEngine.httpGet(
                     "https://api.rainviewer.com/public/weather-maps.json"));
                 String host=root.optString("host","https://tilecache.rainviewer.com");

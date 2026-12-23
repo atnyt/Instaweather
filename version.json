@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.11 ghora 38dp pray, baki same.",
- "versionCode": 131,
- "versionName": "4.11"
+ "notes": "v4.12 audit bug fix, design/sound same.",
+ "versionCode": 132,
+ "versionName": "4.12"
 }

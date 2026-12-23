@@ -497,7 +497,8 @@ public class AlwaysOnService extends Service {
                     try {
                         if (ServerWatch.isServerDown(app))
                             PendingAlerts.flushLocal(app,
-                                System.currentTimeMillis());
+                                System.currentTimeMillis(),
+                                PendingAlerts.interactive(app));
                         else PendingAlerts.flush(app, "always-on wake");
                     } catch (Exception ignored) {}
                     BgTest.recordLoop(app, didCheck); BgTest.recoverIfExpired(app);

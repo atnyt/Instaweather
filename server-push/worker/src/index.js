@@ -329,8 +329,12 @@ export default {
           let ok = false;
           try { ok = await runCheck(env, fast) !== false; }
           catch (e) {
-            await saveLastRun(Date.now(), { runCheck: "err:" +
-              String(e && e.message || e).slice(0, 80) }, []).catch(() => {});
+            // Do NOT refresh lastrun on error: a persistently
+            // throwing runCheck would mask a dead weather
+            // chain from health/watchdog stale detection.
+            await cachePut("lastrun-error", { at: Date.now(),
+              err: String(e && e.message || e).slice(0, 80) },
+              7 * 24 * 3600).catch(() => {});
           } finally { await releaseRunCheck(lock).catch(() => {}); }
           if (ok) await pingHealth(env);
         }
@@ -593,8 +597,10 @@ async function updateControl(mutator) {
         row = await ENV.DB.prepare("SELECT v, exp FROM kv WHERE k = ?")
           .bind("control-last").first();
       } catch { return { value: null, changed: false }; }
-      const cur = row && !(row.exp && row.exp <= Date.now())
-        ? JSON.parse(row.v) : null;
+      let cur = null;
+      if (row && !(row.exp && row.exp <= Date.now())) {
+        try { cur = JSON.parse(row.v); } catch { cur = null; }
+      }
       const next = mutator(cur ? { ...cur } : null);
       if (!next) return { value: cur, changed: false };
       const exp = Date.now() + 30 * 24 * 3600 * 1000;
@@ -680,8 +686,17 @@ async function alertControl(req, env, down) {
   const hoEpoch = parseEpoch(body.epoch) ??
     ((await cacheGet("handover").catch(() => null)) || {}).epoch;
   let control = null, alreadyAcked = false, alreadySent = false;
+  let staleControl = false;
   await updateControl(cur => {
-    alreadyAcked = false; alreadySent = false;
+    alreadyAcked = false; alreadySent = false; staleControl = false;
+    // A delayed older control of the opposite type must not
+    // overwrite a newer stored control (stale server_down
+    // arriving after server_ok).
+    if (givenTs && cur && cur.ts && givenTs < cur.ts
+        && cur.type !== type
+        && !(givenId && cur.controlId === givenId)) {
+      staleControl = true; control = cur; return null;
+    }
     if (givenId && cur && cur.controlId === givenId && cur.type === type) {
       control = cur;
       if (cur.ackedAt) { alreadyAcked = true; return null; }
@@ -702,6 +717,10 @@ async function alertControl(req, env, down) {
     if (typeof body.body === "string") control.body = body.body.slice(0, 500);
     return control;
   });
+  if (staleControl)
+    return json({ ok: true, stale: true,
+      controlId: control.controlId, type: control.type,
+      ts: control.ts });
   if (!control) return json({ ok: false, error: "state unavailable" }, 503);
   if (alreadyAcked)
     return json({ ok: true, acked: true, controlId: control.controlId,
@@ -785,6 +804,15 @@ async function pendingStore(a) {
     eventId: a.eventId || a.alertId || "", keys: keys.join(","),
     place: a.place || "", placeId: a.placeId || "" };
   if (await pendingInit().catch(() => false)) {
+    // Same event already pending unacked: a retry after FCM
+    // failure must not create another row per check.
+    if (row.eventId) {
+      const dup = await ENV.DB.prepare(
+        "SELECT alertId FROM pending_alerts WHERE eventId = ?" +
+        " AND ackedAt IS NULL AND expiresAt > ? LIMIT 1")
+        .bind(row.eventId, now).first().catch(() => null);
+      if (dup) return true;
+    }
     // Batched: prune expired + insert in one D1 batch (Bug5).
     await ENV.DB.batch([
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
@@ -811,6 +839,8 @@ async function pendingStore(a) {
   }
   // Cache fallback: single kv list, same eviction rule.
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
+  if (row.eventId && list.some(x => x.expiresAt > now
+      && x.eventId === row.eventId && !x.ackedAt)) return true;
   const kept = list.filter(x => x.expiresAt > now && x.alertId !== row.alertId);
   kept.push(row);
   const evict = new Set(pendingEvictIds(kept));
@@ -1075,13 +1105,26 @@ async function pushTestDelayed(req, env) {
     dueAt: recs[0].dueAt, delayMin: recs[0].delayMin });
 }
 async function materializePushTest(env) {
+  // Cron and the 20s DO alarm both call this: one lock winner
+  // only, or the same due test can be sent twice.
+  const lock = await claimLock("pushtest-lock", 120 * 1000)
+    .catch(() => null);
+  if (!lock) return false;
+  try {
   let list = (await cacheGet("push-tests").catch(() => null)) || [];
   if (!Array.isArray(list) || !list.length) return false;
   let changed = false, anyOk = false;
   for (let i = 0; i < list.length; i++) {
     const rec = list[i];
-    if (!rec || rec.status !== "scheduled" || rec.dueAt > Date.now())
+    // Crash after claim leaves "sending": recover after 5 min.
+    const staleSending = rec && rec.status === "sending"
+      && Date.now() - (rec.claimAt || 0) > 5 * 60 * 1000;
+    if (!rec || (rec.status !== "scheduled" && !staleSending)
+        || rec.dueAt > Date.now())
       continue;
+    const sync0 = await cacheGet("sync").catch(() => null);
+    if (!((sync0 && sync0.token) || (env && env.DEVICE_TOKEN)))
+      continue; // no token: do not burn attempts
     const claim = { ...rec, status: "sending",
       attempts: (rec.attempts || 0) + 1, claimAt: Date.now() };
     list[i] = claim; changed = true;
@@ -1116,6 +1159,7 @@ async function materializePushTest(env) {
     await cachePut("push-tests", list, 86400);
   }
   return anyOk;
+  } finally { await releaseLock(lock).catch(() => {}); }
 }
 
 // POST /ack: app confirms a control push. Auth x-app-secret must
@@ -1240,6 +1284,7 @@ async function sync(req, env) {
   // (v3.86 sync must not wipe them); explicit [] clears.
   const placesRaw = body.places ?? body.dualPlaces ?? body.savedPlaces;
   const places = placesRaw === undefined
+      || !Array.isArray(placesRaw)
     ? (Array.isArray(prev.places) ? prev.places : [])
     : (cleanPlaces(placesRaw) || []);
 
@@ -1427,10 +1472,9 @@ async function handover(req, env) {
         String(a.place).trim().toLowerCase()
           .startsWith(p.name.toLowerCase()))) ||
       (a.detail && String(a.detail).trim().toLowerCase()
-          .startsWith(p.name.toLowerCase()))) ||
+          .startsWith(p.name.toLowerCase())) ||
       (validLatLon(aLat, aLon)
-        ? places.find(p => locKeyOf(p.lat, p.lon) ===
-            locKeyOf(aLat, aLon)) : null);
+        && locKeyOf(p.lat, p.lon) === locKeyOf(aLat, aLon)));
     if (match) {
       loc = locKeyOf(match.lat, match.lon);
       placeName = match.name; placeId = match.id;
@@ -1462,9 +1506,13 @@ async function handover(req, env) {
       const sameEvent = (eventId && row.eventId === eventId) ||
         (alertId && row.alertId === alertId);
       const rowKeys = cleanKeys(row.keys || row.key);
+      // Same key+place ack only for a pending created at or
+      // before the journal alert fired (+5 min slack): an old
+      // journal entry must not cancel a fresh pending.
       const sameKeyPlace = (row.sev || 1) <= sev &&
         rowKeys.some(k => keys.includes(k)) &&
-        (!row.placeId || !placeId || row.placeId === placeId);
+        (!row.placeId || !placeId || row.placeId === placeId) &&
+        (row.createdAt || 0) <= firedAt + 5 * 60 * 1000;
       if (!sameEvent && !sameKeyPlace) continue;
       if (await pendingAck(row.alertId).catch(() => false))
         suppressedPending++;
@@ -1718,14 +1766,21 @@ async function runCheck(env, fast) {
 
   // Dedupe: same key inside its window unless severity increased.
   // Windows mirror the app; Cache TTL enforces them (2h default).
+  // Route alerts dedupe per destination+departure, so a
+  // changed route is not suppressed by the old route's window.
+  const dedupeKeyOf = a => a.key.startsWith("route_")
+      && sync && sync.route
+    ? "alert/" + locKeyOf(sync.route.lat, sync.route.lon)
+      + "/" + a.key + "/" + (sync.departure || 0)
+    : "alert/" + locKey + "/" + a.key;
   const fresh = [];
   for (const a of pool) {
-    const seen = await cacheGet("alert/" + locKey + "/" + a.key);
+    const seen = await cacheGet(dedupeKeyOf(a));
     if (seen && a.sev <= seen.sev) continue;
     fresh.push(a);
   }
 
-  let delivered = true;
+  let delivered = true, keptPending = true;
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -1750,7 +1805,7 @@ async function runCheck(env, fast) {
       now.toString(36);
     // Pending first: even if this push never arrives (screen
     // off / frozen), app open flushes it until expiry/ack.
-    const keptPending = await pendingStore({ alertId, eventId,
+    keptPending = await pendingStore({ alertId, eventId,
       key: keys[0], keys, place: bundlePlace, placeId: bundlePlaceId,
       title, body, sev: maxSev, createdAt: now,
       lastPushAt: token ? now : null }).catch(() => false);
@@ -1784,7 +1839,9 @@ async function runCheck(env, fast) {
   // failed push does not burn the alert. Batched with the riskmode
   // write into one D1 batch (Bug5).
   const endWrites = [];
-  if (delivered) {
+  // Pending row evicted itself (cap): no flush guarantee, so
+  // do not burn baseline/dedupe even if FCM accepted.
+  if (delivered && keptPending) {
     endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: fresh.some(a => a.key === "route_departure")
@@ -1792,7 +1849,7 @@ async function runCheck(env, fast) {
         : (prev ? prev.departAlertFor || 0 : 0),
     }, 7 * 24 * 3600]);
     for (const a of fresh)
-      endWrites.push(["alert/" + locKey + "/" + a.key,
+      endWrites.push([dedupeKeyOf(a),
         { sev: a.sev, at: now }, dedupeWindowSec(a.key)]);
   }
   // Arm/clear 1-min risk mode for the next cron minutes.
@@ -1844,6 +1901,14 @@ async function secondaryPlaceChecks(env, sync, token, now, sources,
   for (const p of places) {
     const loc = locKeyOf(p.lat, p.lon);
     if (loc === primaryLocKey) continue;
+    // Live GPS primary near a saved place is the same area:
+    // checking both duplicates alerts under two dedupe scopes.
+    if (sync && typeof sync.lat === "number"
+        && typeof sync.lon === "number") {
+      const dKm = Math.hypot((p.lat - sync.lat) * 111,
+        (p.lon - sync.lon) * 102);
+      if (dKm < 3) continue;
+    }
     try {
       const keys = await lightPlaceCheck(env, p, token, now, sources);
       out.push(...keys.map(k => p.id + ":" + k));
@@ -1927,7 +1992,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     if (seen && a.sev <= seen.sev) continue;
     fresh.push(a);
   }
-  let delivered = true;
+  let delivered = true, keptPending = true;
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -1939,10 +2004,10 @@ async function lightPlaceCheck(env, p, token, now, sources) {
       .catch(() => makeEventId(scope, keys, maxSev, now));
     const alertId = p.id + "-" + keys.join("+") + "-" + maxSev +
       "-" + now.toString(36);
-    await pendingStore({ alertId, eventId, key: keys[0], keys,
-      place: p.name, placeId: p.id, title, body, sev: maxSev,
-      createdAt: now, lastPushAt: token ? now : null })
-      .catch(() => false);
+    keptPending = await pendingStore({ alertId, eventId,
+      key: keys[0], keys, place: p.name, placeId: p.id, title,
+      body, sev: maxSev, createdAt: now,
+      lastPushAt: token ? now : null }).catch(() => false);
     if (token) {
       const r = await sendPush(env, token, {
         title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
@@ -1961,7 +2026,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         sentAt: null, fcmOk: false, noToken: true }).catch(() => {});
     }
   }
-  if (delivered) {
+  if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: prev ? prev.departAlertFor || 0 : 0,
@@ -2147,7 +2212,8 @@ async function fetchMain(lat, lon) {
       cur.precipitation == null || cur.wind_gusts_10m == null || !cur.time)
     throw new Error("main nodata");
   const curMs = parseDhakaIso(cur.time);
-  if (curMs && Date.now() - curMs > 3 * 3600 * 1000)
+  if (!curMs || curMs - Date.now() > 30 * 60 * 1000
+      || Date.now() - curMs > 3 * 3600 * 1000)
     throw new Error("main stale");
   return {
     temp: cur.temperature_2m,
@@ -3130,7 +3196,7 @@ async function deliveryStats(req, env) {
 async function sendPush(env, token, msg) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "FCM secrets not set" };
-  const access = await getAccessToken(env);
+  let access = await getAccessToken(env);
   // Priority split: HIGH only sev2/sev3 alerts and server_down;
   // NORMAL for loc, pending_wake, sev1, server_ok, test (a NORMAL
   // data push may wait for the next device wake — intended for
@@ -3155,7 +3221,7 @@ async function sendPush(env, token, msg) {
     message.android.notification = { channel_id: "alerts", sound: "default",
       tag: msg.tag || "instaweather" };
   }
-  const sendOne = async (m) => {
+  const sendOne = async (m, retried) => {
     bumpSubreq();
     const res = await fetch(
       `https://fcm.googleapis.com/v1/projects/${env.FCM_PROJECT_ID}/messages:send`,
@@ -3163,6 +3229,13 @@ async function sendPush(env, token, msg) {
         headers: { Authorization: `Bearer ${access}`, "content-type": "application/json" },
         body: JSON.stringify({ message: m }), signal: AbortSignal.timeout(10000) });
     const text = await res.text();
+    // Cached OAuth token revoked/rotated: clear, refetch, retry
+    // once instead of failing every push until cache expiry.
+    if (res.status === 401 && !retried) {
+      cachedToken = null; cachedExp = 0;
+      access = await getAccessToken(env).catch(() => access);
+      return sendOne(m, true);
+    }
     if (!res.ok && (text.includes("UNREGISTERED") || text.includes("registration-token-not-registered")))
       await cachePut("token-dead", { at: Date.now() }, 30 * 24 * 3600).catch(() => {});
     return { ok: res.ok, status: res.status, body: text.slice(0, 300) };

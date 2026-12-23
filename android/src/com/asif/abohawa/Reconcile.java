@@ -24,14 +24,23 @@ public class Reconcile {
                 SharedPreferences pr = WeatherEngine.p(app);
                 pr.edit().putLong("reconcileAt", System.currentTimeMillis())
                     .putString("reconcileWhy", why == null ? "" : why).apply();
+                boolean interactive = PendingAlerts.interactive(app);
                 try { PendingAlerts.flushLocal(app,
-                    System.currentTimeMillis(), false); } catch (Throwable ignored) {}
+                    System.currentTimeMillis(), interactive); } catch (Throwable ignored) {}
                 try { ServerWatch.maybeProbeAsync(app,
                     "reconcile-" + why, false); } catch (Throwable ignored) {}
                 try { WeatherEngine.maybeAutoUpdateLocation(app); }
                 catch (Throwable ignored) {}
                 long lastCheck = pr.getLong("lastCheck", 0);
-                if (System.currentTimeMillis() - lastCheck > 3 * 60 * 1000L) {
+                // Toggle absoluteness: screen-on/off check OFF
+                // means reconcile must not run that check either.
+                // Server-down BACKUP is the explicit exception:
+                // the app is primary then.
+                boolean checkAllowed = ServerWatch.isServerDown(app)
+                    || pr.getBoolean(interactive
+                        ? "sysScreenOn" : "sysScreenOff", true);
+                if (checkAllowed
+                        && System.currentTimeMillis() - lastCheck > 3 * 60 * 1000L) {
                     try { WeatherEngine.check(app, true); }
                     catch (Throwable ignored) {}
                 }

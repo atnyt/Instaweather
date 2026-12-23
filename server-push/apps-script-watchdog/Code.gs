@@ -405,7 +405,11 @@ function runCheck_() {
       state.recoveryEmailAttempts = 0;
     }
     if (state.pendingRecovery) {
+      // Persist episode/controlId BEFORE sending: a crash
+      // after FCM accepts must not re-alert with a new id.
+      saveState_(state);
       attemptRecovery_(state, now);
+      saveState_(state);
     }
   } else {
     if (state.pendingRecovery && state.recoveryPushOk) {
@@ -437,7 +441,9 @@ function runCheck_() {
       state.lastPushError = '';
     }
     if (state.alertedDown) {
+      saveState_(state);
       attemptDownAlert_(state, now, health);
+      saveState_(state);
     }
   }
 

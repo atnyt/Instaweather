@@ -722,9 +722,8 @@ public class PendingAlerts {
     // undelivered entries are re-queued (hold released) and
     // the server copy stays unacked. Held sev1/2 entries wait
     // for screen-on (or MAX_HOLD) unless screenOn is true.
-    static int flushLocal(Context app, long now) {
-        return flushLocal(app, now, true);
-    }
+    // No 2-arg flushLocal: screenOn must always be explicit,
+    // or screen-off sound OFF could be bypassed by a default.
     static int flushLocal(Context app, long now, boolean screenOn) {
         synchronized (SHOW_LOCK) {
             int shown = 0;

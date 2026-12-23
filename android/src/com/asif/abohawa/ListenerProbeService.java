@@ -561,11 +561,15 @@ public class ListenerProbeService extends NotificationListenerService {
               .append(")");
             long lastAny = Math.max(pr.getLong("lastCheck", 0),
                 pr.getLong("listenerCheckAt", 0));
+            long dueMs = offscreenIntervalMs(lowBattery(ctx),
+                currentRisk(pr));
+            if (Outage.state(ctx) == Outage.NORMAL
+                    && !EmergencyCoordinator.isWindowOpen(ctx))
+                dueMs = Math.max(dueMs, Outage.shadowIntervalMs(
+                    currentRisk(pr), lowBattery(ctx)));
             if (lastAny > 0) sb.append("\nNext off-screen "
                 + "check due: ").append(tf.format(
-                    new java.util.Date(lastAny
-                        + offscreenIntervalMs(lowBattery(ctx),
-                            currentRisk(pr)))))
+                    new java.util.Date(lastAny + dueMs)))
               .append(" (screen off thakle)");
         }
         long pf = pr.getLong("prefetchAt", 0);

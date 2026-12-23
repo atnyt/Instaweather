@@ -742,4 +742,17 @@ echo "PASS v3.89 server push delayed test"
 for pat in 'HorseSprite' 'drawHorse' 'gallop'; do grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v3.90 $pat"; exit 1; }; done
 [ -f android/src/com/asif/abohawa/HorseSprite.java ] || { echo "FAIL v3.90 sprite"; exit 1; }
 echo "PASS v3.90 salat moon horse"
-echo "ALL_SELFCHECKS_OK"
+
+# v4.12 audit bug fix regressions
+grep -qF 'PendingAlerts.interactive(app)' android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL v4.12 alwayson flush interactive"; exit 1; }
+if grep -qF 'static int flushLocal(Context app, long now) {' android/src/com/asif/abohawa/PendingAlerts.java; then echo "FAIL v4.12 2-arg flushLocal back"; exit 1; fi
+grep -qF 'journalAckSentLocked' android/src/com/asif/abohawa/Outage.java || { echo "FAIL v4.12 journal ack sent only"; exit 1; }
+grep -qF 'journalSentIds' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.12 journal sent ids"; exit 1; }
+grep -qF 'armSev3Deadline' android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v4.12 sev3 deadline rearm"; exit 1; }
+grep -qF 'sev3-takeover' android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v4.12 sev3 takeover"; exit 1; }
+grep -qF 'ledgerAllowAndCount(ctx,"rainviewer")' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.12 rainviewer counted"; exit 1; }
+grep -qF 'watchdogArmedAt' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.12 watchdog rearm guard"; exit 1; }
+for pat in 'lastrun-error' 'pushtest-lock' 'staleSending' 'journal partly acked' ; do grep -rqF "$pat" server-push/ android/src/ || { echo "FAIL v4.12 $pat"; exit 1; }; done
+grep -qF 'cachedToken = null' server-push/worker/src/index.js || { echo "FAIL v4.12 fcm 401 retry"; exit 1; }
+echo "PASS v4.12 audit bug fix"
+echo ALL_SELFCHECKS_OK

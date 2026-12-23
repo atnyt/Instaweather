@@ -343,18 +343,32 @@ public class PushReceiver extends BroadcastReceiver {
         }
         org.json.JSONArray journal = Outage.journal(ctx);
         if (journal.length() > 0) {
-            int trimmed = 0;
-            org.json.JSONArray send = journal;
-            while (send.length() > 1
-                    && sb.length() + send.toString().length() > 7000) {
-                org.json.JSONArray smaller = new org.json.JSONArray();
-                for (int i = 1; i < send.length(); i++)
-                    smaller.put(send.optJSONObject(i));
-                send = smaller; trimmed++;
+            // Oldest entries first, as many as fit the 8 KB
+            // server limit. Entries that do not fit stay in
+            // the journal for the next sync; they are never
+            // silently dropped by an ack for this snapshot.
+            org.json.JSONArray send = new org.json.JSONArray();
+            StringBuilder sentIds = new StringBuilder();
+            int sendLen = 2; // "[]"
+            for (int i = 0; i < journal.length(); i++) {
+                org.json.JSONObject e = journal.optJSONObject(i);
+                if (e == null) continue;
+                int eLen = e.toString().length() + 1;
+                if (send.length() > 0
+                        && sb.length() + sendLen + eLen > 7000)
+                    break;
+                sendLen += eLen;
+                send.put(e);
+                if (sentIds.length() > 0) sentIds.append(',');
+                sentIds.append(e.optString("id", ""));
             }
+            pr.edit().putString("journalSentIds", sentIds.toString())
+                .putLong("journalSentAt", System.currentTimeMillis())
+                .apply();
             sb.append(",\"journalEpoch\":").append(Outage.epoch(ctx))
                 .append(",\"journal\":").append(send.toString())
-                .append(",\"journalTrimmed\":").append(trimmed);
+                .append(",\"journalTrimmed\":")
+                .append(journal.length() - send.length());
         }
         sb.append("}");
         return sb.toString();
@@ -992,7 +1006,8 @@ public class PushReceiver extends BroadcastReceiver {
             }
         }
         // Legacy single slot from older versions.
-        return alertId.equals(pr.getString("serverAlertId", ""))
+        return alertId != null
+            && alertId.equals(pr.getString("serverAlertId", ""))
             && pr.getBoolean("serverAlertDelivered", false)
             && serverSuppresses(pr.getLong("serverAlertAt", 0), now);
     }
@@ -1033,8 +1048,12 @@ public class PushReceiver extends BroadcastReceiver {
         ed.putString("serverAlertType", serverType == null ? "" : serverType)
           .putLong("serverAlertAt", now)
           .putBoolean("serverAlertDelivered", delivered);
-        for (String key : bundleLocalKeys(bundleKeys, serverType))
-            ed.putLong("serverAlert_" + key, now);
+        // Local-backup suppression only after confirmed
+        // delivery: a blank/undelivered push must not silence
+        // the local same-key alert for 2 hours.
+        if (delivered)
+            for (String key : bundleLocalKeys(bundleKeys, serverType))
+                ed.putLong("serverAlert_" + key, now);
         // Event identity blocks re-queue only once delivered;
         // a blocked first copy must stay retryable via pending.
         if (delivered && eventId != null && eventId.length() > 0) {

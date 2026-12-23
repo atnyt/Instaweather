@@ -200,12 +200,13 @@ public class PushTest {
         new Thread(new Runnable() { public void run() {
             String resp = PendingAlerts.postJson(app, URL,
                 "{\"sequence\":true}");
-            boolean ok = false;
+            boolean ok = false, parsed = false;
             if (resp != null) try {
                 JSONObject o = new JSONObject(resp);
+                parsed = true;
                 ok = o.optBoolean("ok", false);
                 JSONArray tests = o.optJSONArray("tests");
-                if (ok && tests != null) {
+                if (ok && tests != null && tests.length() > 0) {
                     for (int i = 0; i < tests.length(); i++) {
                         JSONObject t = tests.optJSONObject(i);
                         if (t == null) continue;
@@ -235,10 +236,11 @@ public class PushTest {
                         .apply();
                 }
             } catch (Exception ignored) {}
-            if (!ok && resp == null)
+            if (!ok && !parsed)
                 prefs(app).edit().putString("pushTestState", "failed")
-                    .putString("pushTestError",
-                        "server/token unreachable").apply();
+                    .putString("pushTestError", resp == null
+                        ? "server/token unreachable"
+                        : "bad server response").apply();
             if (onDone != null) try { onDone.run(); }
                 catch (Exception ignored) {}
         }}).start();
@@ -253,7 +255,8 @@ public class PushTest {
             if (resp != null) try {
                 ok = new JSONObject(resp).optBoolean("ok", false);
             } catch (Exception ignored) {}
-            journal(app, prefs(app).getString("pushTestId", ""),
+            if (ok) journal(app,
+                prefs(app).getString("pushTestId", ""),
                 "cancelled", System.currentTimeMillis(), "");
             prefs(app).edit()
                 .putString("pushTestState",
@@ -267,9 +270,10 @@ public class PushTest {
     }
     static void applyResp(Context app, String resp, int delayMin) {
         SharedPreferences.Editor ed = prefs(app).edit();
-        boolean ok = false;
+        boolean ok = false, parsed = false;
         if (resp != null) try {
             JSONObject o = new JSONObject(resp);
+            parsed = true;
             ok = o.optBoolean("ok", false);
             if (ok) {
                 journal(app, o.optString("testId", ""), "scheduled",
@@ -295,6 +299,9 @@ public class PushTest {
             ed.putString("pushTestState", "failed")
               .putString("pushTestError",
                     "server/token unreachable");
+        else if (!ok && !parsed)
+            ed.putString("pushTestState", "failed")
+              .putString("pushTestError", "bad server response");
         ed.apply();
     }
     // Data copy received (system companion shows/sounds).
@@ -302,10 +309,13 @@ public class PushTest {
             long dueAt, long sentAt, long now) {
         SharedPreferences pr = prefs(ctx);
         String cur = pr.getString("pushTestId", "");
-        if (testId != null && testId.length() > 0
-                && cur.length() > 0 && !cur.equals(testId)
-                && pr.getLong("pushTestReceivedAt", 0) > 0)
-            return; // old duplicate, keep first record
+        // Out-of-order sequence arrivals still journal per
+        // testId below; only the single status slot is kept
+        // for the current test.
+        boolean slotIsCurrent = testId == null
+            || testId.length() == 0 || cur.length() == 0
+            || cur.equals(testId)
+            || pr.getLong("pushTestReceivedAt", 0) == 0;
         long screenOn = Math.max(pr.getLong("screenOnAt", 0),
             pr.getLong("listenerScreenOnAt", 0));
         boolean screenOnNow = screenState(ctx).contains("screen ON");
@@ -328,14 +338,16 @@ public class PushTest {
         journal(ctx, testId, "due", dueAt, "");
         journal(ctx, testId, "received", now,
             screenState(ctx) + "; " + soundState(ctx) + flush);
-        pr.edit().putString("pushTestState", "received")
-            .putString("pushTestId",
-                testId == null ? cur : testId)
-            .putLong("pushTestDueAt",
-                dueAt > 0 ? dueAt : pr.getLong("pushTestDueAt", 0))
-            .putLong("pushTestSentAt",
-                sentAt > 0 ? sentAt : pr.getLong("pushTestSentAt", 0))
-            .putLong("pushTestReceivedAt", now)
-            .apply();
+        if (slotIsCurrent)
+            pr.edit().putString("pushTestState", "received")
+                .putString("pushTestId",
+                    testId == null ? cur : testId)
+                .putLong("pushTestDueAt",
+                    dueAt > 0 ? dueAt : pr.getLong("pushTestDueAt", 0))
+                .putLong("pushTestSentAt",
+                    sentAt > 0 ? sentAt
+                        : pr.getLong("pushTestSentAt", 0))
+                .putLong("pushTestReceivedAt", now)
+                .apply();
     }
 }

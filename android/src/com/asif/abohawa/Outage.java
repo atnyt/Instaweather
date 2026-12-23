@@ -226,6 +226,35 @@ public class Outage {
         prefs(ctx).edit().putString("outageJournal", "[]").apply();
     }
 
+    // Delete only the entries included in the last sync
+    // snapshot (ids recorded by syncBodyFull). Entries added
+    // while that POST was in flight, or retained because the
+    // body was full, survive for the next sync. Caller holds
+    // LOCK. Returns true if ack-needed entries remain.
+    private static boolean journalAckSentLocked(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        String sent = pr.getString("journalSentIds", "");
+        long sentAt = pr.getLong("journalSentAt", 0);
+        java.util.Set<String> ids =
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                sent.split(",")));
+        JSONArray arr = journal(ctx);
+        JSONArray keep = new JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String id = o.optString("id", "");
+            boolean wasSent = id.length() > 0
+                ? ids.contains(id)
+                : sentAt > 0 && o.optLong("ts", 0) <= sentAt;
+            if (!wasSent) keep.put(o);
+        }
+        pr.edit().putString("outageJournal", keep.toString())
+            .remove("journalSentIds").remove("journalSentAt")
+            .apply();
+        return journalNeedsAck(ctx);
+    }
+
     // ---- Transitions ----
 
     // Caller holds LOCK. Records state/epoch/reason + legacy
@@ -358,9 +387,19 @@ public class Outage {
                             .apply();
                     }
                 } else if (st == RECOVERING) {
-                    transitionLocked(ctx, BACKUP,
-                        "recovery failed: " + why, now);
-                    wantBmd = true;
+                    // One transient/unknown probe must not flap
+                    // recovery back to BACKUP: require the same
+                    // spaced-failure confirmation as SUSPECT.
+                    if (backupConfirmedPure(streak, first, now,
+                            internetOk)) {
+                        transitionLocked(ctx, BACKUP,
+                            "recovery failed: " + why, now);
+                        wantBmd = true;
+                    } else {
+                        pr.edit().putString("outageLastReason",
+                            "recovering, probe fail " + streak
+                            + " (" + source + ")").apply();
+                    }
                 } else {
                     pr.edit().putString("outageLastReason", why).apply();
                 }
@@ -394,6 +433,7 @@ public class Outage {
     // sync also closes (nothing was recorded to lose).
     static void onSyncResult(Context ctx, boolean syncOk,
             long ackEpoch) {
+        boolean resync = false;
         synchronized (LOCK) {
             long now = System.currentTimeMillis();
             int st = state(ctx);
@@ -401,19 +441,38 @@ public class Outage {
             if (st == RECOVERING
                     && (ackEpoch == epoch(ctx)
                         || !journalNeedsAck(ctx))) {
-                transitionLocked(ctx, NORMAL,
-                    ackEpoch == epoch(ctx)
-                        ? "journal acked epoch " + ackEpoch
-                        : "recovered, no journal ack needed", now);
-                journalClear(ctx);
-                prefs(ctx).edit()
-                    .putInt("outageFailStreak", 0)
-                    .putInt("outageHealthyStreak", 0)
-                    .putBoolean("outageSimulated", false).apply();
+                // Ack covers only the sent snapshot. If newer
+                // or retained entries still need ack, stay in
+                // RECOVERING and sync again instead of losing
+                // them to a whole-journal clear.
+                boolean remain = ackEpoch == epoch(ctx)
+                    && journalAckSentLocked(ctx);
+                if (remain) {
+                    prefs(ctx).edit().putString("outageLastReason",
+                        "journal partly acked, resyncing").apply();
+                    resync = true;
+                } else {
+                    transitionLocked(ctx, NORMAL,
+                        ackEpoch == epoch(ctx)
+                            ? "journal acked epoch " + ackEpoch
+                            : "recovered, no journal ack needed",
+                        now);
+                    journalClear(ctx);
+                    prefs(ctx).edit()
+                        .putInt("outageFailStreak", 0)
+                        .putInt("outageHealthyStreak", 0)
+                        .putBoolean("outageSimulated", false)
+                        .apply();
+                }
             } else if ((st == NORMAL || st == SUSPECT)
                     && ackEpoch == epoch(ctx) && ackEpoch > 0) {
-                journalClear(ctx); // late ack, already closed
+                journalAckSentLocked(ctx); // late ack
             }
+        }
+        if (resync) {
+            prefs(ctx).edit().putLong("outageRecoverSyncAt", 0)
+                .apply();
+            maybeRecoverSync(ctx);
         }
     }
 
@@ -674,8 +733,9 @@ public class Outage {
                 "https://cap.bmd.gov.bd/api/cap/rss.xml", 512 * 1024);
             String[] chunks = rss.split("<item>");
             int processed = 0, alerted = 0;
+            boolean anyFail = false;
             double[][] points = WeatherEngine.relevancePoints(ctx);
-            for (int i = 1; i < chunks.length && processed < 3; i++) {
+            for (int i = 1; i < chunks.length && processed < 10; i++) {
                 String guid = xmlTag(chunks[i], "guid");
                 String link = xmlTag(chunks[i], "link");
                 long pub = parseCapTime(xmlTag(chunks[i], "pubDate"));
@@ -696,6 +756,7 @@ public class Outage {
                 String xml;
                 try { xml = httpGet(link, 512 * 1024); }
                 catch (Exception e) {
+                    anyFail = true;
                     // Retry sooner than the 15-min cadence.
                     pr.edit().putLong("bmdAppPollAt",
                         now - BMD_POLL_MS + 5 * 60 * 1000L)
@@ -730,6 +791,7 @@ public class Outage {
                 // GUID unseen so the next poll retries it.
                 if (queued || alreadyShown) bmdMarkSeen(ctx, guid);
                 else {
+                    anyFail = true;
                     pr.edit().putLong("bmdAppPollAt",
                         now - BMD_POLL_MS + 5 * 60 * 1000L)
                         .putString("bmdAppStatus",
@@ -744,9 +806,10 @@ public class Outage {
                         PendingAlerts.interactive(ctx));
                 }
             }
-            pr.edit().putString("bmdAppStatus",
-                "ok, " + processed + " checked, " + alerted
-                + " alerted").apply();
+            if (!anyFail)
+                pr.edit().putString("bmdAppStatus",
+                    "ok, " + processed + " checked, " + alerted
+                    + " alerted").apply();
         } catch (Exception e) {
             pr.edit().putString("bmdAppStatus",
                 "feed failed (" + e.getClass().getSimpleName()

@@ -150,6 +150,17 @@ public class DirectSound {
                 vol=audioMgr.getStreamVolume(directStream(sev));
             appCtx=app;
             if(player!=null&&(player.isPlaying()||paused)){
+                // New sev3 during old/paused sev3: take ownership,
+                // unpause, re-arm the 60s cap. Returning success
+                // while the old loop stays paused would be silent.
+                if(sev>=3&&playingSev>=3){
+                    playingOwner=owner==null?"":owner;
+                    if(paused){ player.start(); paused=false; }
+                    armSev3Deadline(player);
+                    vibrate(app,sev);
+                    record(app,sev,"sev3-takeover",vol,t0,playingSource);
+                    return true;
+                }
                 // Paused sev3 also protected from sev2 (review).
                 if(!shouldInterrupt(playingSev,sev)){
                     result="already-playing-sev"+playingSev;
@@ -323,20 +334,7 @@ public class DirectSound {
             player=mp; playingSev=sev; paused=false;
             playingOwner=owner==null?"":owner;
             playingSource=source;
-            final int gen=++generation;
-            final MediaPlayer mine=mp;
-            if(sev>=3){
-                // Sev3 loop capped at 60s, then release.
-                // Generation+identity guard: an old timer can
-                // never kill a later/paused player (review).
-                new Handler(Looper.getMainLooper()).postDelayed(
-                    new Runnable(){ public void run(){
-                        synchronized(DirectSound.class){
-                            if(gen==generation&&player==mine
-                                    &&playingSev>=3&&!paused)
-                                stopLocked();
-                        }}},60000);
-            }
+            if(sev>=3) armSev3Deadline(mp);
             vibrate(app,sev);
             result="playing";
             record(app,sev,result,vol,t0,source);
@@ -749,6 +747,20 @@ public class DirectSound {
         catch(Exception ignored){}
         return paused?"paused sev"+playingSev:"stopped";
     }
+    // Sev3 loop capped at 60s from (re)start, then release.
+    // Generation+identity guard: an old timer can never kill
+    // a later player. Resume/takeover re-arm a fresh cap, so
+    // a loop paused past the old deadline cannot run forever.
+    static void armSev3Deadline(final MediaPlayer mine){
+        final int gen=++generation;
+        new Handler(Looper.getMainLooper()).postDelayed(
+            new Runnable(){ public void run(){
+                synchronized(DirectSound.class){
+                    if(gen==generation&&player==mine
+                            &&playingSev>=3&&!paused)
+                        stopLocked();
+                }}},60000);
+    }
     public static synchronized boolean pause(){
         try{
             if(player!=null&&player.isPlaying()){
@@ -770,8 +782,10 @@ public class DirectSound {
                 // the user. Never scale, never raise.
                 player.setVolume(1.0f,1.0f);
                 player.start(); paused=false;
-                if(playingSev>=3&&appCtx!=null)
-                    vibrate(appCtx,playingSev);
+                if(playingSev>=3){
+                    armSev3Deadline(player);
+                    if(appCtx!=null) vibrate(appCtx,playingSev);
+                }
                 return true;
             }
         }catch(Exception ignored){}
@@ -846,8 +860,10 @@ public class DirectSound {
         // every path: stop, ack, completion, 60s deadline,
         // interrupt, and play failure cleanup.
         cancelVibration(appCtx);
-        try{ if(player!=null){ player.stop(); player.release(); } }
-        catch(Exception ignored){}
+        if(player!=null){
+            try{ player.stop(); }catch(Exception ignored){}
+            try{ player.release(); }catch(Exception ignored){}
+        }
         player=null; playingSev=0; paused=false; generation++; playingOwner="";
         playingSource="";
         if(openPfd!=null){ try{ openPfd.close(); }

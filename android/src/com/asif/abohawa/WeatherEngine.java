@@ -2395,8 +2395,9 @@ public class WeatherEngine {
     private static double checkLat=0, checkLon=0;
     // background=true for alarm/boot checks: log time+result so the menu can
     // show proof the 15-minute background checks are really running.
-    static boolean radarFresh(){
+    static boolean radarFresh(Context ctx){
         try{
+            if(!ledgerAllowAndCount(ctx,"rainviewer")) return false;
             String j=httpGet("https://api.rainviewer.com/public/weather-maps.json");
             JSONObject o=new JSONObject(j); JSONArray past=o.optJSONObject("radar").optJSONArray("past");
             if(past==null||past.length()==0) return false;
@@ -2585,7 +2586,7 @@ public class WeatherEngine {
             Thread radarThread=null;
             if(!isRainCode(code)&&precip<0.1){
                 radarThread=new Thread(new Runnable(){public void run(){
-                    try{ radarBox[0]=radarFresh(); }catch(Exception e){}
+                    try{ radarBox[0]=radarFresh(fCtx); }catch(Exception e){}
                 }}); radarThread.start();
             }
             // Multi-model blend (ECMWF/GFS/ICON/JMA) for current values.

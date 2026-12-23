@@ -80,7 +80,18 @@ public class Scheduler{
             PendingIntent pi2=PendingIntent.getBroadcast(ctx,2002,i2,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             long watchdogMs=Math.max(6*60*1000L,2*interval);
-            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,trigger+2*60*1000,watchdogMs,pi2);
+            // Re-arming on every schedule() would keep pushing
+            // the watchdog first-fire forward and starve it.
+            long armedAt=pr.getLong("watchdogArmedAt",0);
+            long armedMs=pr.getLong("watchdogArmedMs",0);
+            if(armedMs!=watchdogMs
+                    ||System.currentTimeMillis()-armedAt>=watchdogMs){
+                am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
+                    trigger+2*60*1000,watchdogMs,pi2);
+                pr.edit().putLong("watchdogArmedAt",
+                        System.currentTimeMillis())
+                    .putLong("watchdogArmedMs",watchdogMs).apply();
+            }
         }catch(Exception e){}
         }catch(Exception e){}
     }
