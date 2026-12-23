@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(1050); // natural gallop cycle
+            anim.setDuration(800); // nonstop gallop cycle
             anim.setInterpolator(new android.view.animation.LinearInterpolator()); // nonstop, no pause
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
@@ -223,7 +223,7 @@ public class PremiumViews {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
             float groundY=cy+r*0.62f;
-            float[] tufts={-0.62f,-0.38f,-0.12f,0.18f,0.44f,0.66f};
+            float[] tufts={-0.45f,0.05f,0.52f};
             for(int i=0;i<tufts.length;i++){
                 float gx=cx+tufts[i]*r;
                 for(int k=-1;k<=1;k++){
@@ -238,8 +238,8 @@ public class PremiumViews {
                 }
             }
             // Real gallop frames: same horse, legs truly run.
-            int frame=(int)(gallop*16)%16;
-            int fw=horseSheet.getWidth()/16, fh=horseSheet.getHeight();
+            int frame=(int)(gallop*8)%8;
+            int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
             float w=r*1.58f, h=w*fh/fw;
             Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
             RectF dst=new RectF(cx-w/2f,cy+r*0.16f-h/2f,
