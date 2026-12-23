@@ -127,7 +127,7 @@ public class PremiumViews {
         public void startBreathing(){
             if(anim!=null) return;
             anim=ValueAnimator.ofFloat(0f,1f);
-            anim.setDuration(800); // nonstop gallop cycle
+            anim.setDuration(1050); // nonstop gallop cycle
             anim.setInterpolator(new android.view.animation.LinearInterpolator()); // nonstop, no pause
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
@@ -238,8 +238,8 @@ public class PremiumViews {
                 }
             }
             // Real gallop frames: same horse, legs truly run.
-            int frame=(int)(gallop*8)%8;
-            int fw=horseSheet.getWidth()/8, fh=horseSheet.getHeight();
+            int frame=(int)(gallop*16)%16;
+            int fw=horseSheet.getWidth()/16, fh=horseSheet.getHeight();
             float w=r*1.58f, h=w*fh/fw;
             Rect src=new Rect(frame*fw,0,(frame+1)*fw,fh);
             RectF dst=new RectF(cx-w/2f,cy+r*0.16f-h/2f,
@@ -248,6 +248,25 @@ public class PremiumViews {
             p.setFilterBitmap(true);
             p.setAlpha(255);
             cv.drawBitmap(horseSheet,src,dst,p);
+            // Mane overlay: thick strands always flying back,
+            // never falling, swaying with the gallop.
+            p.setColor(0xFF000000);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            float neckX=cx+r*0.42f, neckY=cy-r*0.28f;
+            for(int i=0;i<6;i++){
+                float t=i/5f;
+                float mx=neckX-t*r*0.34f, my=neckY+t*r*0.30f;
+                float sway=(float)Math.sin(ph*2+i*0.7)*r*0.04f;
+                p.setStrokeWidth(r*0.045f);
+                Path m=new Path();
+                m.moveTo(mx,my);
+                m.cubicTo(mx-r*0.22f,my-r*0.10f+sway,
+                          mx-r*0.38f,my-r*0.04f+sway,
+                          mx-r*0.52f,my+r*0.06f+sway);
+                cv.drawPath(m,p);
+            }
+            p.setStyle(Paint.Style.FILL);
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
