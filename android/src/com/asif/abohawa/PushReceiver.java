@@ -861,6 +861,29 @@ public class PushReceiver extends BroadcastReceiver {
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
                 return;
             }
+            // v4.48 calendar reminder/holiday backup push: same
+            // sound/popup as weather alerts, deduped by eventKey
+            // against the phone alarm so one sound only. Never
+            // weather dedupe, never Always-on.
+            if (normType.equals("calendar_reminder")
+                    || normType.equals("calendar_holiday")) {
+                String eventKey = firstOf(intent, "eventKey");
+                String cTitle = first(intent,
+                    "gcm.notification.title", "title");
+                String cBody = first(intent,
+                    "gcm.notification.body", "body");
+                prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
+                if (eventKey != null && BdCalendar.wasShown(ctx, eventKey))
+                    return;
+                if (eventKey != null) BdCalendar.markShown(ctx, eventKey);
+                WeatherEngine.notifyAlertSev(ctx,
+                    cTitle == null || cTitle.length() == 0
+                        ? "Calendar" : cTitle,
+                    cBody == null ? "" : cBody,
+                    740000 + Math.abs((eventKey == null ? ""
+                        : eventKey).hashCode() % 9000), 2);
+                return;
+            }
             // v3.56 push wake: any push jagale pending flush too
             // (dedupe by alertId, shown alert never repeats).
             PendingAlerts.flushAsync(ctx, "push wake");

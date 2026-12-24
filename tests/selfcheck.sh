@@ -1107,5 +1107,14 @@ done
 grep -qF 'CalendarReminderReceiver' android/AndroidManifest.xml || { echo "FAIL v4.47 manifest"; exit 1; }
 echo "PASS v4.47 Bangladesh calendar present"
 
+# Calendar server sync v4.48
+for pat in 'v4.48' 'calendar-sync' 'calendar_reminder' 'calendar_holiday' 'mergeServerHolidays' 'wasShown'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v4.48 calendar sync: $pat"; exit 1; }
+done
+for pat in 'calendarSync' 'calendarTick' 'CAL_HOLIDAYS' 'calendar-holidays-extra'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.48 server: $pat"; exit 1; }
+done
+echo "PASS v4.48 calendar server sync present"
+
 echo ALL_SELFCHECKS_OK
 

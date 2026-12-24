@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.47 Bangladesh calendar inside app: month/week/day, govt holidays, Bangla date, events + reminders. Alert/sound same.",
- "versionCode": 167,
- "versionName": "4.47"
+ "notes": "v4.48 Calendar server sync + FCM reminder/holiday backup, same Instaweather sound/popup. Phone reminder primary.",
+ "versionCode": 168,
+ "versionName": "4.48"
 }

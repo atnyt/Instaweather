@@ -9,6 +9,9 @@ import java.util.*;
 
 // v4.47 Bangladesh calendar data: govt holidays, Bangla date,
 // local events + reminders. No Google sync, no Meet, no Salat/weather.
+// v4.48: own server sync + FCM reminder/holiday backup. Phone
+// reminder stays primary; server copy dedupes by eventKey so
+// one sound only, through the same Instaweather alert path.
 public class BdCalendar{
     public static final String PREFS="bd_calendar";
     public static final String CHANNEL="calendar";
@@ -84,6 +87,19 @@ public class BdCalendar{
         return HOLIDAYS.get(String.format(Locale.ENGLISH,"%04d-%02d-%02d",
             c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH)));
     }
+    // Server list wins (sudden holiday added server-side shows
+    // without an app update); built-in list is the offline floor.
+    public static String holiday(Context ctx,Calendar c){
+        String key=String.format(Locale.ENGLISH,"%04d-%02d-%02d",
+            c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH));
+        try{
+            JSONObject srv=new JSONObject(ctx.getSharedPreferences(PREFS,
+                Context.MODE_PRIVATE).getString("serverHolidays","{}"));
+            String v=srv.optString(key,"");
+            if(v.length()>0) return v;
+        }catch(Exception ignored){}
+        return HOLIDAYS.get(key);
+    }
 
     // ---- events (local store; backup/restore = own local sync) ----
     public static JSONArray events(Context ctx){
@@ -91,9 +107,126 @@ public class BdCalendar{
             .getString("events","[]")); }catch(Exception e){ return new JSONArray(); }
     }
     public static void saveEvents(Context ctx,JSONArray a){
+        long now=System.currentTimeMillis();
         ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putString("events",a.toString()).apply();
+            .putString("events",a.toString())
+            .putLong("eventsUpdatedAt",now).apply();
         rescheduleAll(ctx);
+        syncAsync(ctx,null); // own server backup, quota-safe: on change only
+    }
+    static void applyServerEvents(Context ctx,JSONArray a,long updatedAt){
+        ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .putString("events",a.toString())
+            .putLong("eventsUpdatedAt",updatedAt).apply();
+        rescheduleAll(ctx);
+    }
+    // One-sound dedupe between phone alarm and server FCM copy.
+    public static boolean wasShown(Context ctx,String key){
+        if(key==null||key.length()==0) return false;
+        String all=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+            .getString("shownKeys","");
+        long now=System.currentTimeMillis();
+        for(String e:all.split(";")){
+            int at=e.lastIndexOf('@'); if(at<=0) continue;
+            if(e.substring(0,at).equals(key)){
+                try{ long ts=Long.parseLong(e.substring(at+1));
+                    if(now-ts<7*86400000L) return true;
+                }catch(Exception ignored){}
+            }
+        }
+        return false;
+    }
+    public static void markShown(Context ctx,String key){
+        if(key==null||key.length()==0) return;
+        SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+        long now=System.currentTimeMillis();
+        StringBuilder sb=new StringBuilder(key+"@"+now);
+        int kept=1;
+        for(String e:pr.getString("shownKeys","").split(";")){
+            int at=e.lastIndexOf('@'); if(at<=0||kept>=40) continue;
+            if(e.substring(0,at).equals(key)) continue;
+            try{ long ts=Long.parseLong(e.substring(at+1));
+                if(now-ts<7*86400000L){ sb.append(';').append(e); kept++; }
+            }catch(Exception ignored){}
+        }
+        pr.edit().putString("shownKeys",sb.toString()).apply();
+    }
+    static final String CAL_SYNC_URL=
+        "https://instaweather-push.pallobhasan62.workers.dev/calendar-sync";
+    // POST events+updatedAt; server keeps the newer set and
+    // returns its set + holiday list. Runs on change and on
+    // calendar open only (no polling, quota-safe). Failure is
+    // silent: phone calendar keeps working fully offline.
+    public static void syncAsync(final Context ctx0,final Runnable done){
+        final Context ctx=ctx0.getApplicationContext();
+        new Thread(new Runnable(){ public void run(){
+            try{
+                SharedPreferences pr=ctx.getSharedPreferences(PREFS,
+                    Context.MODE_PRIVATE);
+                JSONObject body=new JSONObject();
+                body.put("events",events(ctx));
+                body.put("updatedAt",pr.getLong("eventsUpdatedAt",0));
+                String token=PushReceiver.prefs(ctx).getString("fcmToken","");
+                String auth=PushReceiver.authHeader(ctx,token);
+                if(auth==null||auth.length()==0) return;
+                java.net.HttpURLConnection con=(java.net.HttpURLConnection)
+                    new java.net.URL(CAL_SYNC_URL).openConnection();
+                con.setRequestMethod("POST");
+                con.setConnectTimeout(10000); con.setReadTimeout(15000);
+                con.setRequestProperty("content-type","application/json");
+                con.setRequestProperty("x-app-secret",auth);
+                con.setDoOutput(true);
+                byte[] out=body.toString().getBytes("UTF-8");
+                java.io.OutputStream os=con.getOutputStream();
+                os.write(out); os.close();
+                if(con.getResponseCode()!=200) return;
+                java.io.BufferedReader br=new java.io.BufferedReader(
+                    new java.io.InputStreamReader(con.getInputStream(),"UTF-8"));
+                StringBuilder sb=new StringBuilder(); String line;
+                while((line=br.readLine())!=null) sb.append(line);
+                br.close();
+                JSONObject r=new JSONObject(sb.toString());
+                if(!r.optBoolean("ok")) return;
+                long srvAt=r.optLong("updatedAt",0);
+                if(srvAt>pr.getLong("eventsUpdatedAt",0)
+                        && r.optJSONArray("events")!=null)
+                    applyServerEvents(ctx,r.optJSONArray("events"),srvAt);
+                JSONObject hol=r.optJSONObject("holidays");
+                if(hol!=null) mergeServerHolidays(ctx,hol);
+            }catch(Exception ignored){}
+            finally{ if(done!=null) done.run(); }
+        }}).start();
+    }
+    // Store server holidays; a new/changed upcoming holiday
+    // (sudden govt holiday) is told once, same alert sound/popup.
+    static void mergeServerHolidays(Context ctx,JSONObject hol){
+        try{
+            SharedPreferences pr=ctx.getSharedPreferences(PREFS,
+                Context.MODE_PRIVATE);
+            JSONObject prev=new JSONObject(pr.getString("serverHolidays","{}"));
+            boolean first=prev.length()==0;
+            pr.edit().putString("serverHolidays",hol.toString()).apply();
+            if(first) return; // first sync: list is not news
+            long now=System.currentTimeMillis();
+            java.util.Iterator<String> it=hol.keys();
+            while(it.hasNext()){
+                String date=it.next(); String name=hol.optString(date,"");
+                if(name.length()==0) continue;
+                if(name.equals(prev.optString(date,""))) continue;
+                if(name.equals(HOLIDAYS.get(date))) continue;
+                long at=0;
+                try{ at=new java.text.SimpleDateFormat("yyyy-MM-dd",
+                    Locale.ENGLISH).parse(date).getTime(); }
+                catch(Exception ignored){}
+                if(at<now-86400000L||at>now+60*86400000L) continue;
+                String key="holiday-new:"+date;
+                if(wasShown(ctx,key)) continue;
+                markShown(ctx,key);
+                WeatherEngine.notifyAlertSev(ctx,"Govt holiday",
+                    name.replace(" *","")+" \u00b7 "+date,
+                    730000+Math.abs(date.hashCode()%9000),2);
+            }
+        }catch(Exception ignored){}
     }
     public static List<JSONObject> eventsOn(Context ctx,Calendar day){
         List<JSONObject> out=new ArrayList<>();

@@ -349,6 +349,7 @@ export default {
       await maybeResendControl(env).catch(() => {});
       await materializeDelayedPending().catch(() => {}); // v3.58 delayed test
       await materializePushTest(env).catch(() => {}); // v3.89
+      await calendarTick(env).catch(() => {}); // v4.48 calendar backup
       const min = new Date().getUTCMinutes();
       let due = min % 5 === 0;
       let fast = false;
@@ -480,6 +481,7 @@ export default {
       if (url.pathname === "/pending-test") return pendingTest(req, env);
       if (url.pathname === "/pending-test-delayed") return pendingTestDelayed(req, env);
       if (url.pathname === "/push-test-delayed") return pushTestDelayed(req, env);
+      if (url.pathname === "/calendar-sync") return calendarSync(req, env);
       if (url.pathname === "/sync") {
         if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
         return sync(req, env);
@@ -3856,6 +3858,158 @@ function deliverySummary(recent) {
     fcmFailed: week.filter(d => d.sentAt && !d.fcmOk).length,
     medianLatencySec: pct(0.5), p90LatencySec: pct(0.9) };
 }
+// ---------------- Bangladesh calendar v4.48 ----------------
+// Phone reminder is primary (exact alarm). Server is backup:
+// /calendar-sync stores the event set (whole-set last-write-wins
+// by updatedAt) and calendarTick, on the existing 1-min cron,
+// sends an FCM copy only when a reminder is due or at 08:00
+// Dhaka for today's / tomorrow's govt holiday. No external API,
+// no extra cron: one D1 read a minute, writes/pushes only when
+// something is actually due (quota-safe). Same dual-track sev2
+// push + sound/popup path as weather alerts; the app dedupes
+// phone-vs-server by eventKey so one sound only.
+const CAL_HOLIDAYS = {"2026-02-04": "Shab-e-Barat *", "2026-02-21": "Shaheed Day & Mother Language Day", "2026-03-17": "Shab-e-Qadr *", "2026-03-19": "Eid-ul-Fitr holiday *", "2026-03-20": "Jumatul Bida *", "2026-03-21": "Eid-ul-Fitr *", "2026-03-22": "Eid-ul-Fitr holiday *", "2026-03-23": "Eid-ul-Fitr holiday *", "2026-03-26": "Independence & National Day", "2026-04-14": "Pahela Boishakh (Bangla New Year)", "2026-05-01": "May Day & Buddha Purnima", "2026-05-26": "Eid-ul-Azha holiday *", "2026-05-27": "Eid-ul-Azha holiday *", "2026-05-28": "Eid-ul-Azha *", "2026-05-29": "Eid-ul-Azha holiday *", "2026-05-30": "Eid-ul-Azha holiday *", "2026-05-31": "Eid-ul-Azha holiday *", "2026-06-26": "Ashura *", "2026-08-05": "July Mass Uprising Day", "2026-08-26": "Eid-e-Miladunnabi *", "2026-09-04": "Janmashtami", "2026-10-20": "Durga Puja (Mahanabami)", "2026-10-21": "Durga Puja (Bijoya Dashami)", "2026-11-07": "National Revolution & Solidarity Day", "2026-12-16": "Victory Day", "2026-12-25": "Christmas Day", "2027-01-24": "Shab-e-Barat *", "2027-02-21": "Shaheed Day & Mother Language Day", "2027-03-05": "Jumatul Bida *", "2027-03-07": "Shab-e-Qadr *", "2027-03-08": "Eid-ul-Fitr holiday *", "2027-03-09": "Eid-ul-Fitr holiday *", "2027-03-10": "Eid-ul-Fitr *", "2027-03-11": "Eid-ul-Fitr holiday *", "2027-03-12": "Eid-ul-Fitr holiday *", "2027-03-26": "Independence & National Day", "2027-04-13": "Chaitra Sankranti (hill districts)", "2027-04-14": "Pahela Boishakh (Bangla New Year)", "2027-05-01": "May Day", "2027-05-15": "Eid-ul-Azha holiday *", "2027-05-16": "Eid-ul-Azha holiday *", "2027-05-17": "Eid-ul-Azha *", "2027-05-18": "Eid-ul-Azha holiday *", "2027-05-19": "Eid-ul-Azha holiday *", "2027-05-20": "Eid-ul-Azha holiday & Buddha Purnima *", "2027-06-16": "Ashura *", "2027-08-05": "July Mass Uprising Day", "2027-08-15": "Eid-e-Miladunnabi *", "2027-08-25": "Janmashtami", "2027-10-09": "Durga Puja (Mahanabami)", "2027-10-10": "Durga Puja (Bijoya Dashami)", "2027-11-07": "National Revolution & Solidarity Day", "2027-12-16": "Victory Day", "2027-12-25": "Christmas Day"};
+let calNextCheckAt = 0; // isolate-memory skip hint only
+function cleanCalendarEvents(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  for (const e of raw.slice(0, 300)) {
+    if (!e || typeof e !== "object") continue;
+    const id = Math.round(num(e.id) || 0);
+    const date = Math.round(num(e.date) || 0);
+    if (!id || !date) continue;
+    out.push({ id, date,
+      title: String(e.title || "Event").slice(0, 120),
+      startMin: Math.min(1439, Math.max(0, Math.round(num(e.startMin) || 0))),
+      reminderMin: Math.min(10080, Math.max(-1, Math.round(num(e.reminderMin) ?? -1))),
+      repeat: Math.min(4, Math.max(0, Math.round(num(e.repeat) || 0))),
+      note: String(e.note || "").slice(0, 300) });
+  }
+  return out;
+}
+async function calendarSync(req, env) {
+  if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  let body;
+  try {
+    const text = await req.text();
+    if (text.length > 65536) return json({ ok: false, error: "too large" }, 413);
+    body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
+  } catch { return json({ ok: false, error: "bad json" }, 400); }
+  if (!(await deviceAuthed(req, env)))
+    return json({ ok: false, error: "forbidden" }, 403);
+  const stored = (await cacheGet("calendar").catch(() => null)) || {};
+  const clientUpdatedAt = Math.round(num(body.updatedAt) || 0);
+  const events = cleanCalendarEvents(body.events);
+  let rec = stored;
+  if (events && clientUpdatedAt >= (stored.updatedAt || 0)) {
+    rec = { events, updatedAt: clientUpdatedAt,
+      sentKeys: stored.sentKeys || {},
+      holidaySentDay: stored.holidaySentDay || "" };
+    await cachePut("calendar", rec, 365 * 24 * 3600, true);
+    calNextCheckAt = 0;
+  }
+  const extra = (await cacheGet("calendar-holidays-extra").catch(() => null)) || {};
+  return json({ ok: true, events: rec.events || [],
+    updatedAt: rec.updatedAt || 0,
+    holidays: { ...CAL_HOLIDAYS, ...extra } });
+}
+function calOccurrence(e, fromMs) {
+  const base = e.date + e.startMin * 60000;
+  if (base >= fromMs) return base;
+  if (e.repeat === 1) {
+    const n = Math.ceil((fromMs - base) / 86400000);
+    return base + n * 86400000;
+  }
+  if (e.repeat === 2) {
+    const n = Math.ceil((fromMs - base) / (7 * 86400000));
+    return base + n * 7 * 86400000;
+  }
+  if (e.repeat === 3 || e.repeat === 4) {
+    const d = new Date(base + 6 * 3600000);
+    for (let i = 0; i < 600; i++) {
+      if (e.repeat === 3) d.setUTCMonth(d.getUTCMonth() + 1);
+      else d.setUTCFullYear(d.getUTCFullYear() + 1);
+      const t = d.getTime() - 6 * 3600000;
+      if (t >= fromMs) return t;
+    }
+  }
+  return 0;
+}
+function calDhakaDate(ms) {
+  return new Date(ms + 6 * 3600000).toISOString().slice(0, 10);
+}
+async function calendarTick(env) {
+  const now = Date.now();
+  if (now < calNextCheckAt) return;
+  const rec = await cacheGet("calendar").catch(() => null);
+  if (!rec || !Array.isArray(rec.events)) { calNextCheckAt = now + 3600000; return; }
+  const sent = rec.sentKeys || {};
+  let dirty = false, nextDue = Infinity;
+  const due = [];
+  for (const e of rec.events) {
+    if (e.reminderMin == null || e.reminderMin < 0) continue;
+    const start = calOccurrence(e, now - 10 * 60000 + e.reminderMin * 60000);
+    if (start) {
+      const at = start - e.reminderMin * 60000;
+      if (at <= now + 30000 && at >= now - 10 * 60000) {
+        const key = e.id + ":" + start;
+        if (!sent[key]) due.push({ e, start, key });
+      } else if (at > now) nextDue = Math.min(nextDue, at);
+    }
+    const nx = calOccurrence(e, now + e.reminderMin * 60000 + 1);
+    if (nx) nextDue = Math.min(nextDue, nx - e.reminderMin * 60000);
+  }
+  const dhaka = new Date(now + 6 * 3600000);
+  const todayKey = calDhakaDate(now);
+  let holidayDue = [];
+  if (dhaka.getUTCHours() === 8 && dhaka.getUTCMinutes() < 10
+      && rec.holidaySentDay !== todayKey) {
+    const extra = (await cacheGet("calendar-holidays-extra").catch(() => null)) || {};
+    const all = { ...CAL_HOLIDAYS, ...extra };
+    const tomorrowKey = calDhakaDate(now + 86400000);
+    if (all[todayKey]) holidayDue.push({ date: todayKey, name: all[todayKey], when: "Today" });
+    if (all[tomorrowKey]) holidayDue.push({ date: tomorrowKey, name: all[tomorrowKey], when: "Tomorrow" });
+    rec.holidaySentDay = todayKey; dirty = true;
+  }
+  if (!due.length && !holidayDue.length) {
+    calNextCheckAt = Math.min(now + 3600000,
+      nextDue === Infinity ? now + 3600000 : Math.max(now + 30000, nextDue - 30000));
+    if (dirty) await cachePut("calendar", { ...rec, sentKeys: sent },
+      365 * 24 * 3600).catch(() => {});
+    return;
+  }
+  const sync = await cacheGet("sync").catch(() => null);
+  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  if (!token) return;
+  for (const d of due.slice(0, 5)) {
+    const when = new Date(d.start + 6 * 3600000).toISOString()
+      .slice(0, 16).replace("T", " ");
+    const alertId = "cal-" + d.key.replace(":", "-");
+    const title = d.e.title, body = when + (d.e.note ? "  ·  " + d.e.note : "");
+    const r = await sendPush(env, token, { title, body,
+      data: { type: "calendar_reminder", alertId, eventKey: d.key,
+        sev: "2", title, body, ts: String(now) }, tag: alertId });
+    if (r && r.ok) { sent[d.key] = now; dirty = true; }
+  }
+  for (const hday of holidayDue) {
+    const alertId = "calh-" + hday.date + "-" + hday.when.toLowerCase();
+    const title = "Govt holiday " + hday.when.toLowerCase();
+    const body = hday.name.replace(/ \*$/, "") + " · " + hday.date;
+    const r = await sendPush(env, token, { title, body,
+      data: { type: "calendar_holiday", alertId,
+        eventKey: "holiday:" + hday.date + ":" + hday.when,
+        sev: "2", title, body, ts: String(now) }, tag: alertId });
+    if (!r || !r.ok) rec.holidaySentDay = "";
+  }
+  for (const k of Object.keys(sent))
+    if (now - sent[k] > 7 * 86400000) { delete sent[k]; dirty = true; }
+  if (dirty) await cachePut("calendar", { ...rec, sentKeys: sent },
+    365 * 24 * 3600).catch(() => {});
+  calNextCheckAt = now + 30000;
+}
+
 async function deliveryStats(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env)))

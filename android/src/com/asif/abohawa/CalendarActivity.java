@@ -130,6 +130,11 @@ public class CalendarActivity extends Activity{
         root.addView(sync);
         setContentView(root);
         render();
+        // v4.48 own server sync on open (change also syncs);
+        // re-render if the server set/holidays were newer.
+        BdCalendar.syncAsync(this,new Runnable(){ public void run(){
+            runOnUiThread(new Runnable(){ public void run(){
+                if(!isFinishing()) render(); }}); }});
     }
     void step(int dir){
         if(mode==0) cursor.add(Calendar.MONTH,dir);
@@ -181,7 +186,7 @@ public class CalendarActivity extends Activity{
                     day.set(Calendar.DAY_OF_MONTH,dnum);
                     boolean sel=BdCalendar.sameDay(day,selected);
                     boolean tod=isToday(day);
-                    String hol=BdCalendar.holiday(day);
+                    String hol=BdCalendar.holiday(this,day);
                     int dateColor=sel?BLACK:(hol!=null||isWeekend(day)?RED:SOFT);
                     TextView dn=tv(""+dnum,15,dateColor,tod||sel?3:2);
                     dn.setGravity(Gravity.CENTER);
@@ -222,7 +227,7 @@ public class CalendarActivity extends Activity{
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin=dp(8); card.setLayoutParams(lp);
-            String hol=BdCalendar.holiday(day);
+            String hol=BdCalendar.holiday(this,day);
             TextView t=tv(new SimpleDateFormat("EEEE d MMMM",Locale.ENGLISH)
                 .format(day.getTime())+"  ·  "+BdCalendar.banglaLabel(day),
                 14,isToday(day)?WHITE:SOFT,3);
@@ -254,7 +259,7 @@ public class CalendarActivity extends Activity{
         card.addView(tv(BdCalendar.banglaLabel(day)+"  ·  "
             +new SimpleDateFormat("EEEE",Locale.ENGLISH).format(day.getTime())
             +(isWeekend(day)?"  ·  Weekend":""),12,MUTED,1));
-        String hol=BdCalendar.holiday(day);
+        String hol=BdCalendar.holiday(this,day);
         if(hol!=null){
             TextView ht=tv(hol,14,RED,2); ht.setPadding(0,dp(8),0,0);
             card.addView(ht);
