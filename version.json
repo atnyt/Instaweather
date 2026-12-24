@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.26 radar pure black AMOLED map, bold clear white labels. Alert/sound same.",
- "versionCode": 146,
- "versionName": "4.26"
+ "notes": "v4.27 radar premium earth colour map, no boundary line, Bangladesh fill tint, cream bold labels. Alert/sound same.",
+ "versionCode": 147,
+ "versionName": "4.27"
 }
