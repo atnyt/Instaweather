@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.20 radar premium: crossfade, timeline scrub, speed, dark map, pulse marker, approx rain ETA. Alert/sound/design same.",
- "versionCode": 140,
- "versionName": "4.20"
+ "notes": "v4.21 radar batch 2: auto setup, pinch/pan, recenter, legend, tap rain state, satellite, fullscreen, gold rings, direction arrow. Alert/sound/design same.",
+ "versionCode": 141,
+ "versionName": "4.21"
 }

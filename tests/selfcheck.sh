@@ -882,4 +882,13 @@ grep -qF 'Rain not detected on radar near you' android/src/com/asif/abohawa/Main
 grep -qF 'approx. rain ETA' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar eta"; exit 1; }
 if grep -qF '"No rain near"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.20 stale no-rain wording"; exit 1; fi
 echo "PASS v4.20 radar premium"
+# v4.21 radar batch 2 regressions
+grep -qF 'ScaleGestureDetector' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 pinch zoom"; exit 1; }
+grep -qF 'onRadarTap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 tap rain state"; exit 1; }
+grep -qF 'radarManualZoom' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 manual override"; exit 1; }
+grep -qF 'Satellite cloud layer' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 satellite toggle"; exit 1; }
+grep -qF 'int[] ringKm={25,50,100}' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 gold rings"; exit 1; }
+grep -qF 'radarLegendRow' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 legend"; exit 1; }
+grep -qF '11*60000L' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 auto refresh"; exit 1; }
+echo "PASS v4.21 radar batch 2"
 echo ALL_SELFCHECKS_OK
