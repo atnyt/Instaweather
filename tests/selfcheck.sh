@@ -1116,5 +1116,11 @@ for pat in 'calendarSync' 'calendarTick' 'CAL_HOLIDAYS' 'calendar-holidays-extra
 done
 echo "PASS v4.48 calendar server sync present"
 
+# Calendar design monochrome v4.49
+for pat in 'v4.49 calendar design matches' 'no red/gold accents' 'bg(ACTIVE,sel?SILVER:BORDER,14)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.49 calendar design: $pat"; exit 1; }
+done
+echo "PASS v4.49 calendar design present"
+
 echo ALL_SELFCHECKS_OK
 

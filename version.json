@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.48 Calendar server sync + FCM reminder/holiday backup, same Instaweather sound/popup. Phone reminder primary.",
- "versionCode": 168,
- "versionName": "4.48"
+ "notes": "v4.49 Calendar design matches Instaweather monochrome premium. Function/sync/notifications unchanged.",
+ "versionCode": 169,
+ "versionName": "4.49"
 }

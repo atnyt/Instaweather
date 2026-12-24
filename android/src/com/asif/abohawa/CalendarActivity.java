@@ -10,6 +10,7 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.49 calendar design matches Instaweather monochrome (Radar/Tomorrow).
 // v4.47 Bangladesh calendar inside Instaweather, separate screen.
 // Pure black premium. Month / Week / Day, govt holidays, Bangla
 // date, events + reminders, local backup/restore. No Salat/weather
@@ -17,7 +18,8 @@ import java.util.*;
 public class CalendarActivity extends Activity{
     static final int BLACK=0xFF000000, CARD=0xFF111315, BORDER=0xFF2A2E33,
         WHITE=0xFFFFFFFF, SOFT=0xFFE6ECF2, MUTED=0xFF9AA3AD, SUB=0xFF6E767F,
-        RED=0xFFFF6B6B, GOLD=0xFFD8B45A;
+        RED=0xFFE6ECF2, GOLD=0xFFC9D2DC, SILVER=0xFFC9D2DC,
+        ACTIVE=0xFF16191D; // v4.49 monochrome: no red/gold accents
     int mode=0; // 0 month 1 week 2 day
     Calendar cursor=Calendar.getInstance();   // month/week anchor
     Calendar selected=Calendar.getInstance();
@@ -165,11 +167,13 @@ public class CalendarActivity extends Activity{
         LinearLayout wd=row();
         String[] days={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
         for(int i=0;i<7;i++){
-            TextView t=tv(days[i],11,(i>=5)?RED:MUTED,2);
+            TextView t=tv(days[i],11,(i>=5)?SOFT:MUTED,2);
             t.setGravity(Gravity.CENTER); t.setPadding(0,dp(4),0,dp(6));
             addWeighted(wd,t,1,0);
         }
-        body.addView(wd);
+        LinearLayout gridCard=col(); gridCard.setBackground(bg(CARD,BORDER,22));
+        gridCard.setPadding(dp(10),dp(10),dp(10),dp(10));
+        gridCard.addView(wd);
         Calendar first=(Calendar)cursor.clone();
         first.set(Calendar.DAY_OF_MONTH,1);
         int lead=first.get(Calendar.DAY_OF_WEEK)-1;
@@ -187,21 +191,21 @@ public class CalendarActivity extends Activity{
                     boolean sel=BdCalendar.sameDay(day,selected);
                     boolean tod=isToday(day);
                     String hol=BdCalendar.holiday(this,day);
-                    int dateColor=sel?BLACK:(hol!=null||isWeekend(day)?RED:SOFT);
+                    int dateColor=(hol!=null?WHITE:(isWeekend(day)?MUTED:SOFT));
                     TextView dn=tv(""+dnum,15,dateColor,tod||sel?3:2);
                     dn.setGravity(Gravity.CENTER);
                     if(sel||tod){
-                        dn.setBackground(bg(sel?WHITE:0xFF23282E,0,14));
+                        dn.setBackground(bg(ACTIVE,sel?SILVER:BORDER,14));
                         dn.setWidth(dp(30)); dn.setHeight(dp(30));
                     }
                     cell.addView(dn);
                     int[] bd=BdCalendar.banglaDate(day);
-                    TextView bt=tv(""+bd[0],9,sel?GOLD:SUB,1);
+                    TextView bt=tv(""+bd[0],9,sel?SILVER:SUB,1);
                     bt.setGravity(Gravity.CENTER); cell.addView(bt);
                     String dots=(hol!=null?"\u25cf":"")
                         +(!BdCalendar.eventsOn(this,day).isEmpty()?" \u25cf":"");
                     TextView dt=tv(dots.length()>0?dots:" ",7,
-                        hol!=null?RED:WHITE,1);
+                        hol!=null?SILVER:WHITE,1);
                     dt.setGravity(Gravity.CENTER); cell.addView(dt);
                     cell.setOnClickListener(new View.OnClickListener(){
                         public void onClick(View v){
@@ -209,8 +213,9 @@ public class CalendarActivity extends Activity{
                 }
                 addWeighted(rw,cell,1,0);
             }
-            body.addView(rw);
+            gridCard.addView(rw);
         }
+        body.addView(gridCard);
         body.addView(dayDetail(selected,true));
     }
     void renderWeek(){
@@ -222,7 +227,7 @@ public class CalendarActivity extends Activity{
         for(int i=0;i<7;i++){
             final Calendar day=(Calendar)start.clone();
             day.add(Calendar.DAY_OF_YEAR,i);
-            LinearLayout card=col(); card.setBackground(bg(CARD,BORDER,16));
+            LinearLayout card=col(); card.setBackground(bg(CARD,BORDER,22));
             card.setPadding(dp(14),dp(10),dp(14),dp(10));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -232,7 +237,7 @@ public class CalendarActivity extends Activity{
                 .format(day.getTime())+"  ·  "+BdCalendar.banglaLabel(day),
                 14,isToday(day)?WHITE:SOFT,3);
             card.addView(t);
-            if(hol!=null) card.addView(tv(hol,12,RED,2));
+            if(hol!=null) card.addView(tv(hol,12,SOFT,2));
             List<JSONObject> evs=BdCalendar.eventsOn(this,day);
             if(evs.isEmpty()&&hol==null) card.addView(tv("No events",12,SUB,1));
             for(JSONObject e:evs) card.addView(eventRow(e));
@@ -249,7 +254,7 @@ public class CalendarActivity extends Activity{
     }
     LinearLayout dayDetail(Calendar day,boolean compact){
         LinearLayout box=col();
-        LinearLayout card=col(); card.setBackground(bg(CARD,BORDER,18));
+        LinearLayout card=col(); card.setBackground(bg(CARD,BORDER,22));
         card.setPadding(dp(16),dp(14),dp(16),dp(14));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -261,7 +266,7 @@ public class CalendarActivity extends Activity{
             +(isWeekend(day)?"  ·  Weekend":""),12,MUTED,1));
         String hol=BdCalendar.holiday(this,day);
         if(hol!=null){
-            TextView ht=tv(hol,14,RED,2); ht.setPadding(0,dp(8),0,0);
+            TextView ht=tv(hol,14,SOFT,2); ht.setPadding(0,dp(8),0,0);
             card.addView(ht);
         }
         List<JSONObject> evs=BdCalendar.eventsOn(this,day);
@@ -278,7 +283,7 @@ public class CalendarActivity extends Activity{
         int mins=e.optInt("startMin");
         String time=String.format(Locale.ENGLISH,"%d:%02d %s",
             ((mins/60+11)%12)+1,mins%60,mins/60<12?"AM":"PM");
-        TextView tt=tv(time,12,GOLD,2); tt.setWidth(dp(76)); r.addView(tt);
+        TextView tt=tv(time,12,SILVER,2); tt.setWidth(dp(76)); r.addView(tt);
         LinearLayout c=col();
         c.addView(tv(e.optString("title","Event"),14,SOFT,2));
         String meta="";
@@ -305,6 +310,7 @@ public class CalendarActivity extends Activity{
             startMin[0]=existing.optInt("startMin",540);
         } else day.setTimeInMillis(selected.getTimeInMillis());
         LinearLayout form=col(); form.setPadding(dp(20),dp(8),dp(20),0);
+        form.setBackgroundColor(BLACK);
         final EditText title=new EditText(this);
         title.setHint("Event title"); title.setTextColor(WHITE);
         title.setHintTextColor(SUB);
