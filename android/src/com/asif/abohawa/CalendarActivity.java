@@ -11,10 +11,14 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.53 Calendar holiday colours + agenda: govt holidays red in
+// grid; today+holiday = dark premium grey pure full circle, white
+// number; agenda header Next holiday (normal label, name below),
+// no Today pill/plus there; no "No events scheduled" line --
+// schedule details only when a schedule exists.
 // v4.52 Calendar homepage icons: plus left, 4-dot right, no circle
-// buttons (same TopIconView as homepage); grid red removed, today/
-// holiday in homepage white/grey, pure round circle, bold white font.
-// Other red places (agenda banner, Important, delete) stay.
+// buttons (same TopIconView as homepage), pure round circle, bold
+// white font. Other red places (agenda banner, Important) stay.
 // v4.50 flagship Calendar: Year/Month/
 // Week/Day, agenda timeline, grouped event sheet, search +
 // overflow sheets. All v4.47-v4.49 logic intact: 2026-2027 govt
@@ -26,7 +30,7 @@ public class CalendarActivity extends Activity{
         PILL=0xFF1A1A1A, SEL=0xFF141414, BORDER=0xFF262626,
         BORDER2=0xFF1F1F1F, WHITE=0xFFFFFFFF, SECOND=0xFF9A9A9A,
         WEEKEND=0xFF8E8E8E, WEEKEND_SUB=0xFF6E6E6E, DIM=0xFF6E6E6E,
-        CORAL=0xFFFF0000;
+        CORAL=0xFFFF0000, TODAY_HOL=0xFF3D3D3D;
     int mode=1; // 0 year 1 month 2 week 3 day
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
@@ -105,7 +109,7 @@ public class CalendarActivity extends Activity{
         return String.format(Locale.ENGLISH,"%d:%02d %s",
             ((mins/60+11)%12)+1,mins%60,mins/60<12?"AM":"PM"); }
     int dayColor(Calendar day,String hol){
-        if(hol!=null) return WHITE; // v4.52 grid: holiday white bold, no red
+        if(hol!=null) return CORAL; // v4.53 grid: govt holiday red
         if(isWeekend(day)) return WEEKEND;
         return WHITE;
     }
@@ -279,7 +283,7 @@ public class CalendarActivity extends Activity{
                             TextView dn=tv(""+dnum,8,dayColor(day,hol),3);
                             dn.setGravity(Gravity.CENTER); cell.addView(dn);
                             TextView dt=tv(hol!=null?"\u25cf":(hasEv?"\u25cf":" "),4,
-                                WHITE,1);
+                                hol!=null?CORAL:WHITE,1);
                             dt.setGravity(Gravity.CENTER); cell.addView(dt);
                         } else cell.addView(tv(" ",8,DIM,1));
                         addW(wrow,cell,1,0);
@@ -345,27 +349,31 @@ public class CalendarActivity extends Activity{
                 LinearLayout inner=col();
                 inner.setGravity(Gravity.CENTER_HORIZONTAL);
                 inner.setPadding(0,dp(3),0,dp(2));
-                // v4.52 pure round circle: OVAL shape, exact 50x50dp square
-                if(tod) inner.setBackground(oval(WHITE,0,0));
+                // v4.53 pure full circle: OVAL, exact 50x50dp square.
+                // today+holiday: dark premium grey circle, white number;
+                // today alone: white circle, black number.
+                if(tod) inner.setBackground(oval(hol!=null?TODAY_HOL:WHITE,0,0));
                 else if(sel) inner.setBackground(oval(BLACK,WHITE,1.5f));
-                int numColor=tod?BLACK:(!inMonth?0xFF555555:dayColor(day,hol));
+                int numColor=tod?(hol!=null?WHITE:BLACK)
+                    :(!inMonth?0xFF555555:dayColor(day,hol));
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
                 inner.addView(dn);
                 int[] bd=BdCalendar.banglaDate(day);
-                int subColor=tod?0xFF444444:(!inMonth?0xFF444444
+                int subColor=tod?(hol!=null?0xFFD9D9D9:0xFF444444)
+                    :(!inMonth?0xFF444444
                     :(isWeekend(day)?WEEKEND_SUB:SECOND));
                 TextView bt=tv(""+bd[0],11,subColor,3);
                 bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
                 inner.addView(bt);
                 LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
-                if(hol!=null) dots.addView(tv("\u25cf",7,tod?BLACK:WHITE,1));
+                if(hol!=null) dots.addView(tv("\u25cf",7,CORAL,1));
                 int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
                 for(int k=0;k<Math.min(3,evn);k++){
-                    TextView d=tv("\u25cf",6,tod?BLACK:WHITE,1);
+                    TextView d=tv("\u25cf",6,tod?(hol!=null?WHITE:BLACK):WHITE,1);
                     d.setPadding(dp(1),0,0,0); dots.addView(d);
                 }
-                if(evn>3) dots.addView(tv("+",8,tod?BLACK:WHITE,3));
+                if(evn>3) dots.addView(tv("+",8,tod?(hol!=null?WHITE:BLACK):WHITE,3));
                 if(dots.getChildCount()==0) dots.addView(tv(" ",6,DIM,1));
                 inner.addView(dots);
                 cell.addView(inner,new LinearLayout.LayoutParams(dp(50),dp(50)));
@@ -425,19 +433,26 @@ public class CalendarActivity extends Activity{
         head.addView(titles,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         String hol=BdCalendar.holiday(this,day);
-        String chip=isToday(day)?"Today":(hol!=null?"Holiday"
-            :(isWeekend(day)?"Weekend":null));
-        if(chip!=null){
-            TextView ch=tv(chip,11,hol!=null&&!isToday(day)?CORAL:WHITE,2);
-            ch.setPadding(dp(10),dp(5),dp(10),dp(5));
-            ch.setBackground(bg(SHEET,hol!=null&&!isToday(day)?CORAL:BORDER,14));
-            head.addView(ch);
-            View sp=new View(this);
-            sp.setLayoutParams(new LinearLayout.LayoutParams(dp(8),1));
-            head.addView(sp);
+        // v4.53: no Today pill / plus in agenda header; Next holiday
+        // sits there instead -- normal label above, holiday below.
+        Object[] nh=nextHoliday(day);
+        if(nh!=null){
+            final Calendar hc=(Calendar)nh[0];
+            LinearLayout nhBox=col(); nhBox.setGravity(Gravity.END);
+            nhBox.setPadding(dp(10),0,0,0);
+            TextView nhL=tv("Next holiday",12,SECOND,1);
+            nhL.setGravity(Gravity.END); nhBox.addView(nhL);
+            TextView nhN=tv(fmt(hc,"d MMM")+"  \u00b7  "
+                +((String)nh[1]).replace(" *",""),13,WHITE,2);
+            nhN.setGravity(Gravity.END); nhN.setSingleLine(true);
+            nhN.setEllipsize(TextUtils.TruncateAt.END);
+            nhBox.addView(nhN);
+            nhBox.setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){
+                    selected=(Calendar)hc.clone();
+                    cursor=(Calendar)hc.clone(); mode=1; render(); }});
+            head.addView(nhBox);
         }
-        head.addView(circleBtn("+",new View.OnClickListener(){
-            public void onClick(View v){ editSheet(null,day,-1); }}));
         card.addView(head);
         if(hol!=null){
             LinearLayout banner=row();
@@ -457,30 +472,9 @@ public class CalendarActivity extends Activity{
             banner.addView(ph);
             card.addView(banner);
         }
+        // v4.53: schedule details only when a schedule exists;
+        // no "No events scheduled" line, no next-holiday strip here.
         List<JSONObject> evs=BdCalendar.eventsOn(this,day);
-        if(evs.isEmpty()){
-            TextView nt=tv("No events scheduled",13,SECOND,1);
-            nt.setPadding(0,dp(14),0,dp(4)); card.addView(nt);
-            Object[] nh=nextHoliday(day);
-            if(nh!=null){
-                final Calendar hc=(Calendar)nh[0];
-                LinearLayout strip=row();
-                strip.setBackground(bg(SHEET,BORDER2,14));
-                strip.setPadding(dp(12),dp(10),dp(12),dp(10));
-                topMargin(strip,8);
-                strip.addView(tv("\u25cf",8,CORAL,1));
-                TextView st=tv("  Next holiday  ·  "+fmt(hc,"d MMM")+"  ·  "
-                    +((String)nh[1]).replace(" *",""),12,SECOND,2);
-                st.setEllipsize(TextUtils.TruncateAt.END); st.setSingleLine(true);
-                strip.addView(st,new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,1));
-                strip.setOnClickListener(new View.OnClickListener(){
-                    public void onClick(View v){
-                        selected=(Calendar)hc.clone();
-                        cursor=(Calendar)hc.clone(); mode=1; render(); }});
-                card.addView(strip);
-            }
-        }
         for(int i=0;i<evs.size();i++)
             card.addView(timelineRow(evs.get(i),day,i==evs.size()-1));
         return card;
@@ -608,7 +602,7 @@ public class CalendarActivity extends Activity{
             cell.addView(tv(""+bd[0],9,isWeekend(day)?WEEKEND_SUB:SECOND,1));
             int evn=BdCalendar.eventsOn(this,day).size();
             cell.addView(tv(hol!=null?"\u25cf":(evn>0?"\u25cf":" "),6,
-                WHITE,1));
+                hol!=null?CORAL:WHITE,1));
             cell.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     selected=(Calendar)day.clone(); render(); }});

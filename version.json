@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.52 Calendar homepage icons: plus left, 4-dot right, no circle buttons; grid red removed, today/holiday white/grey, pure round circle, bold white font. Other red places stay. Logic preserved.",
- "versionCode": 172,
- "versionName": "4.52"
+ "notes": "v4.53 Calendar: govt holidays red; today+holiday dark premium grey pure full circle, white number; agenda header Next holiday, no Today pill/plus; no No-events line, schedule only when exists. Logic preserved.",
+ "versionCode": 173,
+ "versionName": "4.53"
 }

@@ -1117,7 +1117,7 @@ done
 echo "PASS v4.48 calendar server sync present"
 
 # Flagship Calendar v4.50 (supersedes v4.49 design)
-for pat in 'v4.52 Calendar homepage icons' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'oval(WHITE,0,0)' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'oval(hol!=null?TODAY_HOL:WHITE,0,0)' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
 for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
@@ -1127,7 +1127,8 @@ done
 for pat in 'Quick create' 'Other participants' 'Attachments' 'My calendar' 'Time zone' '0xFF111315' '0xFF16191D' '0xFFC9D2DC'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.50 bloat/tint: $pat"; exit 1; }
 done
-echo "PASS v4.52 calendar homepage icons present"
+grep -qF 'tv("No events scheduled"' android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.53 no-events line"; exit 1; }
+echo "PASS v4.53 calendar holiday colours present"
 
 echo ALL_SELFCHECKS_OK
 
