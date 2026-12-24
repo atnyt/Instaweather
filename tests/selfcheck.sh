@@ -804,4 +804,11 @@ grep -qF 'sev >= 2 && msg.title && data.alertId' server-push/worker/src/index.js
 grep -qF 'tag: data.alertId' server-push/worker/src/index.js || { echo "FAIL v4.16 tray tag alertId"; exit 1; }
 node --check server-push/worker/src/index.js || { echo "FAIL v4.16 worker syntax"; exit 1; }
 echo "PASS v4.16 delivery fix"
+# v4.17 flap fix + true wording
+if grep -rq 'Always-on started on your phone' server-push/ android/src/; then echo "FAIL v4.17 stale Always-on wording"; exit 1; fi
+grep -qF 'Backup check started on your phone' server-push/watchdog/src/index.js || { echo "FAIL v4.17 backup wording watchdog"; exit 1; }
+grep -qF 'DOWN_CONFIRM_MS = 120 * 1000' server-push/watchdog/src/index.js || { echo "FAIL v4.17 confirm window"; exit 1; }
+grep -qF 'suspectSince' server-push/watchdog/src/index.js || { echo "FAIL v4.17 suspectSince"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.17 watchdog syntax"; exit 1; }
+echo "PASS v4.17 flap fix"
 echo ALL_SELFCHECKS_OK

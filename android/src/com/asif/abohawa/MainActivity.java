@@ -1487,7 +1487,7 @@ public class MainActivity extends Activity{
             String aoBeatTxt=aoBeat>0
                 ?" (heartbeat "+Math.max(0,(System.currentTimeMillis()-aoBeat)/60000)+" min ago)":"";
             sb.append("\n").append(sd
-                ?"! Server down known - Always-on "+(ao?"ON (local alerts running)":"starting/stale")+aoBeatTxt
+                ?"! Server down known - backup check on phone"+(ao?" (Always-on ON, local alerts running)":" (Always-on manual only)")+aoBeatTxt
                 :"\u2713 Server watch: no down state"+(ao?" (Always-on ON"+aoBeatTxt+")"
                     :aoShould?" (Always-on starting/stale"+aoBeatTxt+")":""));
             sb.append(bgTestResultText(pr));

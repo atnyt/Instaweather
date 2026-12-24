@@ -95,9 +95,9 @@ var CONTROL_TTL = '900s';
 
 var DOWN_TITLE = 'Instaweather server problem';
 var DOWN_BODY =
-  'Weather server check stopped. Always-on started on your phone.';
+  'Weather server check stopped. Backup check started on your phone.';
 var OK_TITLE = 'Instaweather server back';
-var OK_BODY = 'Weather server is working again. Always-on off.';
+var OK_BODY = 'Weather server is working again. Backup check off.';
 var TEST_DOWN_BODY =
   'TEST only (Apps Script watchdog simulate). Always-on may start ' +
   'briefly; healthy server checks stop it.';

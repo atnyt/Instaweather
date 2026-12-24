@@ -70,7 +70,7 @@ Cloudflare watchdog আগের মতোই data-only, companion ছাড়�
       "controlId": "down-<uuid>",
       "alertId": "down-<uuid>",
       "title": "Instaweather server problem",
-      "body": "Weather server check stopped. Always-on started on your phone.",
+      "body": "Weather server check stopped. Backup check started on your phone.",
       "ts": "<epoch ms as string>",
       "companion": "1"
     },
@@ -85,7 +85,7 @@ Cloudflare watchdog আগের মতোই data-only, companion ছাড়�
 
 Recovery-তে `type: "server_ok"`, `controlId: "ok-<uuid>"`,
 title `Instaweather server back`,
-body `Weather server is working again. Always-on off.`,
+body `Weather server is working again. Backup check off.`,
 priority `NORMAL`। Title/body Cloudflare watchdog-এর সঙ্গে হুবহু এক।
 App ack পাঠায় শুধু দুই Cloudflare Worker-কে, Apps Script ack পায় না —
 তাই ack-resend-এর বদলে fixed hourly reminder।

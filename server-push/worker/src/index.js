@@ -569,8 +569,8 @@ function newControl(down, simulate) {
     ts: Date.now(),
     title: down ? "Instaweather server problem" : "Instaweather server back",
     body: down
-      ? "Weather server check stopped. Always-on started on your phone."
-      : "Weather server is working again. Always-on off.",
+      ? "Weather server check stopped. Backup check started on your phone."
+      : "Weather server is working again. Backup check off.",
     ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
   };
 }

@@ -37,6 +37,7 @@ function mainUrl(env) {
     .replace(/\/+$/, "");
 }
 const HB_STALE_MS = 90 * 1000;
+const DOWN_CONFIRM_MS = 120 * 1000; // v4.17 flap fix: down must persist ~2min before user notify; app backup starts silently on its own health check
 const RUN_STALE_MS = 12 * 60 * 1000;
 // Keep these in sync with worker/src/index.js.
 const CONTROL_TTL = "900s";
@@ -125,8 +126,8 @@ function newControl(down, simulate) {
     type, ts: Date.now(),
     title: down ? "Instaweather server problem" : "Instaweather server back",
     body: down
-      ? "Weather server check stopped. Always-on started on your phone."
-      : "Weather server is working again. Always-on off.",
+      ? "Weather server check stopped. Backup check started on your phone."
+      : "Weather server is working again. Backup check off.",
     ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
   };
 }
@@ -341,7 +342,11 @@ async function check(env, simulate) {
   // Pending-alert retry: down is only recorded once the alert was
   // actually delivered; a failed notify retries (60s throttle)
   // instead of being forgotten forever. Same for recovery.
-  const wantDown = down && !st.down;
+  // v4.17: confirmation window. First stale check only records
+  // suspectSince; notify after DOWN_CONFIRM_MS of continuous down.
+  const suspectSince = down && !st.down ? (st.suspectSince || now) : null;
+  const downConfirmed = down && (st.down || (suspectSince && now - suspectSince >= DOWN_CONFIRM_MS));
+  const wantDown = downConfirmed && !st.down;
   const wantUp = !down && st.down;
   if ((wantDown || wantUp) && now - (st.lastAlertAttempt || 0) >= 60000)
     result = await notify(env, down, down ? reason : "recovered");
@@ -352,7 +357,7 @@ async function check(env, simulate) {
     try { resend = await maybeResendControl(env, down, st); } catch {}
   }
   const confirmedDown = result.alerted ? down : !!st.down;
-  const next = { lastCheck: now, down: confirmedDown,
+  const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
     pendingDown: down && !confirmedDown, reason,
     lastAlertAttempt: (wantDown || wantUp) && result.via ? now : (st.lastAlertAttempt || null),
     lastAlert: result.alerted && down ? now : (st.lastAlert || null),
