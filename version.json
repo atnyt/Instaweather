@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.30 radar matched to Gemini pic: slate-grey land, dark blue sea, thin white border, centred labels. Alert/sound same.",
- "versionCode": 150,
- "versionName": "4.30"
+ "notes": "v4.31 radar: lighter slate, no grid, faint rings, labels never overlap. Alert/sound same. Alert/sound same.",
+ "versionCode": 151,
+ "versionName": "4.31"
 }

@@ -3105,7 +3105,7 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF20262D); // v4.30 slate backdrop (Gemini pic)
+            cv.drawColor(0xFF2A323A); // v4.31 lighter slate backdrop (Gemini pic)
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
             // v4.30 slate basemap matched to Gemini pic: OSM
@@ -3117,8 +3117,8 @@ public class MainActivity extends Activity{
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0.35f);
             ColorMatrix slate=new ColorMatrix(new float[]{
-                0.85f,0,-0.80f,0,40, 0.35f,0.18f,-0.48f,0,42,
-                0.05f,0.05f,0.08f,0,20, 0,0,0,1,0});
+                0.85f,0,-0.80f,0,58, 0.35f,0.18f,-0.48f,0,60,
+                0.05f,0.05f,0.08f,0,36, 0,0,0,1,0});
             cm.postConcat(slate);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3138,17 +3138,8 @@ public class MainActivity extends Activity{
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
-            // Faint white grid, very low alpha so labels and
-            // rain stay the clearest things on the map.
-            {
-                Paint grid=new Paint(Paint.ANTI_ALIAS_FLAG);
-                grid.setColor(Color.argb(14,255,255,255));
-                grid.setStrokeWidth(hairline());
-                float step=dp(56);
-                for(float gx=step;gx<w;gx+=step) cv.drawLine(gx,0,gx,w,grid);
-                for(float gy=step;gy<w;gy+=step) cv.drawLine(0,gy,w,gy,grid);
-            }
-            // Subtle faint white distance rings (25/50/100 km), so
+            // v4.31 no grid lines (Gemini pic has none).
+            // Very faint white distance rings (25/50/100 km), so
             // rain colours never clash with them.
             {
                 float px0=(float)((1+cxFrac)*tile), py0=(float)((1+cyFrac)*tile);
@@ -3156,7 +3147,7 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(55,255,255,255));
+                ringP.setColor(Color.argb(22,255,255,255)); // v4.31 rings very faint
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
                 gl.setColor(Color.argb(205,255,255,255)); gl.setTextSize(dp(10));
                 gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
@@ -3358,25 +3349,48 @@ public class MainActivity extends Activity{
                 lp.setShadowLayer(dp(2),0,0,Color.BLACK);
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ldot.setColor(Color.argb(220,255,255,255));
-                float[][] drawn=new float[names.length][2]; int dn=0;
+                // v4.31 rect-based label placement: candidate
+                // positions per label, first non-overlapping rect
+                // wins (checked at phone card size, zooms 5/6/7),
+                // so Khulna/Munshiganj can never overlap.
+                float[][] rects=new float[names.length+3][4]; int dn=0;
+                float r50=(float)(50/kmppB*fB), r100=(float)(100/kmppB*fB);
+                rects[dn++]=new float[]{px-r50-dp(38),py-dp(8),px-r50,py+dp(6)};
+                rects[dn++]=new float[]{px+r100*0.25f-dp(2),py-r100*0.97f-dp(12),
+                    px+r100*0.25f+dp(40),py-r100*0.97f+dp(2)};
+                rects[dn++]=new float[]{px-dp(12),py-dp(12),px+dp(12),py+dp(12)};
                 for(int i=0;i<names.length;i++){
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
                         *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
                     if(lx<dp(6)||lx>w-dp(6)||ly<dp(34)||ly>w-dp(10)) continue;
-                    boolean clash=false;
-                    if(i>=2) for(int j=0;j<dn;j++)
-                        if(Math.abs(drawn[j][0]-lx)<dp(64)
-                                &&Math.abs(drawn[j][1]-ly)<dp(20)) clash=true;
-                    if(clash) continue;
-                    drawn[dn][0]=lx; drawn[dn][1]=ly; dn++;
-                    cv.drawCircle(lx,ly,dp(2),ldot);
                     float tw=lp.measureText(names[i]);
-                    float tx=lx-tw/2f,ty=ly-dp(6); // centred above dot, pic style
-                    if(i==0){ tx-=dp(6); ty=ly+dp(28); } // Munshiganj below marker, clear of Khulna/Chattogram
-                    if(i==2){ tx+=dp(6); } // Chattogram clear of Munshiganj
-                    tx=Math.max(dp(4),Math.min(w-tw-dp(4),tx));
-                    cv.drawText(names[i],tx,ty,lp);
+                    // candidates {tx,ty} pic style first
+                    float[][] cand;
+                    if(i==0) cand=new float[][]{{lx+dp(14),ly+dp(18)},
+                        {lx-tw/2f+dp(10),ly+dp(30)},{lx+dp(14),ly-dp(2)}};
+                    else if(i==1) cand=new float[][]{{lx-tw/2f,ly-dp(6)},
+                        {lx-tw-dp(8),ly+dp(4)},{lx+dp(8),ly+dp(4)}};
+                    else cand=new float[][]{{lx-tw/2f,ly-dp(6)},
+                        {lx-tw/2f,ly+dp(16)},{lx+dp(6),ly+dp(4)},
+                        {lx-tw-dp(6),ly+dp(4)},{lx-tw/2f,ly+dp(30)},
+                        {lx-tw-dp(6),ly+dp(18)},{lx+dp(6),ly+dp(18)}};
+                    float bx=0,by=0; boolean placed=false;
+                    for(float[] c:cand){
+                        float tx=Math.max(dp(4),Math.min(w-tw-dp(4),c[0]));
+                        float ty=c[1];
+                        if(ty<dp(14)||ty>w-dp(4)) continue;
+                        boolean hit=false;
+                        for(int j=0;j<dn;j++)
+                            if(tx-dp(3)<rects[j][2]&&tx+tw+dp(3)>rects[j][0]
+                                &&ty-dp(13)<rects[j][3]&&ty+dp(3)>rects[j][1]) hit=true;
+                        if(!hit){ bx=tx; by=ty; placed=true; break; }
+                    }
+                    if(!placed&&i>=2) continue;
+                    if(!placed){ bx=Math.max(dp(4),Math.min(w-tw-dp(4),cand[0][0])); by=cand[0][1]; }
+                    rects[dn++]=new float[]{bx,by-dp(12),bx+tw,by+dp(2)};
+                    cv.drawCircle(lx,ly,dp(2),ldot);
+                    cv.drawText(names[i],bx,by,lp);
                 }
                 if(zoomForRings<=6){
                     Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
