@@ -11,20 +11,20 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-// v4.50 flagship Calendar: pure neutral Super AMOLED black &
-// white (zero blue tint), one coral-crimson accent strictly for
-// Bangladesh govt holidays + Important alarm dot. Year/Month/
+// v4.51 exact reference Calendar: pure red today circle, pure
+// white text, super AMOLED black, plus left, 4-dot settings.
+// v4.50 flagship Calendar: Year/Month/
 // Week/Day, agenda timeline, grouped event sheet, search +
 // overflow sheets. All v4.47-v4.49 logic intact: 2026-2027 govt
 // holidays, computed Bangla date, events/repeat/reminders,
 // server sync, holiday notifications, backup/restore.
 // No Weather/Salat here, no Google sync, no Meet, no bloat rows.
 public class CalendarActivity extends Activity{
-    static final int BLACK=0xFF000000, CARD=0xFF0A0A0A, SHEET=0xFF121212,
+    static final int BLACK=0xFF000000, CARD=0xFF0A0A0A, SHEET=0xFF161616,
         PILL=0xFF1A1A1A, SEL=0xFF141414, BORDER=0xFF262626,
-        BORDER2=0xFF1F1F1F, WHITE=0xFFF2F2F2, SECOND=0xFF9A9A9A,
+        BORDER2=0xFF1F1F1F, WHITE=0xFFFFFFFF, SECOND=0xFF9A9A9A,
         WEEKEND=0xFF8E8E8E, WEEKEND_SUB=0xFF6E6E6E, DIM=0xFF6E6E6E,
-        CORAL=0xFFE05B5B;
+        CORAL=0xFFFF0000;
     int mode=1; // 0 year 1 month 2 week 3 day
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
@@ -98,34 +98,34 @@ public class CalendarActivity extends Activity{
         LinearLayout root=col(); root.setBackgroundColor(BLACK);
         root.setPadding(dp(16),dp(34),dp(16),dp(14));
         LinearLayout head=row();
-        TextView back=tv("\u2039",30,WHITE,1); back.setPadding(0,0,dp(10),dp(4));
-        back.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ finish(); }});
-        head.addView(back);
-        LinearLayout titles=col();
-        titles.addView(tv("Calendar",20,WHITE,3));
-        subTv=tv("",12,SECOND,1); titles.addView(subTv);
+        // exact reference: plus circle where 3-line menu was (left),
+        // month title, 4-dot settings circle at right. No 3-line menu.
+        TextView plus=tv("+",30,WHITE,1); plus.setGravity(Gravity.CENTER);
+        plus.setBackground(bg(0xFF111111,0xFF333333,26));
+        plus.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(52)));
+        plus.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ editSheet(null,selected,-1); }});
+        head.addView(plus);
+        LinearLayout titles=col(); titles.setPadding(dp(14),0,0,0);
+        titleTv=tv("",30,WHITE,3); titles.addView(titleTv);
+        subTv=tv("",11,SECOND,1); titles.addView(subTv);
+        titles.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                cursor=Calendar.getInstance(); selected=Calendar.getInstance();
+                render(); }});
         head.addView(titles);
         View sp=new View(this);
         head.addView(sp,new LinearLayout.LayoutParams(0,1,1));
-        head.addView(circleBtn("\u2315",new View.OnClickListener(){
-            public void onClick(View v){ searchSheet(); }}));
-        TextView add=tv("+ Add",13,WHITE,2); add.setGravity(Gravity.CENTER);
-        add.setPadding(dp(11),dp(9),dp(11),dp(9));
-        add.setBackground(bg(SHEET,WHITE,20));
-        add.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ editSheet(null,selected,-1); }});
-        LinearLayout.LayoutParams alp=new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        alp.leftMargin=dp(8); head.addView(add,alp);
-        TextView over=tv("\u22ee",20,SECOND,2); over.setGravity(Gravity.CENTER);
-        over.setPadding(dp(8),dp(6),dp(0),dp(6));
+        TextView over=tv("\u25cf \u25cf\n\u25cf \u25cf",7,WHITE,3);
+        over.setGravity(Gravity.CENTER); over.setLineSpacing(0,1.5f);
+        over.setBackground(bg(0xFF111111,0xFF333333,26));
+        over.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(52)));
         over.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ overflowSheet(); }});
         head.addView(over);
         root.addView(head);
         // unified segmented track Year|Month|Week|Day
-        LinearLayout seg=row(); seg.setBackground(bg(CARD,BORDER,24));
+        LinearLayout seg=row(); seg.setBackground(bg(0xFF161616,0xFF262626,28));
         seg.setPadding(dp(4),dp(4),dp(4),dp(4));
         LinearLayout.LayoutParams segLp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -133,9 +133,9 @@ public class CalendarActivity extends Activity{
         String[] names={"Year","Month","Week","Day"};
         for(int i=0;i<4;i++){
             final int m=i;
-            segPills[i]=tv(names[i],13,SECOND,2);
+            segPills[i]=tv(names[i],15,SECOND,2);
             segPills[i].setGravity(Gravity.CENTER);
-            segPills[i].setPadding(0,dp(8),0,dp(8));
+            segPills[i].setPadding(0,dp(10),0,dp(10));
             segPills[i].setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ mode=m; render(); }});
             addW(seg,segPills[i],1,i>0?4:0);
@@ -145,8 +145,8 @@ public class CalendarActivity extends Activity{
         navRow=nav;
         nav.addView(circleBtn("\u2039",new View.OnClickListener(){
             public void onClick(View v){ step(-1); }}));
-        titleTv=tv("",16,WHITE,3); titleTv.setGravity(Gravity.CENTER);
-        nav.addView(titleTv,new LinearLayout.LayoutParams(0,
+        TextView navTitle=tv("",16,WHITE,3); navTitle.setGravity(Gravity.CENTER);
+        nav.addView(navTitle,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         todayPill=tv("Today",12,SECOND,2); todayPill.setGravity(Gravity.CENTER);
         todayPill.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -191,7 +191,7 @@ public class CalendarActivity extends Activity{
         for(int i=0;i<4;i++){
             boolean a=mode==i;
             segPills[i].setTextColor(a?WHITE:SECOND);
-            segPills[i].setBackground(a?bg(PILL,WHITE,20):null);
+            segPills[i].setBackground(a?bg(0xFF2A2A2A,0,24):null);
         }
         boolean away=!onTodayView();
         todayPill.setTextColor(away?WHITE:DIM);
@@ -207,6 +207,7 @@ public class CalendarActivity extends Activity{
                 +(bf[1]!=bl[1]?" – "+BdCalendar.BANGA_MONTHS[bl[1]]:"")+" "+bl[2]);
         } else subTv.setText("Bangladesh  ·  "
             +BdCalendar.banglaLabel(Calendar.getInstance()));
+        navRow.setVisibility(mode==1?View.GONE:View.VISIBLE);
         body.removeAllViews();
         if(mode==0) renderYear();
         else if(mode==1) renderMonth();
@@ -289,14 +290,17 @@ public class CalendarActivity extends Activity{
 
     // ---------- Month ----------
     void renderMonth(){
-        titleTv.setText(fmt(cursor,"MMMM yyyy"));
-        LinearLayout gridCard=col(); gridCard.setBackground(bg(CARD,BORDER,20));
-        gridCard.setPadding(dp(10),dp(10),dp(10),dp(8));
+        titleTv.setText(fmt(cursor,"MMM"));
+        LinearLayout gridCard=col();
+        gridCard.setPadding(0,dp(6),0,dp(4));
         LinearLayout wd=row();
-        String[] days={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+        TextView wkH=tv("",10,DIM,1);
+        wkH.setLayoutParams(new LinearLayout.LayoutParams(dp(20),
+            ViewGroup.LayoutParams.WRAP_CONTENT)); wd.addView(wkH);
+        String[] days={"S","M","T","W","T","F","S"};
         for(int i=0;i<7;i++){
-            TextView t=tv(days[i],11,i>=5?WEEKEND:SECOND,2);
-            t.setGravity(Gravity.CENTER); t.setPadding(0,dp(2),0,dp(6));
+            TextView t=tv(days[i],14,i>=5?WEEKEND:SECOND,2);
+            t.setGravity(Gravity.CENTER); t.setPadding(0,dp(4),0,dp(8));
             addW(wd,t,1,0);
         }
         gridCard.addView(wd);
@@ -307,55 +311,60 @@ public class CalendarActivity extends Activity{
         int cells=((lead+dim+6)/7)*7;
         for(int r=0;r<cells/7;r++){
             LinearLayout rw=row();
+            Calendar wkCal=(Calendar)first.clone();
+            wkCal.add(Calendar.DAY_OF_YEAR,r*7-lead);
+            TextView wk=tv(""+wkCal.get(Calendar.WEEK_OF_YEAR),10,DIM,1);
+            wk.setGravity(Gravity.CENTER);
+            wk.setLayoutParams(new LinearLayout.LayoutParams(dp(20),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+            rw.addView(wk);
             for(int colI=0;colI<7;colI++){
                 int dnum=r*7+colI-lead+1;
+                boolean inMonth=dnum>=1&&dnum<=dim;
+                final Calendar day=(Calendar)cursor.clone();
+                day.set(Calendar.DAY_OF_MONTH,1);
+                day.add(Calendar.DAY_OF_YEAR,dnum-1);
+                boolean sel=BdCalendar.sameDay(day,selected);
+                boolean tod=isToday(day);
+                String hol=inMonth?BdCalendar.holiday(this,day):null;
                 LinearLayout cell=col(); cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setPadding(0,dp(4),0,dp(4));
-                if(dnum>=1&&dnum<=dim){
-                    final Calendar day=(Calendar)cursor.clone();
-                    day.set(Calendar.DAY_OF_MONTH,dnum);
-                    boolean sel=BdCalendar.sameDay(day,selected);
-                    boolean tod=isToday(day);
-                    String hol=BdCalendar.holiday(this,day);
-                    LinearLayout inner=col();
-                    inner.setGravity(Gravity.CENTER_HORIZONTAL);
-                    inner.setPadding(0,dp(4),0,dp(3));
-                    if(sel) inner.setBackground(bgW(SEL,WHITE,13,1.5f));
-                    else if(tod) inner.setBackground(bg(CARD,DIM,13));
-                    TextView dn=tv(""+dnum,15,dayColor(day,hol),tod||sel?3:2);
-                    dn.setGravity(Gravity.CENTER); inner.addView(dn);
-                    int[] bd=BdCalendar.banglaDate(day);
-                    int subColor=hol!=null?SECOND
-                        :(isWeekend(day)?WEEKEND_SUB:SECOND);
-                    TextView bt=tv(""+bd[0],9,subColor,1);
-                    bt.setGravity(Gravity.CENTER); inner.addView(bt);
-                    // dots: holiday coral, events white (max 3, + if more),
-                    // today tiny white dot when another date is selected
-                    LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
-                    if(hol!=null) dots.addView(tv("\u25cf",6,CORAL,1));
-                    int evn=BdCalendar.eventsOn(this,day).size();
-                    for(int k=0;k<Math.min(3,evn);k++){
-                        TextView d=tv("\u25cf",6,WHITE,1);
-                        d.setPadding(dp(1),0,0,0); dots.addView(d);
-                    }
-                    if(evn>3) dots.addView(tv("+",8,WHITE,2));
-                    if(tod&&!sel){
-                        TextView d=tv("\u25cf",5,WHITE,1);
-                        d.setPadding(dp(1),0,0,0); dots.addView(d);
-                    }
-                    if(dots.getChildCount()==0) dots.addView(tv(" ",6,DIM,1));
-                    inner.addView(dots);
-                    cell.addView(inner,new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
-                    cell.setOnClickListener(new View.OnClickListener(){
-                        public void onClick(View v){
-                            selected=(Calendar)day.clone(); render(); }});
-                    cell.setOnLongClickListener(new View.OnLongClickListener(){
-                        public boolean onLongClick(View v){
-                            selected=(Calendar)day.clone();
-                            editSheet(null,day,-1); return true; }});
+                cell.setPadding(0,dp(3),0,dp(3));
+                LinearLayout inner=col();
+                inner.setGravity(Gravity.CENTER_HORIZONTAL);
+                inner.setPadding(0,dp(3),0,dp(2));
+                // exact measured: 50dp circle in ~52dp cell, no clipping
+                if(tod) inner.setBackground(bg(CORAL,0,25));
+                else if(sel) inner.setBackground(bgW(BLACK,WHITE,25,1.5f));
+                int numColor=tod?WHITE:(!inMonth?0xFF555555:dayColor(day,hol));
+                TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,
+                    tod||sel?3:2);
+                dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
+                inner.addView(dn);
+                int[] bd=BdCalendar.banglaDate(day);
+                int subColor=tod?WHITE:(!inMonth?0xFF444444
+                    :(isWeekend(day)?WEEKEND_SUB:SECOND));
+                TextView bt=tv(""+bd[0],11,subColor,1);
+                bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
+                inner.addView(bt);
+                LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
+                if(hol!=null) dots.addView(tv("\u25cf",6,tod?WHITE:CORAL,1));
+                int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
+                for(int k=0;k<Math.min(3,evn);k++){
+                    TextView d=tv("\u25cf",6,WHITE,1);
+                    d.setPadding(dp(1),0,0,0); dots.addView(d);
                 }
+                if(evn>3) dots.addView(tv("+",8,WHITE,2));
+                if(dots.getChildCount()==0) dots.addView(tv(" ",6,DIM,1));
+                inner.addView(dots);
+                cell.addView(inner,new LinearLayout.LayoutParams(dp(50),dp(50)));
+                cell.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){
+                        selected=(Calendar)day.clone();
+                        cursor=(Calendar)day.clone(); render(); }});
+                cell.setOnLongClickListener(new View.OnLongClickListener(){
+                    public boolean onLongClick(View v){
+                        selected=(Calendar)day.clone();
+                        editSheet(null,day,-1); return true; }});
                 addW(rw,cell,1,0);
             }
             gridCard.addView(rw);
@@ -393,12 +402,12 @@ public class CalendarActivity extends Activity{
     }
 
     LinearLayout agendaCard(final Calendar day){
-        LinearLayout card=col(); card.setBackground(bg(CARD,BORDER,20));
+        LinearLayout card=col(); card.setBackground(bg(SHEET,0,24));
         card.setPadding(dp(16),dp(14),dp(16),dp(14));
         topMargin(card,12);
         LinearLayout head=row();
         LinearLayout titles=col();
-        titles.addView(tv(fmt(day,"d MMMM yyyy"),17,WHITE,3));
+        titles.addView(tv(isToday(day)?"Today":fmt(day,"d MMMM yyyy"),20,WHITE,3));
         titles.addView(tv(BdCalendar.banglaLabel(day)+"  ·  "+fmt(day,"EEEE"),
             12,SECOND,1));
         head.addView(titles,new LinearLayout.LayoutParams(0,
@@ -873,7 +882,13 @@ public class CalendarActivity extends Activity{
     void searchSheet(){
         LinearLayout box=sheetBox("Search");
         final EditText q=input("Search events and holidays","",false);
-        q.setBackground(bg(PILL,BORDER,16));
+        // glass search bar, same system as Instaweather search page
+        GradientDrawable glass=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(46,255,255,255),Color.argb(22,255,255,255)});
+        glass.setCornerRadius(dp(22));
+        glass.setStroke(Math.max(1,dp(1)),Color.argb(70,255,255,255));
+        q.setBackground(glass);
         LinearLayout qrow=row();
         qrow.addView(q,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
@@ -991,6 +1006,9 @@ public class CalendarActivity extends Activity{
         String syncSub=lastSync>0?"Last synced "
             +new SimpleDateFormat("d MMM, h:mm a",Locale.ENGLISH)
                 .format(new Date(lastSync)):"Not synced yet";
+        box.addView(optionRow("Search","Events and holidays",new View.OnClickListener(){
+            public void onClick(View v){ d.dismiss(); searchSheet(); }}));
+        divider(box);
         box.addView(optionRow("Sync now",syncSub,new View.OnClickListener(){
             public void onClick(View v){
                 d.dismiss(); snack("Syncing");

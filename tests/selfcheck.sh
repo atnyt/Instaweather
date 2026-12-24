@@ -1117,7 +1117,7 @@ done
 echo "PASS v4.48 calendar server sync present"
 
 # Flagship Calendar v4.50 (supersedes v4.49 design)
-for pat in 'v4.50 flagship Calendar' 'CORAL=0xFFE05B5B' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+for pat in 'v4.51 exact reference Calendar' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
 for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
@@ -1127,7 +1127,7 @@ done
 for pat in 'Quick create' 'Other participants' 'Attachments' 'My calendar' 'Time zone' '0xFF111315' '0xFF16191D' '0xFFC9D2DC'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.50 bloat/tint: $pat"; exit 1; }
 done
-echo "PASS v4.50 flagship calendar present"
+echo "PASS v4.51 exact reference calendar present"
 
 echo ALL_SELFCHECKS_OK
 
