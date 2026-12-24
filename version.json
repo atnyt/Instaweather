@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.35 all bug fix incl radar. Alert/sound same.",
- "versionCode": 155,
- "versionName": "4.35"
+ "notes": "v4.36 deep bug fix. Alert/sound same.",
+ "versionCode": 156,
+ "versionName": "4.36"
 }

@@ -465,18 +465,49 @@ public class PendingAlerts {
 
     // ---- Flush: pending (server + local) -> show -> ack ----
     private static boolean flushing = false;
+    private static boolean flushAgain = false;
+    private static String flushAgainWhy = null;
+    // Pure: a flush request during a running flush is queued
+    // for exactly one more pass, never dropped (the running
+    // pass may already be past its fetch when a new alert
+    // lands, so dropping it strands that alert until the
+    // next unrelated trigger).
+    static boolean flushQueueAgainPure(boolean isFlushing) {
+        return isFlushing;
+    }
     public static void flushAsync(final Context ctx, final String why) {
         final Context app = ctx.getApplicationContext();
         synchronized (PendingAlerts.class) {
-            if (flushing) return;
+            if (flushQueueAgainPure(flushing)) {
+                flushAgain = true;
+                flushAgainWhy = why;
+                return;
+            }
             flushing = true;
         }
-        new Thread(new Runnable() { public void run() {
-            try { flush(app, why); }
-            finally {
-                synchronized (PendingAlerts.class) { flushing = false; }
+        Thread t = new Thread(new Runnable() { public void run() {
+            String w = why;
+            while (true) {
+                try { flush(app, w); }
+                catch (Throwable ignored) {}
+                synchronized (PendingAlerts.class) {
+                    if (!flushAgain) {
+                        flushing = false;
+                        return;
+                    }
+                    flushAgain = false;
+                    w = flushAgainWhy;
+                    flushAgainWhy = null;
+                }
             }
-        }}).start();
+        }});
+        try { t.start(); }
+        catch (Throwable th) {
+            synchronized (PendingAlerts.class) {
+                flushing = false; flushAgain = false;
+                flushAgainWhy = null;
+            }
+        }
     }
 
     // Returns number of pending alerts shown. Never throws.

@@ -240,6 +240,14 @@ public class Scheduler{
     static long pendingPollAlarmMs(boolean lowBattery){
         return lowBattery?2*60*1000L:60*1000L;
     }
+    // Pure: stored trigger is kept only inside one interval;
+    // a far-future stored time (clock moved back, interval
+    // shrank) is pulled in, never trusted as-is.
+    static long pendingPollTriggerPure(long next,long now,
+            long intervalMs){
+        return next>now?Math.min(next,now+intervalMs)
+                       :now+intervalMs;
+    }
     public static void schedulePendingPoll(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
@@ -266,8 +274,9 @@ public class Scheduler{
         // change while the pref survives (same rule as the
         // main chain). Same PendingIntent + same trigger
         // keeps the cadence, never pushes it out.
-        long trigger=next>now?next:now+pendingPollAlarmMs(
-            ListenerProbeService.lowBattery(ctx));
+        long trigger=pendingPollTriggerPure(next,now,
+            pendingPollAlarmMs(
+                ListenerProbeService.lowBattery(ctx)));
         Intent i=new Intent(ctx,AlarmReceiver.class);
         i.setAction("com.asif.abohawa.PENDING_POLL");
         i.putExtra("pending_poll",true);

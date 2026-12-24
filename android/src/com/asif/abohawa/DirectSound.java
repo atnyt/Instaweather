@@ -30,31 +30,105 @@ public class DirectSound {
     private static Context appCtx;
     private static String playingSource="";
     private static String playingOwner="";
+    // Deep-audit lock fix: play() used to hold the class lock
+    // through chosen-sound copy (up to 10 MB from a container
+    // URI), candidate prepare and tone decode, so Stop/pause
+    // blocked behind all of it. Now only state changes hold
+    // the class lock; copy/prepare run outside it under a
+    // pending token. Stop/pause during prepare act on the
+    // pending entry at once, and a superseded/stopped
+    // prepare is discarded instead of starting late.
+    // COPY_LOCK serialises chosen-copy file work only.
+    private static final Object COPY_LOCK=new Object();
+    private static final Object TONE_LOCK=new Object();
+    private static int pendingSev=0;
+    private static String pendingOwner="";
+    private static boolean pendingPaused=false;
+    private static long pendingGen=0;
+    // Pure: a preparing sev3 is never displaced by sev1/2;
+    // anything else, the newest play wins.
+    static boolean pendingBlocksPure(int pendingSev,int newSev){
+        return pendingSev>=3&&newSev<3;
+    }
+    // Caller holds the class lock.
+    static void cancelPendingLocked(){
+        if(pendingSev==0) return;
+        pendingGen++; pendingSev=0; pendingOwner="";
+        pendingPaused=false;
+        releaseWakeIfIdleLocked();
+    }
+    static void releaseWakeIfIdleLocked(){
+        if(pendingSev>=3||playingSev>=3) return;
+        try{ if(emergWakeLock!=null&&emergWakeLock.isHeld())
+            emergWakeLock.release(); }catch(Exception ignored){}
+        emergWakeLock=null;
+    }
+    static void acquireWakeLocked(Context app,boolean force){
+        try{
+            if(!force&&emergWakeLock!=null
+                    &&emergWakeLock.isHeld()) return;
+            if(emergWakeLock!=null&&emergWakeLock.isHeld())
+                emergWakeLock.release();
+            PowerManager pm=(PowerManager)app
+                .getSystemService(Context.POWER_SERVICE);
+            if(pm!=null){
+                emergWakeLock=pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "abohawa:emergency-sound");
+                emergWakeLock.setReferenceCounted(false);
+                emergWakeLock.acquire(75000);
+            } else emergWakeLock=null;
+        }catch(Exception ignored){ emergWakeLock=null; }
+    }
+    public static synchronized String currentOwner(){
+        return player!=null?playingOwner:"";
+    }
     private static final java.util.concurrent.ExecutorService SOUND_EXEC=
         java.util.concurrent.Executors.newSingleThreadExecutor();
     // v3.82 audit: sound copy/prepare kokhono main thread-e na.
     public static void playAsync(final Context ctx,final int sev,
             final String owner){
         final Context app=ctx.getApplicationContext();
-        SOUND_EXEC.execute(new Runnable(){public void run(){
-            play(app,sev,owner);}});
+        Runnable r=new Runnable(){public void run(){
+            play(app,sev,owner);}};
+        if(sev>=3){
+            // Emergency never waits in the single-thread queue
+            // behind a sev1/2 copy/prepare.
+            Thread t=new Thread(r); t.setDaemon(true); t.start();
+        } else SOUND_EXEC.execute(r);
     }
     // Stop the sev3 loop whoever owns it: Stop/tap must always
     // be able to silence an emergency loop, even if the owner
     // id in the tapped notification is stale/mismatched.
     public static synchronized boolean stopSev3Loop(){
-        if(player==null||playingSev<3) return false;
-        stopLocked(); return true;
+        boolean did=false;
+        if(pendingSev>=3){ cancelPendingLocked(); did=true; }
+        if(player!=null&&playingSev>=3){ stopLocked(); did=true; }
+        return did;
     }
     public static synchronized boolean stopIfOwner(String owner){
         if(owner==null||owner.length()==0) return false;
-        if(!owner.equals(playingOwner)) return false;
-        stopLocked(); return true;
+        boolean did=false;
+        if(pendingSev!=0&&owner.equals(pendingOwner)){
+            cancelPendingLocked(); did=true;
+        }
+        if(player!=null&&owner.equals(playingOwner)){
+            stopLocked(); did=true;
+        }
+        return did;
     }
     public static synchronized boolean pauseIfOwner(String owner){
+        if(owner!=null&&pendingSev!=0
+                &&owner.equals(pendingOwner)){
+            pendingPaused=true; return true;
+        }
         return owner!=null&&owner.equals(playingOwner)&&pause();
     }
     public static synchronized boolean resumeIfOwner(String owner){
+        if(owner!=null&&pendingSev!=0
+                &&owner.equals(pendingOwner)){
+            pendingPaused=false; return true;
+        }
         return owner!=null&&owner.equals(playingOwner)&&resume();
     }
     // v3.72 emergency wake lock: sev3 loop screen-off-e
@@ -130,30 +204,38 @@ public class DirectSound {
         return vol/(float)max;
     }
 
-    public static synchronized boolean play(Context ctx,int sev){
+    public static boolean play(Context ctx,int sev){
         return play(ctx,sev,"");
     }
-    public static synchronized boolean play(Context ctx,int sev,String owner){
-        // Owner is assigned ONLY when a new player actually
-        // starts (below). A sev1/2 arriving during a sev3 loop
-        // must not steal the sev3 owner, or tap/Stop for the
-        // emergency could no longer stop its loop.
+    // NOT synchronized as a whole (see pending-token note at
+    // the fields): claim under the class lock, copy/prepare
+    // outside it, install under it. Owner is assigned ONLY
+    // when a new player actually starts. A sev1/2 arriving
+    // during a sev3 loop/preparation must not steal the sev3
+    // owner, or tap/Stop for the emergency could no longer
+    // stop its loop. Returning true for a superseded/stopped
+    // prepare is deliberate: another sound owns playback (or
+    // the user stopped it), so the caller must not fall back
+    // to a sounding channel and double the sound. Only a
+    // genuine prepare/start failure returns false.
+    public static boolean play(Context ctx,int sev,String owner){
         long t0=System.currentTimeMillis();
-        String result="fail";
         String source="bundled";
         int vol=-1;
-        try{
-            Context app=ctx.getApplicationContext();
+        final Context app=ctx.getApplicationContext();
+        final long token;
+        synchronized(DirectSound.class){
+            appCtx=app;
             audioMgr=(AudioManager)app.getSystemService(
                 Context.AUDIO_SERVICE);
             if(audioMgr!=null)
                 vol=audioMgr.getStreamVolume(directStream(sev));
-            appCtx=app;
             if(player!=null&&(player.isPlaying()||paused)){
                 // New sev3 during old/paused sev3: take ownership,
                 // unpause, re-arm the 60s cap. Returning success
                 // while the old loop stays paused would be silent.
                 if(sev>=3&&playingSev>=3){
+                    cancelPendingLocked();
                     playingOwner=owner==null?"":owner;
                     if(paused){ player.start(); paused=false; }
                     armSev3Deadline(player);
@@ -163,61 +245,41 @@ public class DirectSound {
                 }
                 // Paused sev3 also protected from sev2 (review).
                 if(!shouldInterrupt(playingSev,sev)){
-                    result="already-playing-sev"+playingSev;
-                    record(app,playingSev,result,
+                    record(app,playingSev,
+                        "already-playing-sev"+playingSev,
                         audioMgr!=null?audioMgr.getStreamVolume(
                             directStream(playingSev)):-1,t0,
                         playingSource);
                     return true;
                 }
-                stopLocked();
-            } else if(player!=null) stopLocked();
-            if(sev>=3){
-                // Wake lock sound shurur agei, 75s timeout.
-                try{
-                    PowerManager pm=(PowerManager)app
-                        .getSystemService(Context.POWER_SERVICE);
-                    if(pm!=null){
-                        emergWakeLock=pm.newWakeLock(
-                            PowerManager.PARTIAL_WAKE_LOCK,
-                            "abohawa:emergency-sound");
-                        emergWakeLock.setReferenceCounted(false);
-                        emergWakeLock.acquire(75000);
-                    }
-                }catch(Exception ignored){ emergWakeLock=null; }
-                // Emergency min volume: ONLY when the user
-                // explicitly turned it ON (default OFF, never
-                // enabled here) alarm volume gets a 40% floor
-                // for the loop, restored after. Otherwise the
-                // app never raises stream volume.
-                try{
-                    if(audioMgr!=null
-                            &&emergencyMinVolumeEnabled(app)){
-                        int mx=audioMgr.getStreamMaxVolume(
-                            AudioManager.STREAM_ALARM);
-                        int target=EmergencyCoordinator
-                            .minVolumeTarget(vol,mx,true);
-                        if(target>vol){
-                            raisedFromVol=vol; raisedToVol=target;
-                            audioMgr.setStreamVolume(
-                                AudioManager.STREAM_ALARM,target,0);
-                            vol=target;
-                        }
-                    }
-                }catch(Exception ignored){}
+                // Interrupt happens at install: the old sound
+                // keeps playing during copy/prepare instead of
+                // a silent gap, and survives a failed prepare
+                // only until the failure path below.
             }
+            if(pendingBlocksPure(pendingSev,sev)){
+                record(app,pendingSev,
+                    "already-preparing-sev"+pendingSev,vol,t0,
+                    playingSource);
+                return true;
+            }
+            token=++pendingGen;
+            pendingSev=sev;
+            pendingOwner=owner==null?"":owner;
+            pendingPaused=false;
+            // Wake lock before prepare so a screen-off sev3
+            // prepare cannot be frozen mid-copy; 75s timeout,
+            // refreshed at install.
+            if(sev>=3) acquireWakeLocked(app,false);
+        }
+        MediaPlayer mp=null;
+        android.os.ParcelFileDescriptor pfd=null;
+        try{
             AudioAttributes aa=new AudioAttributes.Builder()
                 .setUsage(directUsage(sev))
                 .setContentType(
                     AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
-            if(audioMgr!=null&&Build.VERSION.SDK_INT>=26){
-                focusReq=new AudioFocusRequest.Builder(
-                    sev>=3?AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                    :AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(aa).build();
-                audioMgr.requestAudioFocus(focusReq);
-            }
             // candidate chain: chosen-copy (app storage) ->
             // chosen URI -> exact Drip -> system default ->
             // bundled ONLY if every candidate fails prepare.
@@ -236,6 +298,21 @@ public class DirectSound {
             Uri emerg=sev>=3?emergencyUri(app):null;
             java.io.File emergCopy=emerg!=null
                 ?ensureChosenCopy(app,emerg,true):null;
+            // The user may have changed/cleared a slot while
+            // copying: never play the stale choice or a copy
+            // file that change just deleted.
+            Uri chosenNow=chosenUri(app);
+            if(chosen==null?chosenNow!=null
+                    :!chosen.equals(chosenNow)){
+                chosen=chosenNow; copyFile=null;
+            }
+            if(sev>=3){
+                Uri emergNow=emergencyUri(app);
+                if(emerg==null?emergNow!=null
+                        :!emerg.equals(emergNow)){
+                    emerg=emergNow; emergCopy=null;
+                }
+            }
             Uri drip=dripUri(app);
             Uri def=defaultToneUri(app);
             Uri[] candUris={null,emerg,null,chosen,drip,def};
@@ -247,7 +324,7 @@ public class DirectSound {
             String[] candNames={"emergency-copy","emergency",
                 "chosen-copy","chosen",
                 "system-drip","system-default"};
-            MediaPlayer mp=null; String candErr="";
+            String candErr="";
             for(int ci=0;ci<candNames.length&&mp==null;ci++){
                 if(candUris[ci]==null&&candPaths[ci]==null)
                     continue;
@@ -258,8 +335,9 @@ public class DirectSound {
                             dup=true;
                 if(dup) continue;
                 try{
-                    mp=tryPrepare(app,aa,sev,
+                    Prepared prep=tryPrepare(app,aa,sev,
                         candUris[ci],candPaths[ci]);
+                    mp=prep.mp; pfd=prep.pfd;
                     source=candNames[ci];
                 }catch(Exception e2){
                     candErr+=candNames[ci]+":"+
@@ -292,8 +370,6 @@ public class DirectSound {
                 mp.prepare(); source="bundled";
             }
             mp.setLooping(sev>=3);
-            int maxVol=audioMgr!=null?audioMgr
-                .getStreamMaxVolume(directStream(sev)):-1;
             // Player volume 1.0, always. The usage above
             // routes to the notification (sev1/2) / alarm
             // (sev3) stream, and that stream's system volume
@@ -302,14 +378,6 @@ public class DirectSound {
             // Scaling the player by vol/max on top of the
             // stream double-scales and felt fixed/wrong.
             mp.setVolume(1.0f,1.0f);
-            // Diagnostic only: stream level as a percent.
-            int streamPct=(vol>=0&&maxVol>0)
-                ?Math.round(volumeFraction(vol,maxVol)*100):-1;
-            try{ app.getSharedPreferences(WeatherEngine.PREFS,
-                Context.MODE_PRIVATE).edit()
-                .putInt("directVolumePct",streamPct)
-                .putInt("directVolumeMax",maxVol).apply(); }
-            catch(Exception ignored){}
             final MediaPlayer mpRef=mp;
             mp.setOnCompletionListener(new MediaPlayer
                 .OnCompletionListener(){
@@ -318,40 +386,137 @@ public class DirectSound {
                         if(player==mpRef) stopLocked();
                     }
                 }});
-            try{ mp.start(); }
-            catch(Exception startErr){
-                // Prepared but start failed: try bundled once.
-                try{ mp.release(); }catch(Exception ignored){}
-                if("bundled".equals(source)) throw startErr;
-                mp=new MediaPlayer(); mp.setAudioAttributes(aa);
-                if(sev>=3) try{ mp.setWakeMode(app,
-                    PowerManager.PARTIAL_WAKE_LOCK); }
-                    catch(Exception ignored){}
-                mp.setDataSource(toneFile(app).getAbsolutePath());
-                mp.setLooping(sev>=3); mp.setVolume(1.0f,1.0f);
-                final MediaPlayer fbRef=mp;
-                mp.setOnCompletionListener(new MediaPlayer
-                    .OnCompletionListener(){
-                    public void onCompletion(MediaPlayer m){
-                        synchronized(DirectSound.class){
-                            if(player==fbRef) stopLocked();
+            synchronized(DirectSound.class){
+                if(token!=pendingGen){
+                    // Superseded by a newer play or stopped by
+                    // the user while preparing: discard, never
+                    // start late. True = no fallback channel.
+                    try{ mp.release(); }catch(Exception ignored){}
+                    if(pfd!=null) try{ pfd.close(); }
+                        catch(Exception ignored){}
+                    return true;
+                }
+                if(player!=null&&(player.isPlaying()||paused)
+                        &&((sev>=3&&playingSev>=3)
+                           ||!shouldInterrupt(playingSev,sev))){
+                    // A sev3 loop took over meanwhile; it owns
+                    // playback and its owner stays intact.
+                    pendingSev=0; pendingOwner="";
+                    pendingPaused=false;
+                    releaseWakeIfIdleLocked();
+                    try{ mp.release(); }catch(Exception ignored){}
+                    if(pfd!=null) try{ pfd.close(); }
+                        catch(Exception ignored){}
+                    return true;
+                }
+                boolean startPaused=pendingPaused;
+                pendingSev=0; pendingOwner=""; pendingPaused=false;
+                if(player!=null) stopLocked();
+                audioMgr=(AudioManager)app.getSystemService(
+                    Context.AUDIO_SERVICE);
+                if(audioMgr!=null)
+                    vol=audioMgr.getStreamVolume(directStream(sev));
+                if(sev>=3){
+                    acquireWakeLocked(app,true);
+                    // Emergency min volume: ONLY when the user
+                    // explicitly turned it ON (default OFF,
+                    // never enabled here) alarm volume gets a
+                    // 40% floor for the loop, restored after.
+                    // Otherwise never raise stream volume.
+                    try{
+                        if(audioMgr!=null
+                                &&emergencyMinVolumeEnabled(app)){
+                            int mx=audioMgr.getStreamMaxVolume(
+                                AudioManager.STREAM_ALARM);
+                            int target=EmergencyCoordinator
+                                .minVolumeTarget(vol,mx,true);
+                            if(target>vol){
+                                raisedFromVol=vol;
+                                raisedToVol=target;
+                                audioMgr.setStreamVolume(
+                                    AudioManager.STREAM_ALARM,
+                                    target,0);
+                                vol=target;
+                            }
                         }
-                    }});
-                mp.prepare(); mp.start(); source="bundled";
+                    }catch(Exception ignored){}
+                }
+                if(audioMgr!=null&&Build.VERSION.SDK_INT>=26){
+                    focusReq=new AudioFocusRequest.Builder(
+                        sev>=3?AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                        :AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(aa).build();
+                    audioMgr.requestAudioFocus(focusReq);
+                }
+                int maxVol=audioMgr!=null?audioMgr
+                    .getStreamMaxVolume(directStream(sev)):-1;
+                int streamPct=(vol>=0&&maxVol>0)
+                    ?Math.round(volumeFraction(vol,maxVol)*100):-1;
+                try{ app.getSharedPreferences(WeatherEngine.PREFS,
+                    Context.MODE_PRIVATE).edit()
+                    .putInt("directVolumePct",streamPct)
+                    .putInt("directVolumeMax",maxVol).apply(); }
+                catch(Exception ignored){}
+                try{ mp.start(); }
+                catch(Exception startErr){
+                    // Prepared but start failed: try bundled
+                    // once. This rare local-file prepare is
+                    // the only prepare still under the lock.
+                    try{ mp.release(); }catch(Exception ignored){}
+                    if(pfd!=null){ try{ pfd.close(); }
+                        catch(Exception ignored){} pfd=null; }
+                    if("bundled".equals(source)) throw startErr;
+                    mp=new MediaPlayer(); mp.setAudioAttributes(aa);
+                    if(sev>=3) try{ mp.setWakeMode(app,
+                        PowerManager.PARTIAL_WAKE_LOCK); }
+                        catch(Exception ignored){}
+                    mp.setDataSource(
+                        toneFile(app).getAbsolutePath());
+                    mp.setLooping(sev>=3);
+                    mp.setVolume(1.0f,1.0f);
+                    final MediaPlayer fbRef=mp;
+                    mp.setOnCompletionListener(new MediaPlayer
+                        .OnCompletionListener(){
+                        public void onCompletion(MediaPlayer m){
+                            synchronized(DirectSound.class){
+                                if(player==fbRef) stopLocked();
+                            }
+                        }});
+                    mp.prepare(); mp.start(); source="bundled";
+                }
+                player=mp; mp=null;
+                openPfd=pfd; pfd=null;
+                playingSev=sev; paused=false;
+                playingOwner=owner==null?"":owner;
+                playingSource=source;
+                if(startPaused){
+                    // Pause pressed while preparing.
+                    try{ player.pause(); paused=true; }
+                    catch(Exception ignored){}
+                    record(app,sev,"playing-paused",vol,t0,source);
+                }else{
+                    if(sev>=3) armSev3Deadline(player);
+                    vibrate(app,sev);
+                    record(app,sev,"playing",vol,t0,source);
+                }
+                return true;
             }
-            player=mp; playingSev=sev; paused=false;
-            playingOwner=owner==null?"":owner;
-            playingSource=source;
-            if(sev>=3) armSev3Deadline(mp);
-            vibrate(app,sev);
-            result="playing";
-            record(app,sev,result,vol,t0,source);
-            return true;
         }catch(Exception e){
-            result="fail:"+e.getClass().getSimpleName();
-            try{ record(ctx.getApplicationContext(),sev,result,vol,t0,source); }
+            if(mp!=null) try{ mp.release(); }
+                catch(Exception ignored){}
+            if(pfd!=null) try{ pfd.close(); }
+                catch(Exception ignored){}
+            synchronized(DirectSound.class){
+                if(token!=pendingGen) return true;
+                pendingSev=0; pendingOwner=""; pendingPaused=false;
+                // Genuine failure: old player stops too, so
+                // the caller's sounding-channel fallback is
+                // the only sound (never double, never silent).
+                stopLocked();
+            }
+            try{ record(app,sev,
+                "fail:"+e.getClass().getSimpleName(),vol,t0,source); }
             catch(Exception ignored){}
-            synchronized(DirectSound.class){ stopLocked(); }
             return false;
         }
     }
@@ -379,13 +544,21 @@ public class DirectSound {
     static String copyBase(boolean emerg){
         return emerg?"emergency_sound_copy":"chosen_sound_copy";
     }
+    // One prepared candidate plus its pfd fallback descriptor
+    // (local to the prepare, NOT a shared static: prepares now
+    // run outside the class lock and may overlap a superseded
+    // one). The pfd becomes openPfd only at install and is
+    // closed in stopLocked; a discarded prepare closes its own.
+    static class Prepared{
+        MediaPlayer mp;
+        android.os.ParcelFileDescriptor pfd;
+    }
     // Prepare one candidate fully or throw. Exactly one of
-    // uri/path is non-null. A pfd fallback descriptor stays
-    // open in openPfd on success (closed in stopLocked) and
-    // is closed here on any failure.
-    static MediaPlayer tryPrepare(Context app,AudioAttributes aa,
+    // uri/path is non-null.
+    static Prepared tryPrepare(Context app,AudioAttributes aa,
             int sev,Uri uri,String path) throws Exception{
         MediaPlayer trial=new MediaPlayer();
+        android.os.ParcelFileDescriptor localPfd=null;
         try{
             trial.setAudioAttributes(aa);
             if(sev>=3) try{ trial.setWakeMode(app,
@@ -401,7 +574,7 @@ public class DirectSound {
                     .getContentResolver()
                     .openFileDescriptor(uri,"r");
                 if(pfd==null) throw e1;
-                openPfd=pfd; // closed in stopLocked
+                localPfd=pfd;
                 trial.reset(); trial.setAudioAttributes(aa);
                 if(sev>=3) try{ trial.setWakeMode(app,
                     PowerManager.PARTIAL_WAKE_LOCK); }
@@ -409,11 +582,13 @@ public class DirectSound {
                 trial.setDataSource(pfd.getFileDescriptor());
             }
             trial.prepare();
-            return trial;
+            Prepared out=new Prepared();
+            out.mp=trial; out.pfd=localPfd;
+            return out;
         }catch(Exception e){
             try{ trial.release(); }catch(Exception ignored){}
-            if(openPfd!=null){ try{ openPfd.close(); }
-                catch(Exception ignored){} openPfd=null; }
+            if(localPfd!=null){ try{ localPfd.close(); }
+                catch(Exception ignored){} }
             throw e;
         }
     }
@@ -426,7 +601,11 @@ public class DirectSound {
     static void setSlotUri(Context ctx,Uri u,String title,
             final boolean emerg){
         final Context app=ctx.getApplicationContext();
-        synchronized(DirectSound.class){
+        // COPY_LOCK (not the class lock): a slot change waits
+        // only for an in-flight copy, never blocks Stop, and
+        // an in-flight copy cannot resurrect the old choice's
+        // copy prefs after this clear.
+        synchronized(COPY_LOCK){
             app.getSharedPreferences(WeatherEngine.PREFS,
                 Context.MODE_PRIVATE).edit()
                 .putString(emerg?"emergSoundUri":"chosenSoundUri",
@@ -444,13 +623,13 @@ public class DirectSound {
         }
         if(u!=null){
             // Copy off the caller's (UI) thread. play() also
-            // ensures the copy synchronously, so an immediate
-            // test play still uses the copy, never races it:
-            // both paths hold the class lock while copying.
+            // ensures the copy, so an immediate test play
+            // still uses the copy, never races it: both paths
+            // serialise on COPY_LOCK while copying.
             final Uri fu=u;
             Thread t=new Thread(new Runnable(){
                 public void run(){
-                    synchronized(DirectSound.class){
+                    synchronized(COPY_LOCK){
                         Uri cur=slotUri(app,emerg);
                         if(cur!=null&&cur.equals(fu))
                             ensureChosenCopy(app,fu,emerg);
@@ -465,10 +644,14 @@ public class DirectSound {
     // Returns null (and records chosenCopyError) when the
     // sound is empty, over the size cap, truncated, or
     // unreadable; the caller then falls back to the URI.
-    // Caller must hold the DirectSound class lock (play and
-    // the setChosenUri copy thread both do), so a half-
-    // written copy is never observed.
+    // Serialised on COPY_LOCK so a half-written copy is
+    // never observed and Stop never waits for a copy.
     static java.io.File ensureChosenCopy(Context app,Uri chosen,boolean emerg){
+        synchronized(COPY_LOCK){
+            return ensureChosenCopyLocked(app,chosen,emerg);
+        }
+    }
+    static java.io.File ensureChosenCopyLocked(Context app,Uri chosen,boolean emerg){
         try{
             SharedPreferences pr=app.getSharedPreferences(
                 WeatherEngine.PREFS,Context.MODE_PRIVATE);
@@ -593,7 +776,9 @@ public class DirectSound {
         }catch(Exception e){ return false; }
     }
     static void deleteChosenCopyFiles(Context app,boolean emerg){
-        deleteStaleChosenCopies(app,null,emerg);
+        synchronized(COPY_LOCK){
+            deleteStaleChosenCopies(app,null,emerg);
+        }
     }
     // Delete this slot's copy files in app storage except keep.
     static void deleteStaleChosenCopies(Context app,
@@ -750,7 +935,8 @@ public class DirectSound {
         }catch(Exception e){ return "Sound check failed"; }
     }
     public static synchronized String playerState(){
-        if(player==null) return "stopped";
+        if(player==null) return pendingSev>0
+            ?"preparing sev"+pendingSev:"stopped";
         try{ if(player.isPlaying()) return "playing sev"+playingSev; }
         catch(Exception ignored){}
         return paused?"paused sev"+playingSev:"stopped";
@@ -803,6 +989,7 @@ public class DirectSound {
     // v3.80 last play details history thake, screenshot-e
     // karon bojha jay; stop-e muche fela hoy na.
     public static synchronized void stopAndReset(Context ctx){
+        cancelPendingLocked();
         stopLocked();
         try{
             Context app=ctx.getApplicationContext();
@@ -815,6 +1002,11 @@ public class DirectSound {
     // Bundled tone ships as base64 text resource (repo push is
     // UTF-8 only); decode once to cache, MediaPlayer plays it.
     static java.io.File toneFile(Context app) throws Exception{
+        // Two prepares (new + superseded) must not decode/
+        // write the same cache file at once.
+        synchronized(TONE_LOCK){ return toneFileLocked(app); }
+    }
+    static java.io.File toneFileLocked(Context app) throws Exception{
         java.io.File f=new java.io.File(app.getCacheDir(),
             "alert_tone_drip_v366.wav");
         if(f.exists()&&f.length()>10000) return f;
@@ -897,6 +1089,7 @@ public class DirectSound {
         raisedFromVol=-1; raisedToVol=-1;
     }
     public static synchronized void stop(){
+        cancelPendingLocked();
         stopLocked();
     }
     static void record(Context app,int sev,String result,int vol,

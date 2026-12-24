@@ -54,7 +54,11 @@ limit, so app + server stay inside it):
   key set (server 45/day + app guard 45/day).
 - Quota burn-rate guard: >=70% non-essential tiers slow x2 and
   pace-over-cap pauses non-emergency calls; >=90% essential only;
-  last 20% (>=80%) essential emergency only.
+  last 20% (>=80%) essential emergency only. Ledger check-and-
+  increment is atomic (D1 conditional update + retry, in-isolate
+  mutex), so concurrent invocations cannot lose counts or
+  overshoot a cap; the same CAS guards the risk/xweather/push-
+  test day caps, handover epoch and delivery ledger.
 - Calibration logging (hourly sample, thresholds unchanged):
   source ages, model agreement, forecast-vs-observation rain/fog
   hit-miss and temp error, alert counts; summary in authed

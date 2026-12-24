@@ -848,7 +848,7 @@ assert src.index('await cachePutMany(endWrites)') < src.index('await weatherNext
 assert src.index('await cachePutMany(endWrites)') < src.index('await calibrationLog(now,'), "calibration before endWrites"
 # fetch handler resets subreqUsed
 fetch=src[src.index('async fetch(req, env)'):]
-assert 'subreqUsed = 0;' in fetch[:300], "fetch subreqUsed reset"
+assert 'subreqUsed = 0;' not in fetch[:300], "fetch must not reset subreqUsed"
 print("PASS v4.19 ordering/reset")
 PYEOF
 grep -qF 'lastReminderAttemptAt = now' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v4.19 reminder attempt record"; exit 1; }
@@ -983,7 +983,7 @@ grep -qF 'finished[0] >= 2' android/src/com/asif/abohawa/PendingAlerts.java \
   || { echo "FAIL staggered both-fail wake missing"; exit 1; }
 grep -qF 'c < 0x20' android/src/com/asif/abohawa/PushReceiver.java \
   || { echo "FAIL jsonEsc control-char escape missing"; exit 1; }
-grep -qF 'trigger=next>now?next:' android/src/com/asif/abohawa/Scheduler.java \
+grep -qF 'trigger=pendingPollTriggerPure(next,now,' android/src/com/asif/abohawa/Scheduler.java \
   || { echo "FAIL pending-poll rearm missing"; exit 1; }
 grep -qF 'watchdogArmedAt",0' android/src/com/asif/abohawa/BootReceiver.java \
   || { echo "FAIL watchdog rearm on boot/update missing"; exit 1; }
@@ -992,5 +992,44 @@ grep -qF 'ed.remove("localPending")' android/src/com/asif/abohawa/WeatherEngine.
 grep -qF 'forceCheck=fromInstaller' android/src/com/asif/abohawa/UpdateManager.java \
   || { echo "FAIL update resume interval missing"; exit 1; }
 echo "PASS post-v4.34 bug-fix batch wiring present"
+
+# Deep-audit batch wiring: DirectSound pending-token lock,
+# SecretStore no-plaintext save, simulate isolation, flush
+# lost-wakeup, ack/deadline owner, pending-poll cap.
+for pat in 'pendingBlocksPure' 'cancelPendingLocked' \
+           'COPY_LOCK' 'already-preparing-sev' \
+           'currentOwner' 'preparing sev'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java \
+    || { echo "FAIL deep-audit DirectSound: $pat"; exit 1; }
+done
+if grep -qF 'public static synchronized boolean play(' \
+    android/src/com/asif/abohawa/DirectSound.java; then
+  echo "FAIL DirectSound play holds class lock again"; exit 1
+fi
+for pat in 'simulateDownAllowedPure' 'simulateUpAllowedPure' \
+           'simulate down refused' 'simulate up refused'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/Outage.java \
+    || { echo "FAIL deep-audit simulate: $pat"; exit 1; }
+done
+grep -qF 'flushQueueAgainPure' \
+  android/src/com/asif/abohawa/PendingAlerts.java \
+  || { echo "FAIL deep-audit flush queue"; exit 1; }
+grep -qF 'deadlineAppliesPure' \
+  android/src/com/asif/abohawa/EmergencyCoordinator.java \
+  || { echo "FAIL deep-audit deadline owner"; exit 1; }
+grep -qF 'pendingPollTriggerPure' \
+  android/src/com/asif/abohawa/Scheduler.java \
+  || { echo "FAIL deep-audit poll trigger cap"; exit 1; }
+if grep -qF 'putString(name, value)' \
+    android/src/com/asif/abohawa/SecretStore.java; then
+  echo "FAIL SecretStore plaintext fallback is back"; exit 1
+fi
+grep -qF 'statusError' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL secret error not shown in Safe"; exit 1; }
+grep -qF 'NOT saved - secure storage failed' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL secret save failure popup missing"; exit 1; }
+echo "PASS deep-audit batch wiring present"
 
 echo ALL_SELFCHECKS_OK

@@ -49,6 +49,14 @@ public class EmergencyCoordinator {
     static boolean heartbeatStalePure(long heartbeatAt, long now) {
         return heartbeatAt <= 0 || now - heartbeatAt > 90 * 1000L;
     }
+    // Pure: the sound deadline may stop only the loop owned
+    // by the current emergency. A manual/test sev3 loop (or
+    // a newer alert's loop) is never cut by a stale deadline.
+    static boolean deadlineAppliesPure(String playingOwner,
+            String emergId) {
+        return emergId != null && emergId.length() > 0
+            && emergId.equals(playingOwner);
+    }
 
     public static synchronized void onSev3(Context ctx,
             String alertId, String source) {
@@ -102,7 +110,10 @@ public class EmergencyCoordinator {
     public static void ack(Context ctx, String how) {
         ack(ctx,how,null);
     }
-    public static boolean ack(Context ctx,String how,String owner){
+    // Synchronized with onSev3: ack must not read the old
+    // alert id, lose a race with a new sev3 renewing the
+    // window, then mark the NEW emergency acked.
+    public static synchronized boolean ack(Context ctx,String how,String owner){
         String current=prefs(ctx).getString("emergAlertId","");
         if(owner==null||owner.length()==0) owner=current;
         boolean matches=current.length()==0||owner.equals(current);
@@ -134,7 +145,10 @@ public class EmergencyCoordinator {
             if (until > 0 && System.currentTimeMillis() > until
                     && !prefs(ctx).getBoolean("emergAcked", false)
                     && DirectSound.playerState()
-                        .startsWith("playing sev3")) {
+                        .startsWith("playing sev3")
+                    && deadlineAppliesPure(
+                        DirectSound.currentOwner(),
+                        prefs(ctx).getString("emergAlertId", ""))) {
                 DirectSound.stopSev3Loop();
                 prefs(ctx).edit()
                     .putBoolean("emergAcked", true)

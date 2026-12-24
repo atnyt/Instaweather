@@ -1026,6 +1026,79 @@ public class SelfCheck{
         ok((Boolean)idSeen.invoke(null,traySet,"sev3-id",
             t419+31*60*1000L,6*3600*1000L),
            "tray dedupe beyond old 30min v4.19");
+        // Deep-audit batch: DirectSound pending lock, simulate
+        // isolation, flush lost-wakeup, deadline owner,
+        // pending-poll trigger cap, secret save claim.
+        Method pb=ds.getDeclaredMethod("pendingBlocksPure",
+            int.class,int.class);
+        pb.setAccessible(true);
+        ok((Boolean)pb.invoke(null,3,2),
+           "pending sev3 blocks sev2 displacement");
+        ok(!(Boolean)pb.invoke(null,3,3),
+           "pending sev3 yields to newer sev3");
+        ok(!(Boolean)pb.invoke(null,2,3),
+           "pending sev2 yields to sev3");
+        ok(!(Boolean)pb.invoke(null,0,2),
+           "no pending never blocks");
+        Class<?> og=Class.forName("com.asif.abohawa.Outage");
+        Method sda=og.getDeclaredMethod("simulateDownAllowedPure",
+            int.class,boolean.class);
+        Method sua=og.getDeclaredMethod("simulateUpAllowedPure",
+            int.class,boolean.class);
+        sda.setAccessible(true); sua.setAccessible(true);
+        // NORMAL=0 SUSPECT=1 BACKUP=2 RECOVERING=3
+        ok((Boolean)sda.invoke(null,0,false),
+           "simulate down allowed from NORMAL");
+        ok(!(Boolean)sda.invoke(null,2,false),
+           "simulate down refused in real BACKUP");
+        ok(!(Boolean)sda.invoke(null,1,false),
+           "simulate down refused in real SUSPECT");
+        ok(!(Boolean)sda.invoke(null,3,false),
+           "simulate down refused in real RECOVERING");
+        ok((Boolean)sua.invoke(null,2,true),
+           "simulate up allowed for live simulation");
+        ok(!(Boolean)sua.invoke(null,2,false),
+           "simulate up refused for real BACKUP");
+        ok(!(Boolean)sua.invoke(null,0,true),
+           "simulate up refused in NORMAL");
+        Class<?> paDA=Class.forName(
+            "com.asif.abohawa.PendingAlerts");
+        Method fqa=paDA.getDeclaredMethod("flushQueueAgainPure",
+            boolean.class);
+        fqa.setAccessible(true);
+        ok((Boolean)fqa.invoke(null,true),
+           "flush during flush queues one more pass");
+        ok(!(Boolean)fqa.invoke(null,false),
+           "flush idle starts immediately");
+        Method dap=ec.getDeclaredMethod("deadlineAppliesPure",
+            String.class,String.class);
+        dap.setAccessible(true);
+        ok((Boolean)dap.invoke(null,"alert-1","alert-1"),
+           "deadline stops its own emergency loop");
+        ok(!(Boolean)dap.invoke(null,"manual-sound","alert-1"),
+           "deadline never cuts manual sev3 loop");
+        ok(!(Boolean)dap.invoke(null,"alert-2","alert-1"),
+           "deadline never cuts newer alert loop");
+        ok(!(Boolean)dap.invoke(null,"",""),
+           "deadline with no emergency is inert");
+        Method ppt=sch.getDeclaredMethod(
+            "pendingPollTriggerPure",long.class,long.class,
+            long.class);
+        ppt.setAccessible(true);
+        ok((Long)ppt.invoke(null,pt0+30000L,pt0,60000L)
+            ==pt0+30000L,"poll trigger kept inside interval");
+        ok((Long)ppt.invoke(null,pt0+3600000L,pt0,60000L)
+            ==pt0+60000L,"poll far-future trigger pulled in");
+        ok((Long)ppt.invoke(null,pt0-1000L,pt0,60000L)
+            ==pt0+60000L,"poll past trigger re-armed");
+        Class<?> ss=Class.forName("com.asif.abohawa.SecretStore");
+        Method sco=ss.getDeclaredMethod("saveClaimOk",
+            boolean.class);
+        sco.setAccessible(true);
+        ok((Boolean)sco.invoke(null,true),
+           "secret save claims only encrypted commit");
+        ok(!(Boolean)sco.invoke(null,false),
+           "secret save failure never claims saved");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

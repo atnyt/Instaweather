@@ -340,6 +340,17 @@ function selfTest() {
   expect('retry window: attempts left stays closed',
     !retryWindowReopen_(3, 36, 1000, 1000 + RETRY_WINDOW_MS));
 
+  expect('state sanitize: array state resets to object',
+    sanitizeState_([]).consecutiveFails === 0);
+  expect('state sanitize: primitive state resets to object',
+    sanitizeState_(5).alertedDown === false);
+  var legacy = sanitizeState_({alertedDown: true});
+  expect('state sanitize: legacy counters default, no NaN',
+    legacy.downPushAttempts === 0 && legacy.reminderCount === 0 &&
+    legacy.recoveryPushAttempts === 0);
+  expect('state sanitize: valid values preserved',
+    sanitizeState_({consecutiveFails: 2}).consecutiveFails === 2);
+
   Logger.log(fails.length
     ? 'selfTest: FAIL — ' + fails.join('; ')
     : 'selfTest: PASS (health decision + payload shape; ' +
@@ -995,16 +1006,45 @@ function loadState_() {
   if (raw) {
     try { state = JSON.parse(raw) || {}; } catch (e) { state = {}; }
   }
-  if (typeof state.consecutiveFails !== 'number') {
-    state.consecutiveFails = 0;
+  return sanitizeState_(state);
+}
+
+/** Pure state repair, unit-tested by selfTest(). */
+function sanitizeState_(state) {
+  // Corrupt/legacy state must self-repair, never wedge the
+  // watchdog: a JSON array/primitive would drop every named
+  // field on save (streaks reset each run, down never alerts),
+  // and a missing counter becomes NaN on ++, after which every
+  // "< MAX" attempt check is false and the episode goes
+  // permanently silent. Default every numeric/boolean field
+  // the state machine increments or compares.
+  if (!state || typeof state !== 'object' ||
+      Object.prototype.toString.call(state) === '[object Array]') {
+    state = {};
   }
-  if (typeof state.consecutiveHealthy !== 'number') {
-    state.consecutiveHealthy = 0;
-  }
-  if (typeof state.alertedDown !== 'boolean') state.alertedDown = false;
-  if (typeof state.pendingRecovery !== 'boolean') {
-    state.pendingRecovery = false;
-  }
+  var numFields = [
+    'consecutiveFails', 'consecutiveHealthy',
+    'downPushAttempts', 'downEmailAttempts',
+    'recoveryPushAttempts', 'recoveryEmailAttempts',
+    'reminderCount', 'reminderAttempts', 'emailsToday',
+    'lastCheckAt', 'lastPushAt', 'lastReminderAttemptAt',
+    'downPushLastAttemptAt', 'downEmailLastAttemptAt',
+    'recoveryPushLastAttemptAt', 'recoveryEmailLastAttemptAt',
+    'episodeStartedAt', 'firstFailAt', 'recoveredAt'
+  ];
+  numFields.forEach(function (name) {
+    if (typeof state[name] !== 'number' || !isFinite(state[name]) ||
+        state[name] < 0) {
+      state[name] = 0;
+    }
+  });
+  var boolFields = [
+    'alertedDown', 'pendingRecovery',
+    'downPushOk', 'downEmailOk', 'recoveryPushOk', 'recoveryEmailOk'
+  ];
+  boolFields.forEach(function (name) {
+    if (typeof state[name] !== 'boolean') state[name] = false;
+  });
   return state;
 }
 

@@ -416,6 +416,13 @@ public class Outage {
     static void onWatchdogDown(Context ctx, String source) {
         synchronized (LOCK) {
             long now = System.currentTimeMillis();
+            // A real watchdog push during a simulation makes
+            // this a REAL episode: end the simulation so real
+            // probes count again and simulate-up cannot close
+            // it. State/journal/epoch carry over unchanged.
+            if (prefs(ctx).getBoolean("outageSimulated", false))
+                prefs(ctx).edit()
+                    .putBoolean("outageSimulated", false).apply();
             int st = state(ctx);
             if (st == NORMAL) startEpisodeLocked(ctx, now);
             if (st != BACKUP)
@@ -489,11 +496,32 @@ public class Outage {
     }
 
     // ---- Simulate hooks (Test page, state only) ----
+    // A simulation must never touch a REAL episode: starting
+    // one during SUSPECT/BACKUP/RECOVERING would ignore real
+    // probes for 30 min and simulate-up would then waive the
+    // dwell and close the real journal early. Likewise
+    // simulate-up with no live simulation must not force a
+    // real BACKUP into RECOVERING. Both refuse instead.
+    static boolean simulateDownAllowedPure(int state,
+            boolean simulated) {
+        return state == NORMAL && !simulated;
+    }
+    static boolean simulateUpAllowedPure(int state,
+            boolean simulated) {
+        return simulated && (state == BACKUP || state == SUSPECT);
+    }
 
     static String simulateDown(Context ctx) {
         synchronized (LOCK) {
             long now = System.currentTimeMillis();
-            if (state(ctx) == NORMAL) startEpisodeLocked(ctx, now);
+            if (!simulateDownAllowedPure(state(ctx),
+                    simulated(ctx))) {
+                prefs(ctx).edit().putString("outageLastReason",
+                    "simulate down refused: real episode "
+                    + stateName(state(ctx)) + " active").apply();
+                return statusLine(ctx);
+            }
+            startEpisodeLocked(ctx, now);
             prefs(ctx).edit().putBoolean("outageSimulated", true)
                 .putLong("outageSimAt", now).apply();
             transitionLocked(ctx, BACKUP, "simulated down (test)", now);
@@ -507,10 +535,19 @@ public class Outage {
     static String simulateUp(Context ctx) {
         synchronized (LOCK) {
             long now = System.currentTimeMillis();
-            prefs(ctx).edit().putBoolean("outageSimulated", false)
-                .putLong("outageRecoverSyncAt", 0).apply();
-            int st = state(ctx);
-            if (st == BACKUP || st == SUSPECT) {
+            if (!simulateUpAllowedPure(state(ctx),
+                    simulated(ctx))) {
+                // No live simulation (never started, or the
+                // 30-min window expired and real probes own
+                // the state again): probe only, never force
+                // a real episode toward recovery.
+                prefs(ctx).edit().putString("outageLastReason",
+                    "simulate up refused: no live simulation, "
+                    + stateName(state(ctx)) + " unchanged").apply();
+            } else {
+                prefs(ctx).edit()
+                    .putBoolean("outageSimulated", false)
+                    .putLong("outageRecoverSyncAt", 0).apply();
                 // Simulated recovery still walks the real path:
                 // RECOVERING -> journal sync -> ack -> NORMAL.
                 // Dwell is waived only for the simulation exit.

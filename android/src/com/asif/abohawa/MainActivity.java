@@ -2380,7 +2380,10 @@ public class MainActivity extends Activity{
     // free). Stored encrypted (Keystore) on this phone only,
     // read by WeatherEngine; no key = that vote silently stays off.
     String apiKeyStatusText(String label,String pref,String statusPref){
-        if(SecretStore.get(pr,pref).length()==0) return label+": off (optional key)";
+        String secErr=SecretStore.statusError(pr);
+        if(SecretStore.get(pr,pref).length()==0)
+            return label+": off (optional key)"
+                +(secErr.length()>0?" - secure save failed ("+secErr+"), key not saved":"");
         String st=pr.getString(statusPref,"");
         if("ok".equals(st)) return label+": working"+statusAge(statusPref);
         if("401".equals(st)||"403".equals(st)) return label+": key not accepted"+statusAge(statusPref);
@@ -2451,7 +2454,12 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                SecretStore.put(pr,pref,key); pr.edit()
+                if(!SecretStore.put(pr,pref,key)){
+                    status.setText(apiKeyStatusText(label,pref,statusPref));
+                    showPopup(label+" key NOT saved - secure storage failed, previous key kept");
+                    return;
+                }
+                pr.edit()
                     .remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply();
                 status.setText(label+": checking...");
                 showPopup(label+" key saved");
@@ -2515,7 +2523,12 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Looks too short"); return; }
-                SecretStore.put(pr,pref,key); pr.edit().remove("xweatherStatus")
+                if(!SecretStore.put(pr,pref,key)){
+                    status.setText(xweatherStatusText());
+                    showPopup(label+" NOT saved - secure storage failed, previous value kept");
+                    return;
+                }
+                pr.edit().remove("xweatherStatus")
                         .remove("lightningLastPollAt").remove("alert_lightning")
                         .remove("alertsev_lightning").apply();
                 showPopup(label+" saved");
@@ -2659,9 +2672,13 @@ public class MainActivity extends Activity{
         return "Server push: registering, tap to check"+ao;
     }
     String appSecretStatusText(){
-        return SecretStore.get(pr,"appSecret").length()>=16
+        String secErr=SecretStore.statusError(pr);
+        String base=SecretStore.get(pr,"appSecret").length()>=16
             ? "Server secret: set on this phone (same APP_SECRET must be in both Cloudflare workers)"
             : "Server secret: not set (server sync will not work)";
+        return secErr.length()>0
+            ? base+" - secure save failed ("+secErr+"), previous value kept"
+            : base;
     }
     void showAppSecretDialog(final TextView status){
         final EditText input=new EditText(this);
@@ -2684,7 +2701,11 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<16){ showPopup("Secret too short - use at least 16 characters"); return; }
-                SecretStore.put(pr,"appSecret",key);
+                if(!SecretStore.put(pr,"appSecret",key)){
+                    status.setText(appSecretStatusText());
+                    showPopup("Server secret NOT saved - secure storage failed, previous secret kept");
+                    return;
+                }
                 status.setText(appSecretStatusText());
                 showPopup("Server secret saved - syncing");
                 PushReceiver.syncAsync(MainActivity.this,true,false);
@@ -2779,7 +2800,12 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                SecretStore.put(pr,"googleDemoKey",key); pr.edit()
+                if(!SecretStore.put(pr,"googleDemoKey",key)){
+                    status.setText(googleStatusText());
+                    showPopup("Google Demo Key NOT saved - secure storage failed, previous key kept");
+                    return;
+                }
+                pr.edit()
                     .remove("googleStatus").remove("googleVoteAt")
                     .remove("googleVoteCache").remove("extraVoteAt")
                     .remove("extraVoteCache").remove("searchCache").apply();
@@ -2822,7 +2848,12 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 final String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                SecretStore.put(pr,"barikoiKey",key); pr.edit()
+                if(!SecretStore.put(pr,"barikoiKey",key)){
+                    status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
+                    showPopup("Barikoi key NOT saved - secure storage failed, previous key kept");
+                    return;
+                }
+                pr.edit()
                     .remove("barikoiStatus").remove("searchCache").apply();
                 status.setText("Barikoi: checking...");
                 showPopup("Barikoi key saved");
@@ -2857,7 +2888,12 @@ public class MainActivity extends Activity{
             public void onClick(DialogInterface d,int w){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
-                SecretStore.put(pr,"rainbowKey",key); pr.edit()
+                if(!SecretStore.put(pr,"rainbowKey",key)){
+                    status.setText(rainbowStatusText());
+                    showPopup("Rainbow key NOT saved - secure storage failed, previous key kept");
+                    return;
+                }
+                pr.edit()
                     .remove("rainbowCacheAt").remove("rainbowCache")
                     .remove("rainbowStatus").remove("rainbowStatusAt").apply();
                 status.setText("Rainbow: checking...");

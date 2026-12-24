@@ -304,18 +304,44 @@ let ENV = null;
 // to the next minute via persisted state. The main weather call and
 // alert push are never budget-blocked.
 const SUBREQ_OPTIONAL_BUDGET = 38;
+// Isolate-global race fix: one isolate serves concurrent
+// scheduled/fetch/DO invocations interleaved at every await, so
+// a shared counter that each invocation RESETS (the old code)
+// let a fetch zero the scheduled run's count mid-check (optional
+// work then overshot the subrequest cap) and vice versa. The
+// counter is now monotonic in the isolate and each run measures
+// from its own start mark: alone, the count is exact; under
+// concurrency another invocation's ops only INFLATE this run's
+// count, so optional work defers early and can never overshoot.
+// ENV stays a plain assignment: every invocation of this Worker
+// carries the same bindings/secrets, so swapping it is benign.
 let subreqUsed = 0;
+let scheduledStart = 0;
+let scheduledActive = 0;
 function bumpSubreq(n) { subreqUsed += (n || 1); }
-function optionalBudgetOk() { return subreqUsed < SUBREQ_OPTIONAL_BUDGET; }
+function subreqUsedInRun() {
+  return Math.max(0, subreqUsed - scheduledStart);
+}
+function optionalBudgetOk() {
+  return subreqUsedInRun() < SUBREQ_OPTIONAL_BUDGET;
+}
 export default {
   async scheduled(event, env, ctx) {
     ENV = env;
+    // Start mark for the subrequest budget (see above). Only the
+    // first of overlapping cron runs sets it; a second run while
+    // the first is still working shares the window (conservative
+    // count, runCheck itself is single-flight via claimRunCheck).
+    if (scheduledActive === 0) {
+      if (subreqUsed > 1000000) subreqUsed = 0; // isolate-age guard
+      scheduledStart = subreqUsed;
+    }
+    scheduledActive++;
     // Cron every 1 min: heartbeat each minute (watchdog detects a
     // dead chain in ~90s), full weather check every 5 min as before
     // (quota unchanged). Self-heal: if the last weather run is
     // >12 min old (missed cron), run it now regardless of minute.
     ctx.waitUntil((async () => {
-      subreqUsed = 0;
       await cachePut("heartbeat", { at: Date.now() }, 3600).catch(() => {});
       await ensureHeartbeat(env).catch(() => {}); // DO alarm 20s chain
       // Backup ack-resender (watchdog is primary, every 10s): if a
@@ -334,11 +360,15 @@ export default {
         const rm = await cacheGet("riskmode").catch(() => null);
         if (rm && rm.until > Date.now()) {
           const dayKey = "riskday/" + new Date().toISOString().slice(0, 10);
-          const used = (await cacheGet(dayKey).catch(() => null)) || { n: 0 };
-          if (used.n < 360) {
-            due = true; fast = true;
-            await cachePut(dayKey, { n: used.n + 1 }, 2 * 24 * 3600).catch(() => {});
-          }
+          // Atomic claim (casKv): overlapping crons cannot both
+          // read n=359 and both run fast past the daily cap.
+          const claim = await casKv(dayKey, cur => {
+            const n = cur && Number.isFinite(cur.n) ? cur.n : 0;
+            return n < 360
+              ? { value: { n: n + 1 }, result: true }
+              : { abort: true, result: false };
+          }, 2 * 24 * 3600).catch(() => null);
+          if (claim && claim.result) { due = true; fast = true; }
         }
       }
       if (!due) {
@@ -375,11 +405,15 @@ export default {
       }
       await maybeRepushPending(env, 3).catch(() => {});
       await maybePollBmdCap(env, 3).catch(() => {});
-    })().catch(() => {}));
+    })().catch(() => {})
+      .finally(() => { scheduledActive--; }));
   },
   async fetch(req, env) {
     ENV = env;
-    subreqUsed = 0; // v4.19: per-invocation budget, like scheduled
+    // No counter reset here (isolate race, see subreqUsed): fetch
+    // ops inflate a concurrent scheduled run's count only in the
+    // safe (defer-optional-work) direction. The one fetch caller
+    // with its own budget, handover(), measures from a local mark.
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
@@ -604,6 +638,102 @@ async function releaseLock(lock) {
 function claimRunCheck() { return claimLock("runcheck-lock", RUNCHECK_LOCK_MS); }
 function releaseRunCheck(lock) { return releaseLock(lock); }
 
+// ---------------- atomic kv read-modify-write ----------------
+// casKv(name, mutator, ttlSec): mutator(cur|null) returns
+// {value, result} to write, or {abort:true, result} to leave the
+// record untouched. With D1 bound the write is a conditional
+// UPDATE on the exact old value (INSERT ... DO NOTHING when
+// absent), retried on conflict with a fresh read, so concurrent
+// invocations/isolates/colos cannot lose each other's update —
+// the plain cacheGet+cachePut pair could (quota ledger counts,
+// day caps, handover epoch, delivery ledger). mutator must be
+// pure: it may run several times, only the winning run's value
+// is stored. Cache-only fallback (no D1) has no cross-colo CAS;
+// an in-isolate mutex at least serializes same-isolate callers.
+// Returns {changed, value, result}; changed=false with
+// conflict=true after 12 lost races. D1 errors throw (callers
+// decide: quota denies, handover retries, diagnostics drop).
+const kvMutexes = new Map();
+function withKvMutex(name, fn) {
+  const prev = kvMutexes.get(name) || Promise.resolve();
+  let release;
+  const mine = new Promise(r => { release = r; });
+  const tail = prev.then(() => mine);
+  kvMutexes.set(name, tail);
+  return prev.then(fn).finally(() => {
+    release();
+    if (kvMutexes.get(name) === tail) kvMutexes.delete(name);
+  });
+}
+async function casKv(name, mutator, ttlSec) {
+  return withKvMutex(name, async () => {
+    if (ENV && ENV.DB) {
+      await dbInit();
+      for (let i = 0; i < 12; i++) {
+        bumpSubreq();
+        const row = await ENV.DB.prepare(
+          "SELECT v, exp FROM kv WHERE k = ?").bind(name).first();
+        let cur = null;
+        if (row && row.exp > Date.now()) {
+          try { cur = JSON.parse(row.v); } catch { cur = null; }
+        } else if (!row) {
+          // No D1 row yet: a legacy Cache-only value (pre-D1 or a
+          // past D1-failure fallback write) is the current state,
+          // exactly as cacheGet would return it. An EXPIRED D1
+          // row is never resurrected from Cache (cacheGet rule).
+          try {
+            bumpSubreq();
+            const r = await caches.default.match(cacheKey(name));
+            if (r) cur = await r.json().catch(() => null);
+          } catch { cur = null; }
+        }
+        const decision = mutator(cur == null ? null
+          : JSON.parse(JSON.stringify(cur)));
+        if (!decision || decision.abort)
+          return { changed: false, value: cur,
+            result: decision ? decision.result : undefined };
+        const exp = Date.now() + ttlSec * 1000;
+        bumpSubreq();
+        const r = row
+          ? await ENV.DB.prepare(
+              "UPDATE kv SET v = ?, exp = ? WHERE k = ? AND v = ?")
+              .bind(JSON.stringify(decision.value), exp, name, row.v)
+              .run()
+          : await ENV.DB.prepare(
+              "INSERT INTO kv (k, v, exp) VALUES (?, ?, ?) " +
+              "ON CONFLICT(k) DO NOTHING")
+              .bind(name, JSON.stringify(decision.value), exp).run();
+        if (r && r.meta && r.meta.changes === 1) {
+          bumpSubreq(); // Cache delete, as cachePut does
+          try { await caches.default.delete(cacheKey(name)); }
+          catch {}
+          return { changed: true, value: decision.value,
+            result: decision.result };
+        }
+        // Lost the race: re-read, mutator decides again. Small
+        // jittered pause so contending isolates stop colliding
+        // in lockstep (same-isolate callers are mutex-serialised,
+        // so this only ever waits on another isolate/colo).
+        if (i < 11)
+          await new Promise(r =>
+            setTimeout(r, Math.min(50, i * 5) + Math.random() * 10));
+      }
+      return { changed: false, conflict: true,
+        value: await cacheGet(name).catch(() => null),
+        result: undefined };
+    }
+    const cur = await cacheGet(name).catch(() => null);
+    const decision = mutator(cur == null ? null
+      : JSON.parse(JSON.stringify(cur)));
+    if (!decision || decision.abort)
+      return { changed: false, value: cur,
+        result: decision ? decision.result : undefined };
+    await cachePut(name, decision.value, ttlSec);
+    return { changed: true, value: decision.value,
+      result: decision.result };
+  });
+}
+
 // ---------------- control push (server_down / server_ok) ----------------
 // Data-only: sendPush is called WITHOUT title, so no notification
 // payload is attached; title/body travel in data for the app to
@@ -710,6 +840,8 @@ async function alertControl(req, env, down) {
     if (text.length > 2048) return json({ ok: false, error: "too large" }, 413);
     try { body = JSON.parse(text); }
     catch { return json({ ok: false, error: "bad json" }, 400); }
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
   }
   const type = down ? "server_down" : "server_ok";
   if (body.type && body.type !== type)
@@ -801,9 +933,19 @@ function pendingExpiryMs(sev) {
   return (sev >= 3 ? 6 : sev === 2 ? 3 : 1) * 3600 * 1000;
 }
 let pendingReady = false;
+let pendingInitPromise = null;
 async function pendingInit() {
   if (!ENV || !ENV.DB) return false;
   if (pendingReady) return true;
+  // Single-flight: concurrent callers share one init (the ALTER
+  // COLUMN migrations below otherwise race each other; harmless
+  // but each spent subrequests and relied on throw-and-ignore).
+  if (!pendingInitPromise)
+    pendingInitPromise = pendingInitOnce()
+      .catch(e => { pendingInitPromise = null; throw e; });
+  return pendingInitPromise;
+}
+async function pendingInitOnce() {
   await dbInit();
   bumpSubreq();
   await ENV.DB.prepare(
@@ -1138,44 +1280,66 @@ async function pushTestDelayed(req, env) {
     const text = await req.text();
     if (text.length > 512) return json({ ok: false, error: "too large" }, 413);
     if (text) body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  const now = Date.now();
-  let list = (await cacheGet("push-tests").catch(() => null)) || [];
-  if (!Array.isArray(list)) list = [];
-  list = list.filter(r => r && r.dueAt > now - 86400000);
-  if (body.cancel === true) {
-    list = list.map(r => r.status === "scheduled"
-      ? { ...r, status: "cancelled", cancelledAt: now } : r);
-    await cachePut("push-tests", list, 86400);
-    await cachePut("push-test", { status: "cancelled" }, 86400);
-    return json({ ok: true, cancelled: true });
-  }
   const delays = body.sequence === true ? [2, 10, 30]
     : [body.delayMin];
-  if (!delays.every(d => [2, 10, 30].includes(d)))
+  if (body.cancel !== true &&
+      !delays.every(d => [2, 10, 30].includes(d)))
     return json({ ok: false, error: "delayMin must be 2, 10 or 30" }, 400);
-  const active = list.filter(r => r.status === "scheduled" && r.dueAt > now);
-  if (active.length + delays.length > 3)
-    return json({ ok: false,
-      error: "max 3 tests scheduled, cancel first" }, 409);
-  const dayKey = "push-test-day/" + new Date().toISOString().slice(0, 10);
-  const used = (await cacheGet(dayKey).catch(() => null)) || { n: 0 };
-  if (used.n + delays.length > 30)
-    return json({ ok: false, error: "daily test limit 30 reached" }, 429);
-  await cachePut(dayKey, { n: used.n + delays.length }, 2 * 86400);
-  const recs = delays.map(delayMin => ({
-    testId: "pushtest-" + crypto.randomUUID(),
-    scheduledAt: now, dueAt: now + delayMin * 60000,
-    delayMin, status: "scheduled", attempts: 0 }));
-  list.push(...recs);
-  await cachePut("push-tests", list.slice(-10), 86400);
-  await cachePut("push-test", recs[recs.length - 1], 86400);
-  await ensureHeartbeat(env).catch(() => {});
-  return json({ ok: true, tests: recs.map(r => ({
-      testId: r.testId, scheduledAt: now, dueAt: r.dueAt,
-      delayMin: r.delayMin })),
-    testId: recs[0].testId, scheduledAt: now,
-    dueAt: recs[0].dueAt, delayMin: recs[0].delayMin });
+  // Same lock materializePushTest holds while sending: schedule/
+  // cancel used to read-modify-write "push-tests" unlocked, so a
+  // cancel racing a due-test send could be overwritten by the
+  // sender's stale list (cancelled test resurrects) and a new
+  // schedule could be lost the same way.
+  let lock = null;
+  for (let i = 0; i < 8 && !lock; i++) {
+    lock = await claimLock("pushtest-lock", 120 * 1000)
+      .catch(() => null);
+    if (!lock) await new Promise(r => setTimeout(r, 250));
+  }
+  if (!lock)
+    return json({ ok: false, error: "push test busy, retry" }, 409);
+  try {
+    const now = Date.now();
+    let list = (await cacheGet("push-tests").catch(() => null)) || [];
+    if (!Array.isArray(list)) list = [];
+    list = list.filter(r => r && r.dueAt > now - 86400000);
+    if (body.cancel === true) {
+      list = list.map(r => r.status === "scheduled"
+        ? { ...r, status: "cancelled", cancelledAt: now } : r);
+      await cachePut("push-tests", list, 86400);
+      await cachePut("push-test", { status: "cancelled" }, 86400);
+      return json({ ok: true, cancelled: true });
+    }
+    const active = list.filter(r => r.status === "scheduled" && r.dueAt > now);
+    if (active.length + delays.length > 3)
+      return json({ ok: false,
+        error: "max 3 tests scheduled, cancel first" }, 409);
+    const dayKey = "push-test-day/" + new Date().toISOString().slice(0, 10);
+    const dayClaim = await casKv(dayKey, cur => {
+      const n = cur && Number.isFinite(cur.n) ? cur.n : 0;
+      return n + delays.length <= 30
+        ? { value: { n: n + delays.length }, result: true }
+        : { abort: true, result: false };
+    }, 2 * 86400).catch(() => null);
+    if (!dayClaim || !dayClaim.result)
+      return json({ ok: false, error: "daily test limit 30 reached" }, 429);
+    const recs = delays.map(delayMin => ({
+      testId: "pushtest-" + crypto.randomUUID(),
+      scheduledAt: now, dueAt: now + delayMin * 60000,
+      delayMin, status: "scheduled", attempts: 0 }));
+    list.push(...recs);
+    await cachePut("push-tests", list.slice(-10), 86400);
+    await cachePut("push-test", recs[recs.length - 1], 86400);
+    await ensureHeartbeat(env).catch(() => {});
+    return json({ ok: true, tests: recs.map(r => ({
+        testId: r.testId, scheduledAt: now, dueAt: r.dueAt,
+        delayMin: r.delayMin })),
+      testId: recs[0].testId, scheduledAt: now,
+      dueAt: recs[0].dueAt, delayMin: recs[0].delayMin });
+  } finally { await releaseLock(lock).catch(() => {}); }
 }
 async function materializePushTest(env) {
   // Cron and the 20s DO alarm both call this: one lock winner
@@ -1246,6 +1410,8 @@ async function ack(req, env) {
     const text = await req.text();
     if (text.length > 2048) return json({ ok: false, error: "too large" }, 413);
     body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
   const header = req.headers.get("x-app-secret") || "";
   const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
@@ -1413,8 +1579,15 @@ async function sync(req, env) {
   const epoch = parseEpoch(body.epoch ?? body.stateEpoch);
   const state = cleanState(body.state ?? body.mode);
   if (epoch != null && state && (!ho || epoch > (ho.epoch ?? -1))) {
-    ho = { ...(ho || {}), epoch, state, stateAt: Date.now() };
-    await cachePut("handover", ho, 30 * 24 * 3600).catch(() => {});
+    // Atomic epoch advance: a concurrent handover with a newer
+    // epoch must not be overwritten by this older sync state.
+    const r = await casKv("handover", cur =>
+      !cur || epoch > (cur.epoch ?? -1)
+        ? { value: { ...(cur || {}), epoch, state,
+              stateAt: Date.now() }, result: true }
+        : { abort: true, result: false },
+      30 * 24 * 3600).catch(() => null);
+    if (r && r.value) ho = r.value;
   }
   // v3.87 app sends outage journal inside /sync on RECOVERING
   // and waits for journalAckEpoch before NORMAL. Process it
@@ -1497,6 +1670,9 @@ async function handover(req, env) {
     body.handoverEpoch);
   if (epoch == null) return json({ ok: false, error: "bad epoch" }, 400);
   const now = Date.now();
+  // Local subrequest-budget mark (fetch path; the scheduled
+  // window in optionalBudgetOk is not this invocation's count).
+  const budgetStart = subreqUsed;
   const stored = await cacheGet("handover").catch(() => null);
   if (stored && epoch < (stored.epoch ?? -1)) {
     return json({ ok: true, ack: true, type: "handover_ack",
@@ -1563,7 +1739,8 @@ async function handover(req, env) {
       const remainSec = dedupeWindowSec(key) -
         Math.floor((now - firedAt) / 1000);
       if (remainSec <= 0) continue;
-      if (keyOps >= 24 || !optionalBudgetOk()) break;
+      if (keyOps >= 24 ||
+          subreqUsed - budgetStart >= SUBREQ_OPTIONAL_BUDGET) break;
       keyOps++;
       const seenKey = "alert/" + loc + "/" + key;
       const seen = await cacheGet(seenKey).catch(() => null);
@@ -1620,9 +1797,29 @@ async function handover(req, env) {
     outageEndedAt: num(body.outageEndedAt ?? body.endedAt) || now,
     alerts: journal.slice(-50), quota,
     suppressedCount: suppressed.length, suppressedPending };
-  // Strict: acking an unpersisted handover would let the app
-  // return to NORMAL while the server kept no suppression state.
-  await cachePut("handover", record, 30 * 24 * 3600, true);
+  // Strict + atomic epoch guard: acking an unpersisted handover
+  // would let the app return to NORMAL while the server kept no
+  // suppression state, and a concurrent newer-epoch handover
+  // must not be overwritten by this older one finishing late
+  // (its suppression keys above are already written and harmless;
+  // the reply then reports stale so the app follows the newer
+  // epoch). casKv throws on D1 error, like the old strict put.
+  const saved = await casKv("handover", cur =>
+    !cur || epoch >= (cur.epoch ?? -1)
+      ? { value: record, result: true }
+      : { abort: true, result: false },
+    30 * 24 * 3600);
+  if (saved.conflict) throw new Error("handover state conflict");
+  if (!saved.result) {
+    const cur = saved.value || {};
+    return json({ ok: true, ack: true, type: "handover_ack",
+      accepted: false, stale: true, epoch: cur.epoch,
+      state: cur.state || "NORMAL",
+      serverState: cur.state || "NORMAL",
+      lastHandoverAt: cur.lastHandoverAt || null,
+      suppressed: [...new Set(suppressed)],
+      suppressedCount: suppressed.length, suppressedPending });
+  }
   return json({ ok: true, ack: true, type: "handover_ack",
     accepted: true, stale: false, epoch, state,
     serverState: state, lastHandoverAt: now,
@@ -1646,6 +1843,11 @@ async function runCheck(env, fast) {
     locKeyOf(p.lat, p.lon) === locKey) || null;
   const placeId = primaryPlace ? primaryPlace.id : slugId(place, "primary");
   const sources = {};
+  // Tier status/age maps are isolate globals: clear them so a
+  // source not called this run cannot report a previous run's
+  // (or another invocation's) stale status/age as current.
+  for (const m of [tierErrors, tierStatus, tierAgeMin])
+    for (const k of Object.keys(m)) delete m[k];
   if (sync && sync.locationOff) sources.locationOff = true;
   if (places.length) sources.places = places.map(p => p.id).join(",");
   // Night tier-down 02:00-04:00 Asia/Dhaka: slow
@@ -1680,7 +1882,7 @@ async function runCheck(env, fast) {
   // route calls count themselves in fetchAqi/routeAlerts.
   const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
   const blendModels = fast || omUsed >= QUOTA.openmeteo.cap ? null
-    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD || subreqUsed > 25
+    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD || subreqUsedInRun() > 25
       ? MODELS.slice(0, 3) : MODELS;
   if (blendModels && blendModels.length < MODELS.length)
     sources.blendLightened = blendModels.length;
@@ -2012,10 +2214,21 @@ async function runCheck(env, fast) {
   // Dual places: light-check every synced place that is not the
   // primary, on this same 5-min NORMAL cadence only (never in
   // 1-min fast risk mode, so primary cadence/quota is unchanged).
+  // Tier maps are keyed by source name only, so the secondary
+  // place's AQI tier would overwrite the primary AQI age/status
+  // reported below; snapshot and restore the primary entry.
+  const primaryAqiTier = { age: tierAgeMin.aqi,
+    status: tierStatus.aqi, error: tierErrors.aqi };
   const secKeys = fast ? []
     : await secondaryPlaceChecks(env, sync, token, now, sources,
         locKey).catch(() => []);
   if (!fast) {
+    if (primaryAqiTier.age === undefined) delete tierAgeMin.aqi;
+    else tierAgeMin.aqi = primaryAqiTier.age;
+    if (primaryAqiTier.status === undefined) delete tierStatus.aqi;
+    else tierStatus.aqi = primaryAqiTier.status;
+    if (primaryAqiTier.error === undefined) delete tierErrors.aqi;
+    else tierErrors.aqi = primaryAqiTier.error;
     const wn = await weatherNextShadow(lat, lon, locKey, sources)
       .catch(() => null);
     await calibrationLog(now, { temp, code, precip, rainProbNext,
@@ -2024,7 +2237,7 @@ async function runCheck(env, fast) {
       sources }).catch(() => {});
     sources.sourceAgesMin = { ...tierAgeMin };
   }
-  sources.subreqUsed = subreqUsed;
+  sources.subreqUsed = subreqUsedInRun();
   await saveLastRun(now, sources,
     [...fresh.map(a => a.key), ...secKeys],
     { code, temp: Math.round(temp) });
@@ -2716,7 +2929,16 @@ async function lightningAlert(env, lat, lon, risk, now) {
   if (dayUsed >= dayCap) return null;
   // Ledger first: a failed poll still costs accesses.
   if (!(await ledgerAllow("xweather", risk >= 2))) return null;
-  await cachePut(dayKey, { n: dayUsed + 1 }, 3 * 24 * 3600);
+  // Atomic daily-cap claim: a concurrent run that filled the
+  // cap after our read above stops this poll (the one ledger
+  // count already spent is the conservative cost of the race).
+  const dayClaim = await casKv(dayKey, cur => {
+    const n = cur && Number.isFinite(cur.n) ? cur.n : 0;
+    return n < dayCap
+      ? { value: { n: n + 1 }, result: true }
+      : { abort: true, result: false };
+  }, 3 * 24 * 3600).catch(() => null);
+  if (!dayClaim || !dayClaim.result) return null;
   await cachePut("xwlast", { at: now }, 3600);
   const u = "https://data.api.xweather.com/lightning/closest?p=" + lat + "," + lon +
     "&radius=15km&limit=10&format=json&client_id=" +
@@ -2976,8 +3198,11 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
     return serveStale("quota");
   try {
     const data = await fetcher();
+    // A cache-write failure must not discard fresh data or be
+    // misreported as a fetch failure (backoff + stale serve):
+    // the data is in hand, use it; next run simply refetches.
     await cachePut(key, { v: 2, at: Date.now(), data, retryAt: 0, fails: 0 },
-      ttlSec + 2 * 24 * 3600);
+      ttlSec + 2 * 24 * 3600).catch(() => {});
     tierStatus[name] = "ok";
     tierAgeMin[name] = 0;
     delete tierErrors[name];
@@ -3016,28 +3241,45 @@ async function ledgerAllow(name, emergency) {
   if (!q) return true;
   const period = quotaPeriod(q.period);
   const key = "ledger/" + name + "/" + period;
-  const cur = await cacheGet(key);
-  const n = cur ? cur.n : 0;
-  if (n >= q.cap) return false;
-  const pct = n / q.cap;
-  // >=90%: essential only. Last 20% (>=80%): essential emergency
-  // only, so a long risk month cannot burn the emergency reserve.
-  if (!q.essential && pct >= QUOTA_GUARD) return false;
-  if (q.essential && pct >= QUOTA_RESERVE && !emergency) return false;
-  // Pace-aware: projected period-end use above cap at >=70%
-  // already spent -> non-emergency calls pause early.
+  // Atomic check-and-increment (casKv): the old cacheGet+cachePut
+  // pair let two concurrent invocations both read n, both pass
+  // the cap/guard checks and both write n+1 — one call went
+  // uncounted and the cap could be overshot at the boundary.
+  // The decision is re-evaluated on the fresh value after any
+  // lost race. A state error/conflict DENIES the optional quota
+  // call (serve stale) rather than letting it run uncounted.
   const frac = periodElapsedFrac(q.period);
-  if (!emergency && pct >= QUOTA_SLOW && frac > 0.1
-      && pct / frac > 1.2) return false;
-  // v4.19: emergency beyond the reserve is pace-capped (daily
-  // pace ceiling via elapsed month) so Rainbow/Xweather
-  // emergency fetching cannot exhaust the month early. Hard
-  // cap above still applies; sev3 within pace still allowed.
-  if (emergency && q.period === "month"
-      && !emergencyPaceOk(n, q.cap, frac)) return false;
-  await cachePut(key, { n: n + 1, since: (cur && cur.since) || Date.now() },
-    40 * 24 * 3600);
-  return true;
+  try {
+    const r = await casKv(key, cur => {
+      const n = cur && Number.isFinite(cur.n) && cur.n > 0
+        ? Math.floor(cur.n) : 0;
+      if (n >= q.cap) return { abort: true, result: false };
+      const pct = n / q.cap;
+      // >=90%: essential only. Last 20% (>=80%): essential
+      // emergency only, so a long risk month cannot burn the
+      // emergency reserve.
+      if (!q.essential && pct >= QUOTA_GUARD)
+        return { abort: true, result: false };
+      if (q.essential && pct >= QUOTA_RESERVE && !emergency)
+        return { abort: true, result: false };
+      // Pace-aware: projected period-end use above cap at >=70%
+      // already spent -> non-emergency calls pause early.
+      if (!emergency && pct >= QUOTA_SLOW && frac > 0.1
+          && pct / frac > 1.2) return { abort: true, result: false };
+      // v4.19: emergency beyond the reserve is pace-capped
+      // (daily pace ceiling via elapsed month) so Rainbow/
+      // Xweather emergency fetching cannot exhaust the month
+      // early. Hard cap above still applies; sev3 within pace
+      // still allowed.
+      if (emergency && q.period === "month"
+          && !emergencyPaceOk(n, q.cap, frac))
+        return { abort: true, result: false };
+      return { value: { n: n + 1,
+          since: (cur && cur.since) || Date.now() },
+        result: true };
+    }, 40 * 24 * 3600);
+    return r.result === true;
+  } catch { return false; }
 }
 // Count-only ledger access (Open-Meteo): increments by n and
 // returns the period total; never blocks the caller. Same
@@ -3048,17 +3290,27 @@ async function ledgerUsed(name) {
   if (!q) return 0;
   const cur = await cacheGet("ledger/" + name + "/" +
     quotaPeriod(q.period));
-  return cur ? cur.n || 0 : 0;
+  return cur && Number.isFinite(cur.n) && cur.n > 0 ? cur.n : 0;
 }
 async function ledgerCount(name, n) {
   const q = QUOTA[name];
   if (!q || !n) return 0;
   const key = "ledger/" + name + "/" + quotaPeriod(q.period);
-  const cur = await cacheGet(key);
-  const total = (cur ? cur.n || 0 : 0) + n;
-  await cachePut(key, { n: total, since: (cur && cur.since) || Date.now() },
-    40 * 24 * 3600);
-  return total;
+  // Atomic increment (casKv): parallel fetchers (AQI inside
+  // Promise.all, route points, dual place, blend) and concurrent
+  // invocations no longer lose each other's counts. Throws on
+  // state error/conflict; every caller already .catch()es it and
+  // the weather call itself is never blocked by counting.
+  const r = await casKv(key, cur => {
+    const used = cur && Number.isFinite(cur.n) && cur.n > 0
+      ? Math.floor(cur.n) : 0;
+    const total = used + n;
+    return { value: { n: total,
+        since: (cur && cur.since) || Date.now() },
+      result: total };
+  }, 40 * 24 * 3600);
+  if (r.conflict) throw new Error("ledger conflict");
+  return r.result;
 }
 function quotaPeriod(kind, nowMs) {
   const iso = new Date(nowMs || Date.now()).toISOString();
@@ -3078,7 +3330,7 @@ async function quotaReport() {
   for (const [name, q] of Object.entries(QUOTA)) {
     const cur = ledgerRows["ledger/" + name + "/" +
       quotaPeriod(q.period, now)] || null;
-    const used = cur ? cur.n : 0;
+    const used = cur && Number.isFinite(cur.n) && cur.n > 0 ? cur.n : 0;
     let frac, elapsedDays;
     if (q.period === "day") {
       frac = (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds()) / 86400;
@@ -3148,13 +3400,22 @@ async function pingHealthFail(env) {
   }
 }
 let dbReady = false;
+let dbInitPromise = null;
 async function dbInit() {
   if (dbReady || !ENV || !ENV.DB) return;
-  bumpSubreq();
-  await ENV.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)"
-  ).run();
-  dbReady = true;
+  // Single-flight: concurrent invocations share one CREATE
+  // instead of each spending a subrequest on it.
+  if (!dbInitPromise) {
+    const db = ENV.DB;
+    dbInitPromise = (async () => {
+      bumpSubreq();
+      await db.prepare(
+        "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)"
+      ).run();
+      dbReady = true;
+    })().catch(e => { dbInitPromise = null; throw e; });
+  }
+  return dbInitPromise;
 }
 function cacheKey(name) {
   return new Request("https://instaweather-push.internal/" + name);
@@ -3513,46 +3774,59 @@ async function pollBmdCapLocked(env, maxItems) {
   return { alerted, processed, queued: st.queue.length, overflow };
 }
 // Delivery ledger: one kv record per alert + recent index (50).
+// Delivery ledger writes are atomic merges (casKv): an app ack
+// landing while the sender records the push (or two repush
+// records at once) must not overwrite shown/received times or
+// attempt counts with a stale read-modify-write snapshot.
+async function updateDeliveryRecent(rec) {
+  await casKv("delivery-recent", cur => {
+    const list = Array.isArray(cur) ? cur : [];
+    const existing = list.find(x => x && x.alertId === rec.alertId);
+    const kept = list.filter(x => x && x.alertId !== rec.alertId);
+    // An ack stub must not erase the fuller recent entry.
+    const merged = { ...(existing || {}), ...rec };
+    if (merged.createdAt == null && existing && existing.createdAt)
+      merged.createdAt = existing.createdAt;
+    kept.push(merged);
+    return { value: kept.slice(-50), result: true };
+  }, 14 * 24 * 3600);
+}
 async function recordDelivery(alertId, patch) {
   if (!alertId) return;
   const now = Date.now();
-  const cur = (await cacheGet("delivery/" + alertId).catch(() => null)) || {};
-  const next = { ...cur, alertId,
-    eventId: patch.eventId || cur.eventId || alertId,
-    keys: patch.keys ? cleanKeys(patch.keys).join(",")
-      : (cur.keys || patch.key || cur.key || ""),
-    place: patch.place || cur.place || "",
-    placeId: patch.placeId || cur.placeId || "",
-    key: patch.key || cur.key || "", sev: patch.sev || cur.sev || 1,
-    createdAt: cur.createdAt || patch.createdAt || now,
-    sentAt: patch.sentAt !== undefined ? patch.sentAt : (cur.sentAt || null),
-    fcmOk: patch.fcmOk !== undefined ? patch.fcmOk : (cur.fcmOk || false),
-    noToken: patch.noToken || cur.noToken || false,
-    attempts: (cur.attempts || 0) + (patch.sentAt ? 1 : 0),
-    repushes: (cur.repushes || 0) + (patch.repush ? 1 : 0),
-    receivedAt: cur.receivedAt || null, shownAt: cur.shownAt || null,
-    soundAt: cur.soundAt || null, stoppedAt: cur.stoppedAt || null };
-  const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
-  const kept = recent.filter(x => x.alertId !== alertId);
-  kept.push(next);
-  await cachePutMany([["delivery/" + alertId, next, 14 * 24 * 3600],
-    ["delivery-recent", kept.slice(-50), 14 * 24 * 3600]]);
+  const r = await casKv("delivery/" + alertId, cur0 => {
+    const cur = cur0 || {};
+    const next = { ...cur, alertId,
+      eventId: patch.eventId || cur.eventId || alertId,
+      keys: patch.keys ? cleanKeys(patch.keys).join(",")
+        : (cur.keys || patch.key || cur.key || ""),
+      place: patch.place || cur.place || "",
+      placeId: patch.placeId || cur.placeId || "",
+      key: patch.key || cur.key || "", sev: patch.sev || cur.sev || 1,
+      createdAt: cur.createdAt || patch.createdAt || now,
+      sentAt: patch.sentAt !== undefined ? patch.sentAt : (cur.sentAt || null),
+      fcmOk: patch.fcmOk !== undefined ? patch.fcmOk : (cur.fcmOk || false),
+      noToken: patch.noToken || cur.noToken || false,
+      attempts: (cur.attempts || 0) + (patch.sentAt ? 1 : 0),
+      repushes: (cur.repushes || 0) + (patch.repush ? 1 : 0),
+      receivedAt: cur.receivedAt || null, shownAt: cur.shownAt || null,
+      soundAt: cur.soundAt || null, stoppedAt: cur.stoppedAt || null };
+    return { value: next, result: next };
+  }, 14 * 24 * 3600);
+  if (r.result) await updateDeliveryRecent(r.result);
 }
 async function deliveryAck(alertId, stage, deviceTs) {
   const now = Date.now();
-  const cur = (await cacheGet("delivery/" + alertId).catch(() => null)) ||
-    { alertId, createdAt: null, attempts: 0 };
   const field = stage === "received" ? "receivedAt"
     : stage === "sound" ? "soundAt"
     : stage === "stopped" ? "stoppedAt" : "shownAt";
-  if (!cur[field]) cur[field] = now; // first ack wins
-  if (deviceTs) cur.deviceTs = deviceTs;
-  await cachePut("delivery/" + alertId, cur, 14 * 24 * 3600);
-  const recent = (await cacheGet("delivery-recent").catch(() => null)) || [];
-  const i = recent.findIndex(x => x.alertId === alertId);
-  if (i >= 0) recent[i] = { ...recent[i], ...cur };
-  else recent.push(cur);
-  await cachePut("delivery-recent", recent.slice(-50), 14 * 24 * 3600);
+  const r = await casKv("delivery/" + alertId, cur0 => {
+    const cur = cur0 || { alertId, createdAt: null, attempts: 0 };
+    if (!cur[field]) cur[field] = now; // first ack wins
+    if (deviceTs) cur.deviceTs = deviceTs;
+    return { value: cur, result: cur };
+  }, 14 * 24 * 3600);
+  if (r.result) await updateDeliveryRecent(r.result);
 }
 function deliveryCause(d, now) {
   if (d.noToken) return "no-token";
@@ -3636,7 +3910,12 @@ async function sendPush(env, token, msg) {
     // Cached OAuth token revoked/rotated: clear, refetch, retry
     // once instead of failing every push until cache expiry.
     if (res.status === 401 && !retried) {
-      cachedToken = null; cachedExp = 0;
+      // Clear only if the cache still holds the token that just
+      // failed: a concurrent dual-track send may already have
+      // minted a fresh one, which must not be thrown away.
+      if (cachedToken === access) {
+        cachedToken = null; cachedExp = 0; cachedTokenFor = null;
+      }
       access = await getAccessToken(env).catch(() => access);
       return sendOne(m, true);
     }
@@ -3671,9 +3950,27 @@ async function sendPush(env, token, msg) {
     ({ ok: false, status: 0, error: "fcm fetch failed" }));
 }
 
-let cachedToken = null, cachedExp = 0;
+// Cached FCM OAuth token (isolate global, shared on purpose).
+// Single-flight mint: concurrent pushes (dual-track, repush +
+// alert) share one token request instead of each minting its
+// own. Keyed by client email so a rotated secret in a long-lived
+// isolate never reuses the previous account's token.
+let cachedToken = null, cachedExp = 0, cachedTokenFor = null;
+let tokenPromise = null, tokenPromiseFor = null;
 async function getAccessToken(env) {
-  if (cachedToken && Date.now() < cachedExp - 60000) return cachedToken;
+  if (cachedToken && cachedTokenFor === env.FCM_CLIENT_EMAIL &&
+      Date.now() < cachedExp - 60000) return cachedToken;
+  if (tokenPromise && tokenPromiseFor === env.FCM_CLIENT_EMAIL)
+    return tokenPromise;
+  tokenPromiseFor = env.FCM_CLIENT_EMAIL;
+  tokenPromise = mintAccessToken(env).finally(() => {
+    if (tokenPromiseFor === env.FCM_CLIENT_EMAIL) {
+      tokenPromise = null; tokenPromiseFor = null;
+    }
+  });
+  return tokenPromise;
+}
+async function mintAccessToken(env) {
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claim = b64url(JSON.stringify({
@@ -3695,7 +3992,9 @@ async function getAccessToken(env) {
   const d = await res.json();
   if (!d.access_token) throw new Error("oauth failed");
   cachedToken = d.access_token;
-  cachedExp = Date.now() + d.expires_in * 1000;
+  cachedTokenFor = env.FCM_CLIENT_EMAIL;
+  cachedExp = Date.now() +
+    (Number.isFinite(d.expires_in) ? d.expires_in : 3600) * 1000;
   return cachedToken;
 }
 
@@ -3918,13 +4217,20 @@ export class HeartbeatDO {
   }
   async alarm() {
     ENV = this.env;
+    // Re-arm FIRST: a slow materialize (FCM timeouts) must not
+    // delay the next heartbeat past the watchdog's 90s limit.
+    // Overlapping alarms are safe: heartbeat write is idempotent,
+    // push-test materialize is lock-guarded, and the busy flag
+    // keeps the delayed-pending wake single-flight in this DO.
+    try { await this.state.storage.setAlarm(Date.now() + 20000); }
+    catch {} // cron (1 min) re-arms if this ever fails
     try { await cachePut("heartbeat", { at: Date.now() }, 3600); } catch {}
-    try { await materializeDelayedPending(); } catch {} // v3.58
-    try { await materializePushTest(this.env); } catch {} // v3.89
-    finally {
-      try { await this.state.storage.setAlarm(Date.now() + 20000); }
-      catch {} // cron (1 min) re-arms if this ever fails
-    }
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      try { await materializeDelayedPending(); } catch {} // v3.58
+      try { await materializePushTest(this.env); } catch {} // v3.89
+    } finally { this.busy = false; }
   }
 }
 async function ensureHeartbeat(env) {

@@ -216,6 +216,12 @@ async function getOrCreateControl(env, down) {
     return { ...newControl(down, false), lastAttemptAt: now,
       ...(epoch != null ? { epoch } : {}) };
   });
+  // updateControl returns the stored record unchanged when its
+  // CAS retries are exhausted; that record may be the opposite
+  // type or already acked. Never send it as this transition's
+  // control — the next 10s check retries the transition.
+  if (!value || value.type !== type || value.ackedAt)
+    return { control: null, reused: false };
   return { control: value, reused };
 }
 async function recordControlSent(env, controlId) {
@@ -457,6 +463,8 @@ async function ack(req, env) {
     if (text.length > 2048)
       return Response.json({ ok: false, error: "too large" }, { status: 413 });
     body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return Response.json({ ok: false, error: "bad json" }, { status: 400 });
   } catch { return Response.json({ ok: false, error: "bad json" }, { status: 400 }); }
   const header = req.headers.get("x-app-secret") || "";
   const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
@@ -536,16 +544,31 @@ export default {
 export class WatchdogDO {
   constructor(state, env) { this.state = state; this.env = env; }
   async fetch() {
-    const cur = await this.state.storage.getAlarm();
-    if (!cur || cur < Date.now()) await this.state.storage.setAlarm(Date.now() + 1000);
+    // Cron re-arm: do not pull the alarm forward while a check
+    // is running (its alarm time is already past then, and a
+    // second alarm would run check() concurrently with the
+    // first — watchdog-state is a plain read-modify-write, so
+    // overlapping checks could double-notify or lose the
+    // transition). The running check re-arms the chain itself.
+    if (!this.checking) {
+      const cur = await this.state.storage.getAlarm();
+      if (!cur || cur < Date.now()) await this.state.storage.setAlarm(Date.now() + 1000);
+    }
     return new Response("ok");
   }
   async alarm() {
-    try { await check(this.env, false); } catch {}
-    finally {
+    if (this.checking) {
       try { await this.state.storage.setAlarm(Date.now() + 10000); }
-      catch {} // cron (1 min) re-arms if this ever fails
+      catch {}
+      return;
     }
+    this.checking = true;
+    // Re-arm first so a slow check (notify timeouts) cannot
+    // kill the 10s chain; the guard above keeps checks serial.
+    try { await this.state.storage.setAlarm(Date.now() + 10000); }
+    catch {} // cron (1 min) re-arms if this ever fails
+    try { await check(this.env, false); } catch {}
+    finally { this.checking = false; }
   }
 }
 
