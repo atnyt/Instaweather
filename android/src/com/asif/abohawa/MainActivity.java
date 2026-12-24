@@ -3105,17 +3105,18 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF0A0A0A); // v4.25 dark grey-black (v4.21 theme revert)
+            cv.drawColor(0xFF000000); // v4.26 pure black AMOLED
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.25 dark grey-black basemap (v4.21 theme revert,
-            // no navy): neutral luminance invert. Place labels
-            // (dark on the raw tile) become bright white at full
-            // contrast; land/water go dark grey-black.
+            // v4.26 pure black AMOLED basemap: steep neutral
+            // luminance invert curve. Light land/water on the raw
+            // tile crush to pure black like the app black-white
+            // theme; dark place labels/lines become bright white,
+            // small tile labels at max contrast on black.
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
             ColorMatrix inv=new ColorMatrix(new float[]{
-                -0.85f,0,0,0,238, 0,-0.85f,0,0,238, 0,0,-0.85f,0,238, 0,0,0,1,0});
+                -1.55f,0,0,0,330, 0,-1.55f,0,0,330, 0,0,-1.55f,0,330, 0,0,0,1,0});
             cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3153,7 +3154,7 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(75,212,175,55));
+                ringP.setColor(Color.argb(90,212,175,55));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
                 gl.setColor(Color.argb(235,232,200,110)); gl.setTextSize(dp(11));
                 gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
@@ -3186,8 +3187,8 @@ public class MainActivity extends Activity{
             }
             rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
-            // v4.25 theme revert: thin subtle grey-white BD boundary
-            // (no thick gold, no navy) + large bold overlay labels with
+            // v4.26 pure black: thin white BD boundary (medium
+            // bold, not cluttered thick) + large bold overlay labels with
             // per-label offsets so nothing overlaps the marker.
             // Embedded outline (lon,lat pairs), south-east coast
             // and hill-tracts border given extra points.
@@ -3218,9 +3219,9 @@ public class MainActivity extends Activity{
                 halo.setColor(Color.argb(120,0,0,0));
                 cv.drawPath(bdPath,halo);
                 Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
-                bdLine.setStyle(Paint.Style.STROKE); bdLine.setStrokeWidth(dp(3)/2f);
+                bdLine.setStyle(Paint.Style.STROKE); bdLine.setStrokeWidth(dp(2));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
-                bdLine.setColor(Color.argb(165,225,225,225));
+                bdLine.setColor(Color.argb(210,255,255,255));
                 cv.drawPath(bdPath,bdLine);
                 // Large clear place labels (tile labels are small).
                 // Munshiganj + Dhaka first (never hidden), with

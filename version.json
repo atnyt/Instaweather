@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.25 radar theme revert: dark grey-black map, bold clear labels. Alert/sound same.",
- "versionCode": 145,
- "versionName": "4.25"
+ "notes": "v4.26 radar pure black AMOLED map, bold clear white labels. Alert/sound same.",
+ "versionCode": 146,
+ "versionName": "4.26"
 }

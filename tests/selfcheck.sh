@@ -894,12 +894,12 @@ echo "PASS v4.21 radar batch 2"
 # v4.22 radar design regressions
 if grep -qF 'ScaleGestureDetector' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.22 pinch zoom still on"; exit 1; fi
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 pinch off marker"; exit 1; }
-grep -qF 'dark grey-black basemap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 basemap (superseded v4.25 grey-black)"; exit 1; }
+grep -qF 'pure black AMOLED basemap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 basemap (superseded v4.26 pure black)"; exit 1; }
 grep -qF 'Faint gold grid' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 grid (superseded v4.25 faint gold)"; exit 1; }
 grep -qF '"Zoom "+z' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 zoom buttons"; exit 1; }
 echo "PASS v4.22 radar design"
 # v4.23 radar clarity regressions
-grep -qF 'thin subtle grey-white BD boundary' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 BD boundary (superseded v4.25 thin grey-white)"; exit 1; }
+grep -qF 'thin white BD boundary' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 BD boundary (superseded v4.26 thin white)"; exit 1; }
 grep -qF '"Munshiganj"' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 place labels"; exit 1; }
 grep -qF 'favour 7' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 auto zoom 7"; exit 1; }
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 pinch off kept"; exit 1; }
@@ -912,11 +912,19 @@ grep -qF '212,175,55' android/src/com/asif/abohawa/MainActivity.java || { echo "
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.24 pinch off kept"; exit 1; }
 echo "PASS v4.24 radar fixes kept"
 # v4.25 radar theme revert regressions
-grep -qF 'v4.21 theme revert' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 theme revert"; exit 1; }
+grep -qF 'pure black AMOLED' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 theme revert (superseded v4.26 pure black)"; exit 1; }
 grep -qF 'lp.setTextSize(dp(14))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 bold place labels"; exit 1; }
 grep -qF 'radarStatusTv=tv("Loading radar...",14,Color.WHITE,3)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 bold status"; exit 1; }
 grep -qF 'Munshiganj below marker' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 label offsets kept"; exit 1; }
 grep -qF 'nearKm>=0&&nearKm<=300' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 trend gate kept"; exit 1; }
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 pinch off kept"; exit 1; }
 echo "PASS v4.25 radar theme revert"
+# v4.26 radar pure black AMOLED regressions
+grep -qF 'cv.drawColor(0xFF000000)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 pure black bg"; exit 1; }
+grep -qF -- '-1.55f,0,0,0,330' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 black curve"; exit 1; }
+grep -qF 'bdLine.setStrokeWidth(dp(2))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 boundary medium bold"; exit 1; }
+grep -qF 'lp.setTextSize(dp(14))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 bold place labels kept"; exit 1; }
+grep -qF 'Munshiganj below marker' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 label offsets kept"; exit 1; }
+grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.26 pinch off kept"; exit 1; }
+echo "PASS v4.26 radar pure black AMOLED"
 echo ALL_SELFCHECKS_OK
