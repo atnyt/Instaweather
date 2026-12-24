@@ -3105,17 +3105,17 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF050D1F); // v4.24 deep navy
+            cv.drawColor(0xFF0A0A0A); // v4.25 dark grey-black (v4.21 theme revert)
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.24 dark blue premium basemap: invert luminance
-            // with a deep navy tint. Place labels (dark on the raw
-            // tile) become pale blue-white at full contrast so they
-            // stay clear; land/water go deep navy.
+            // v4.25 dark grey-black basemap (v4.21 theme revert,
+            // no navy): neutral luminance invert. Place labels
+            // (dark on the raw tile) become bright white at full
+            // contrast; land/water go dark grey-black.
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
             ColorMatrix inv=new ColorMatrix(new float[]{
-                -0.95f,0,0,0,250, 0,-0.92f,0,0,252, 0,0,-0.80f,0,255, 0,0,0,1,0});
+                -0.85f,0,0,0,238, 0,-0.85f,0,0,238, 0,0,-0.85f,0,238, 0,0,0,1,0});
             cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3135,17 +3135,17 @@ public class MainActivity extends Activity{
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
-            // Faint blue-white grid, very low alpha so labels and
+            // Faint gold grid, very low alpha so labels and
             // rain stay the clearest things on the map.
             {
                 Paint grid=new Paint(Paint.ANTI_ALIAS_FLAG);
-                grid.setColor(Color.argb(20,140,180,255));
+                grid.setColor(Color.argb(16,212,175,55));
                 grid.setStrokeWidth(hairline());
                 float step=dp(56);
                 for(float gx=step;gx<w;gx+=step) cv.drawLine(gx,0,gx,w,grid);
                 for(float gy=step;gy<w;gy+=step) cv.drawLine(0,gy,w,gy,grid);
             }
-            // Subtle blue-white distance rings (25/50/100 km), so
+            // Subtle faint gold distance rings (25/50/100 km), so
             // rain colours never clash with them.
             {
                 float px0=(float)((1+cxFrac)*tile), py0=(float)((1+cyFrac)*tile);
@@ -3153,9 +3153,10 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(85,150,190,255));
+                ringP.setColor(Color.argb(75,212,175,55));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(225,190,220,255)); gl.setTextSize(dp(10));
+                gl.setColor(Color.argb(235,232,200,110)); gl.setTextSize(dp(11));
+                gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                 gl.setShadowLayer(dp(2),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
                 for(int rk:ringKm){
@@ -3185,8 +3186,8 @@ public class MainActivity extends Activity{
             }
             rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
-            // v4.24 dark blue redesign: thin light-blue BD boundary
-            // (no thick gold) + large overlay place labels with
+            // v4.25 theme revert: thin subtle grey-white BD boundary
+            // (no thick gold, no navy) + large bold overlay labels with
             // per-label offsets so nothing overlaps the marker.
             // Embedded outline (lon,lat pairs), south-east coast
             // and hill-tracts border given extra points.
@@ -3214,12 +3215,12 @@ public class MainActivity extends Activity{
                 Paint halo=new Paint(Paint.ANTI_ALIAS_FLAG);
                 halo.setStyle(Paint.Style.STROKE); halo.setStrokeWidth(dp(3));
                 halo.setStrokeJoin(Paint.Join.ROUND);
-                halo.setColor(Color.argb(110,2,8,24));
+                halo.setColor(Color.argb(120,0,0,0));
                 cv.drawPath(bdPath,halo);
                 Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
                 bdLine.setStyle(Paint.Style.STROKE); bdLine.setStrokeWidth(dp(3)/2f);
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
-                bdLine.setColor(Color.argb(205,160,200,255));
+                bdLine.setColor(Color.argb(165,225,225,225));
                 cv.drawPath(bdPath,bdLine);
                 // Large clear place labels (tile labels are small).
                 // Munshiganj + Dhaka first (never hidden), with
@@ -3231,11 +3232,11 @@ public class MainActivity extends Activity{
                     {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
                     {25.74,89.24},{23.46,91.18},{24.75,90.41}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                lp.setColor(Color.WHITE); lp.setTextSize(dp(13));
+                lp.setColor(Color.WHITE); lp.setTextSize(dp(14));
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                 lp.setShadowLayer(dp(3),0,0,Color.BLACK);
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ldot.setColor(Color.argb(230,170,210,255));
+                ldot.setColor(Color.argb(220,212,175,55));
                 float[][] drawn=new float[names.length][2]; int dn=0;
                 for(int i=0;i<names.length;i++){
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
@@ -3259,7 +3260,7 @@ public class MainActivity extends Activity{
                 }
                 if(zoomForRings<=6){
                     Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                    cp.setColor(Color.argb(190,170,210,255));
+                    cp.setColor(Color.argb(200,235,235,235));
                     cp.setTextSize(dp(15));
                     cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                     cp.setLetterSpacing(0.35f);
@@ -3281,7 +3282,7 @@ public class MainActivity extends Activity{
                 float sx=px+(float)(Math.sin(br)*dist), sy=py-(float)(Math.cos(br)*dist);
                 float ex=px+(float)(Math.sin(br)*dp(26)), ey=py-(float)(Math.cos(br)*dp(26));
                 Paint ar=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ar.setColor(Color.argb(220,170,215,255)); ar.setStrokeWidth(dp(2));
+                ar.setColor(Color.argb(225,255,255,255)); ar.setStrokeWidth(dp(2));
                 ar.setStrokeCap(Paint.Cap.ROUND);
                 cv.drawLine(sx,sy,ex,ey,ar);
                 double ang=Math.atan2(ey-sy,ex-sx);
@@ -3294,7 +3295,7 @@ public class MainActivity extends Activity{
             if(tapGx>=0){
                 Paint tm=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tm.setStyle(Paint.Style.STROKE); tm.setStrokeWidth(dp(2));
-                tm.setColor(Color.argb(230,170,215,255));
+                tm.setColor(Color.argb(230,255,255,255));
                 cv.drawCircle((float)(tapGx*tile),(float)(tapGy*tile),dp(8),tm);
             }
             // Pulse ring around the saved place (page visible only).
@@ -3318,11 +3319,12 @@ public class MainActivity extends Activity{
             if(frameLabel.length()>0){
                 Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tp.setColor(Color.WHITE); tp.setTextSize(dp(13));
-                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+                tp.setShadowLayer(dp(2),0,0,Color.BLACK);
                 float tw=tp.measureText(frameLabel);
                 RectF pill=new RectF(dp(10),h-dp(52),dp(10)+tw+dp(22),h-dp(22));
                 Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                pp.setColor(Color.argb(215,5,16,38));
+                pp.setColor(Color.argb(220,0,0,0));
                 cv.drawRoundRect(pill,dp(13),dp(13),pp);
                 pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
                 pp.setColor(Color.argb(80,255,255,255));
@@ -3407,7 +3409,7 @@ public class MainActivity extends Activity{
         zoomRow.setLayoutParams(zlp);
         for(int i=0;i<3;i++){
             final int z=5+i;
-            TextView pill=modePill("Zoom "+z);
+            TextView pill=modePill("Zoom "+z); pill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); pill.setTextSize(13);
             pill.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     if(z==radarZoom) return;
@@ -3437,7 +3439,8 @@ public class MainActivity extends Activity{
         String[] legTxt={"\u25CF Light","\u25CF Moderate","\u25CF Heavy"};
         int[] legCol={0xFF4CAF50,0xFFFFEB3B,0xFFF44336};
         for(int i=0;i<3;i++){
-            TextView lt=tv(legTxt[i],12,legCol[i],1);
+            TextView lt=tv(legTxt[i],13,legCol[i],3);
+            lt.setShadowLayer(dp(2),0,0,Color.BLACK);
             lt.setPadding(dp(8),dp(2),dp(8),dp(2));
             radarLegendRow.addView(lt);
         }
@@ -3446,7 +3449,7 @@ public class MainActivity extends Activity{
         // Recenter / Satellite / Fullscreen.
         LinearLayout row2=new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        TextView recenterPill=modePill("Recenter");
+        TextView recenterPill=modePill("Recenter"); recenterPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); recenterPill.setTextSize(13);
         recenterPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 if(radarView!=null){ radarView.viewScale=1f;
@@ -3454,7 +3457,7 @@ public class MainActivity extends Activity{
                     radarView.tapGx=-1; radarView.invalidate(); }
             }});
         row2.addView(recenterPill);
-        radarSatPill=modePill("Satellite");
+        radarSatPill=modePill("Satellite"); radarSatPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarSatPill.setTextSize(13);
         radarSatPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarSatellite=!radarSatellite;
@@ -3462,7 +3465,7 @@ public class MainActivity extends Activity{
                 refreshRadarSatPill(); loadRadar();
             }});
         row2.addView(radarSatPill);
-        radarFullPill=modePill("Fullscreen");
+        radarFullPill=modePill("Fullscreen"); radarFullPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarFullPill.setTextSize(13);
         radarFullPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;
@@ -3497,7 +3500,7 @@ public class MainActivity extends Activity{
         page.addView(radarSeek);
         LinearLayout ctlRow=new LinearLayout(this);
         ctlRow.setOrientation(LinearLayout.HORIZONTAL);
-        radarPlayPill=modePill("Pause");
+        radarPlayPill=modePill("Pause"); radarPlayPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarPlayPill.setTextSize(13);
         radarPlayPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarManualPlay=true;
@@ -3509,7 +3512,7 @@ public class MainActivity extends Activity{
         String[] spd={"0.5x","1x","2x"};
         for(int i=0;i<3;i++){
             final int si=i;
-            TextView sp=modePill(spd[i]);
+            TextView sp=modePill(spd[i]); sp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); sp.setTextSize(13);
             sp.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     radarSpeedIdx=si; radarManualPlay=true;
@@ -3522,9 +3525,10 @@ public class MainActivity extends Activity{
         }
         page.addView(ctlRow);
         refreshRadarSpeedPills();
-        radarStatusTv=tv("Loading radar...",13,Color.WHITE,1);
+        radarStatusTv=tv("Loading radar...",14,Color.WHITE,3);
+        radarStatusTv.setShadowLayer(dp(2),0,0,Color.BLACK);
         page.addView(radarStatusTv);
-        TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,SUB,1);
+        TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,Color.WHITE,2);
         attr.setPadding(0,dp(2),0,0);
         page.addView(attr);
         radarScroll=new ScrollView(this);
