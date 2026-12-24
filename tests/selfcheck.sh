@@ -944,7 +944,7 @@ grep -qF 'Color.argb(64,255,255,255)' android/src/com/asif/abohawa/MainActivity.
 grep -qF '0xFF181C22' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.31 lighter slate"; exit 1; }
 echo "PASS v4.31 radar label fix"
 # v4.32 spec radar regressions
-for pat in 'BdBorder.PTS' '0xFFE6ECF2' '/512/' '/2/1_0.png' 's2cloudless' 'zoomForRings==5&&i==1' 'Light' 'geoBoundaries'; do
+for pat in 'BdBorder.PTS' '0xFFE6ECF2' '/512/' '/2/1_0.png' 's2cloudless' 'zoomForRings!=7&&i==1' 'Light' 'geoBoundaries'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.32 radar: $pat"; exit 1; }
 done
 if grep -qE '"Cumilla"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.33 Cumilla label"; exit 1; fi
@@ -1076,4 +1076,11 @@ for pat in 'v4.42: Munshiganj always below' 'i==1&&c[1]<ly+dp(14)' 'i==0&&c[1]>l
 done
 echo "PASS v4.42 zoom6 Munshiganj label present"
 
+# Zoom6 fixed labels v4.43
+for pat in 'v4.43 Zoom 6 fixed anchored' 'zoomForRings!=7&&i==1' 'if(zoomForRings!=6) for(int gy'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.43 zoom6: $pat"; exit 1; }
+done
+echo "PASS v4.43 zoom6 fixed labels present"
+
 echo ALL_SELFCHECKS_OK
+

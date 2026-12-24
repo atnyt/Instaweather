@@ -3331,7 +3331,7 @@ public class MainActivity extends Activity{
                 bdLine.setColor(0xFFC9D2DC); // v4.41 muted silver-grey border
                 cv.drawPath(bdPath,bdLine);
                 // Only 9 labels (8 divisions + Munshiganj, no Cumilla).
-                // Zoom 5: divisions, Munshiganj hidden. Zoom 6/7: all 9. Spec directions first,
+                // Zoom 5/6: divisions, Munshiganj text hidden (pin stays). Zoom 7: all 9. Spec directions first,
                 // then fallbacks; a candidate is rejected if its
                 // rect touches another label, the pin, km labels,
                 // or any border segment (zero collision).
@@ -3361,7 +3361,7 @@ public class MainActivity extends Activity{
                         px-r100*0.71f,py-r100*0.71f+dp(2)};
                 }
                 for(int i=0;i<names.length;i++){
-                    if(zoomForRings==5&&i==1) continue; // Munshiganj hidden z5
+                    if(zoomForRings!=7&&i==1) continue; // v4.43 Munshiganj text only z7, pin stays
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
                         *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
@@ -3391,6 +3391,19 @@ public class MainActivity extends Activity{
                             {lx-tw/2f,ly+dp(30)},{lx+dp(8),ly+dp(4)},
                             {lx-tw-dp(8),ly+dp(26)}}; break;
                     }
+                    // v4.43 Zoom 6 fixed anchored offsets, no scattering.
+                    if(zoomForRings==6){
+                        switch(i){
+                            case 0: cand=new float[][]{{lx-tw-dp(5),ly-dp(6)}}; break;
+                            case 2: cand=new float[][]{{lx-tw/2f,ly-dp(7)}}; break;
+                            case 3: cand=new float[][]{{lx-tw-dp(5),ly+dp(4)}}; break;
+                            case 4: cand=new float[][]{{lx+dp(5),ly-dp(6)}}; break;
+                            case 5: cand=new float[][]{{lx+dp(5),ly-dp(6)}}; break;
+                            case 6: cand=new float[][]{{lx-tw-dp(5),ly+dp(12)}}; break;
+                            case 7: cand=new float[][]{{lx+dp(5),ly+dp(15)}}; break;
+                            default: cand=new float[][]{{lx+dp(8),ly+dp(4)}}; break;
+                        }
+                    }
                     // v4.34 label padding: Khulna/Chattogram
                     // right 4dp, Rangpur left 4dp from border.
                     float padX=(i==6||i==8)?dp(4):(i==2?-dp(4):0);
@@ -3401,7 +3414,7 @@ public class MainActivity extends Activity{
                     java.util.List<float[]> all=
                         new java.util.ArrayList<float[]>();
                     for(float[] c:cand) all.add(c);
-                    for(int gy=-6;gy<=12;gy++)for(int gx=-14;gx<=9;gx++)
+                    if(zoomForRings!=6) for(int gy=-6;gy<=12;gy++)for(int gx=-14;gx<=9;gx++)
                         all.add(new float[]{lx-tw/2f+gx*dp(6),ly+gy*dp(6)});
                     final float sx0=cand[0][0], sy0=cand[0][1];
                     java.util.Collections.sort(all,

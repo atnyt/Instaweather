@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.42 Zoom 6 Munshiganj label below dot fix. Alert/sound same.",
- "versionCode": 162,
- "versionName": "4.42"
+ "notes": "v4.43 Zoom 6 fixed city labels, Munshiganj text Zoom 7 only. Alert/sound same.",
+ "versionCode": 163,
+ "versionName": "4.43"
 }
