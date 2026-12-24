@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.41 Radar monochrome: charcoal outline controls, no teal, equal action pills. Alert/sound same.",
- "versionCode": 161,
- "versionName": "4.41"
+ "notes": "v4.42 Zoom 6 Munshiganj label below dot fix. Alert/sound same.",
+ "versionCode": 162,
+ "versionName": "4.42"
 }

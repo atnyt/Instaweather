@@ -3411,13 +3411,21 @@ public class MainActivity extends Activity{
                             float db=(b[0]-sx0)*(b[0]-sx0)+(b[1]-sy0)*(b[1]-sy0);
                             return Float.compare(da,db); }});
                     for(float[] c:all){
+                        // v4.42: Munshiganj always below its dot
+                        // (south of Dhaka, like Zoom 7); Dhaka
+                        // always above its dot. The collision
+                        // search must never push either across.
+                        if(i==1&&c[1]<ly+dp(14)) continue;
+                        if(i==0&&c[1]>ly-dp(4)) continue;
                         if(Math.hypot(c[0]-sx0,c[1]-sy0)>dp(58)) continue;
                         float tx=c[0], ty=c[1];
                         if(tx<dp(3)||tx+tw>w-dp(3)||ty-th<dp(26)||ty>h-dp(20)) continue;
                         boolean hit=false;
-                        for(int j=0;j<dn&&!hit;j++)
+                        for(int j=0;j<dn&&!hit;j++){
+                            if(i==1&&j==0) continue; // own pin
                             if(tx-dp(2)<rects[j][2]&&tx+tw+dp(2)>rects[j][0]
                                 &&ty-th-dp(1)<rects[j][3]&&ty+dp(2)>rects[j][1]) hit=true;
+                        }
                         // border segment vs label rect (expanded 1dp)
                         float rx0=tx-dp(1),ry0=ty-th-dp(1),rx1=tx+tw+dp(1),ry1=ty+dp(1);
                         for(int j=0;j+1<bdX.length&&!hit;j++){

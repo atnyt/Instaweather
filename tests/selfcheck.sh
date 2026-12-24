@@ -1069,4 +1069,11 @@ for pat in 'radarPillBg' '0xFF16191D' '0xFF111315' 'setProgressTintList' 'single
 done
 echo "PASS v4.41 radar monochrome present"
 
+# Zoom6 Munshiganj label v4.42: below dot, Dhaka above dot.
+for pat in 'v4.42: Munshiganj always below' 'i==1&&c[1]<ly+dp(14)' 'i==0&&c[1]>ly-dp(4)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v4.42 zoom6 label: $pat"; exit 1; }
+done
+echo "PASS v4.42 zoom6 Munshiganj label present"
+
 echo ALL_SELFCHECKS_OK
