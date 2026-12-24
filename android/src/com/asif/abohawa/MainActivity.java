@@ -1615,6 +1615,11 @@ public class MainActivity extends Activity{
         menuPanel.addView(menuRow("Radar",new View.OnClickListener(){
             public void onClick(View v){ openRadar(); }}));
         menuPanel.addView(menuDivider());
+        menuPanel.addView(menuRow("Calendar",new View.OnClickListener(){
+            public void onClick(View v){ closePanels();
+                startActivity(new android.content.Intent(MainActivity.this,
+                    CalendarActivity.class)); }}));
+        menuPanel.addView(menuDivider());
         menuPanel.addView(menuRow("Salat",new View.OnClickListener(){
             public void onClick(View v){ openSalat(); }}));
         menuScroll=panelShell(menuPanel,140,Gravity.RIGHT); // text-size pill

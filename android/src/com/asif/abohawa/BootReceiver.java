@@ -17,6 +17,7 @@ public class BootReceiver extends BroadcastReceiver{
             Context.MODE_PRIVATE).edit()
             .putLong("watchdogArmedAt",0).apply(); }catch(Exception e){}
         try{ Scheduler.schedule(app); }catch(Exception e){}
+        try{ BdCalendar.rescheduleAll(app); }catch(Exception e){}
         try{ NetJobService.schedule(app); }catch(Exception e){}
         // Restore Always-on after reboot/update if it was needed;
         // otherwise clear the stale flag so Safe never lies.

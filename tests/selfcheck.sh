@@ -1100,5 +1100,12 @@ for pat in 'v4.46 Mymensingh centred above dot' 'case 4: cand=new float[][]{{lx-
 done
 echo "PASS v4.46 zoom6 Mymensingh above dot present"
 
+# Bangladesh calendar v4.47
+for pat in 'v4.47 Bangladesh calendar' 'Pahela Boishakh' 'banglaLabel' 'CalendarActivity.class'; do
+  grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v4.47 calendar: $pat"; exit 1; }
+done
+grep -qF 'CalendarReminderReceiver' android/AndroidManifest.xml || { echo "FAIL v4.47 manifest"; exit 1; }
+echo "PASS v4.47 Bangladesh calendar present"
+
 echo ALL_SELFCHECKS_OK
 
