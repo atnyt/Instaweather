@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.29 radar detailed real Bangladesh border, Dhaka label visible. Alert/sound same.",
- "versionCode": 149,
- "versionName": "4.29"
+ "notes": "v4.30 radar matched to Gemini pic: slate-grey land, dark blue sea, thin white border, centred labels. Alert/sound same.",
+ "versionCode": 150,
+ "versionName": "4.30"
 }

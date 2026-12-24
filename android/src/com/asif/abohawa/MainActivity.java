@@ -3105,20 +3105,20 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF1B2631); // v4.28 dark slate backdrop
+            cv.drawColor(0xFF20262D); // v4.30 slate backdrop (Gemini pic)
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.28 dark slate basemap (Gemini-pic design): OSM
-            // tiles inverted to slate-grey land, dark blue sea
-            // (water has blue>red, land red>=blue, so the blue
-            // row separates them); dark tile text inverts to
-            // light, so small labels stay readable. Not earth,
-            // not pure black, not navy, no green fill.
+            // v4.30 slate basemap matched to Gemini pic: OSM
+            // tiles desaturated, then darkened (not inverted)
+            // to slate-grey land; the blue-minus-red term pulls
+            // water (blue>red) down to dark blue sea while land
+            // stays neutral grey, no blue/green tint. Small tile
+            // labels end faint like the pic.
             ColorMatrix cm=new ColorMatrix();
-            cm.setSaturation(0.55f);
+            cm.setSaturation(0.35f);
             ColorMatrix slate=new ColorMatrix(new float[]{
-                -0.22f,-0.10f,0,0,118, -0.18f,-0.12f,0,0,124,
-                -0.62f,0,0.68f,0,58, 0,0,0,1,0});
+                0.85f,0,-0.80f,0,40, 0.35f,0.18f,-0.48f,0,42,
+                0.05f,0.05f,0.08f,0,20, 0,0,0,1,0});
             cm.postConcat(slate);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3156,10 +3156,10 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(80,255,255,255));
+                ringP.setColor(Color.argb(55,255,255,255));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(245,255,255,255)); gl.setTextSize(dp(11));
-                gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+                gl.setColor(Color.argb(205,255,255,255)); gl.setTextSize(dp(10));
+                gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 gl.setShadowLayer(dp(2),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
                 for(int rk:ringKm){
@@ -3168,8 +3168,8 @@ public class MainActivity extends Activity{
                         cv.drawCircle(px0,py0,r,ringP);
                         // km labels at split angles so they never
                         // collide with the marker or place labels.
-                        if(rk==100) cv.drawText("100 km",px0+r*0.72f,py0-r*0.72f,gl);
-                        if(rk==50) cv.drawText("50 km",px0-r-dp(34),py0+dp(14),gl);
+                        if(rk==100) cv.drawText("100 km",px0+r*0.25f,py0-r*0.97f,gl); // north, clear of border
+                        if(rk==50) cv.drawText("50 km",px0-r-dp(36),py0+dp(4),gl);
                     }
                 }
             }
@@ -3191,7 +3191,7 @@ public class MainActivity extends Activity{
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
             // v4.29 detailed real BD border (Natural Earth
             // ne_10m, lightly simplified, jagged shape kept);
-            // v4.28 dark slate: white medium-bold BD border,
+            // v4.30 thin white BD border like Gemini pic,
             // accurate shape (east/south-east correct), no fill
             // + large bold white overlay labels with
             // per-label offsets so nothing overlaps the marker.
@@ -3338,26 +3338,26 @@ public class MainActivity extends Activity{
                 bdPath.close();
                 Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
                 bdLine.setStyle(Paint.Style.STROKE);
-                bdLine.setStrokeWidth(dp(2));
+                bdLine.setStrokeWidth(dp(1));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
-                bdLine.setColor(Color.argb(235,255,255,255));
-                bdLine.setShadowLayer(dp(2),0,0,Color.BLACK);
+                bdLine.setColor(Color.argb(225,255,255,255));
+                bdLine.setShadowLayer(dp(1),0,0,Color.argb(160,0,0,0));
                 cv.drawPath(bdPath,bdLine);
                 // Large clear place labels (tile labels are small).
-                // Munshiganj + Dhaka first (never hidden), with
-                // offsets: Dhaka text left of its dot, Munshiganj
-                // below-right of the marker, so neither overlaps it.
+                // Munshiganj + Dhaka first (never hidden), pic
+                // style: labels centred above their dot, Dhaka
+                // above Munshiganj, Munshiganj below marker.
                 String[] names={"Munshiganj","Dhaka","Chattogram","Khulna",
                     "Rajshahi","Sylhet","Barisal","Rangpur","Cumilla","Mymensingh"};
                 double[][] pts={{23.54,90.53},{23.81,90.41},{22.36,91.78},
                     {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
                     {25.74,89.24},{23.46,91.18},{24.75,90.41}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                lp.setColor(Color.WHITE); lp.setTextSize(dp(14));
-                lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
-                lp.setShadowLayer(dp(3),0,0,Color.BLACK);
+                lp.setColor(Color.WHITE); lp.setTextSize(dp(12));
+                lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                lp.setShadowLayer(dp(2),0,0,Color.BLACK);
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ldot.setColor(Color.argb(235,255,255,255));
+                ldot.setColor(Color.argb(220,255,255,255));
                 float[][] drawn=new float[names.length][2]; int dn=0;
                 for(int i=0;i<names.length;i++){
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
@@ -3370,19 +3370,18 @@ public class MainActivity extends Activity{
                                 &&Math.abs(drawn[j][1]-ly)<dp(20)) clash=true;
                     if(clash) continue;
                     drawn[dn][0]=lx; drawn[dn][1]=ly; dn++;
-                    cv.drawCircle(lx,ly,dp(3),ldot);
+                    cv.drawCircle(lx,ly,dp(2),ldot);
                     float tw=lp.measureText(names[i]);
-                    float tx,ty=ly+dp(4);
-                    if(i==0){ tx=lx+dp(12); ty=ly+dp(20); } // Munshiganj below marker
-                    else if(i==1){ tx=lx-tw-dp(8); ty=ly+dp(2); } // Dhaka left of dot
-                    else tx=lx+dp(6);
+                    float tx=lx-tw/2f,ty=ly-dp(6); // centred above dot, pic style
+                    if(i==0){ tx-=dp(6); ty=ly+dp(28); } // Munshiganj below marker, clear of Khulna/Chattogram
+                    if(i==2){ tx+=dp(6); } // Chattogram clear of Munshiganj
                     tx=Math.max(dp(4),Math.min(w-tw-dp(4),tx));
                     cv.drawText(names[i],tx,ty,lp);
                 }
                 if(zoomForRings<=6){
                     Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
                     cp.setColor(Color.argb(220,255,255,255));
-                    cp.setTextSize(dp(15));
+                    cp.setTextSize(dp(13));
                     cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                     cp.setLetterSpacing(0.35f);
                     cp.setShadowLayer(dp(3),0,0,Color.BLACK);
