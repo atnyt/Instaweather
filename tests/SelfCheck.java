@@ -995,6 +995,37 @@ public class SelfCheck{
             &&diag.contains(", shown "),"alert diag sent/received/shown v4.16");
         ok(((String)adt.invoke(null,0L,0L,pt0)).contains("sent -"),
             "alert diag missing sent dash v4.16");
+        // v4.19 bug-fix pure tests.
+        Class<?> pr419=Class.forName("com.asif.abohawa.PushReceiver");
+        Method ownAdd=pr419.getDeclaredMethod("ownNotifAdd",
+            String.class,String.class,int.class,long.class);
+        Method ownSeen=pr419.getDeclaredMethod("ownNotifSeen",
+            String.class,String.class,int.class,long.class);
+        Method idAdd=pr419.getDeclaredMethod("idSetAdd",
+            String.class,String.class,long.class,long.class,int.class);
+        Method idSeen=pr419.getDeclaredMethod("idSetSeen",
+            String.class,String.class,long.class,long.class);
+        ownAdd.setAccessible(true); ownSeen.setAccessible(true);
+        idAdd.setAccessible(true); idSeen.setAccessible(true);
+        long t419=1700000000000L;
+        String ownSet=(String)ownAdd.invoke(null,"","thunder-3-x",5123,t419);
+        ok((Boolean)ownSeen.invoke(null,ownSet,"thunder-3-x",5123,t419+1000),
+           "own notif exact nid recognised v4.19");
+        ok(!(Boolean)ownSeen.invoke(null,ownSet,"thunder-3-x",9999,t419+1000),
+           "tray copy other nid not own v4.19");
+        ok(!(Boolean)ownSeen.invoke(null,ownSet,"other",5123,t419+1000),
+           "own notif other tag not own v4.19");
+        String traySet=(String)idAdd.invoke(null,"","sev3-id",t419,
+            6*3600*1000L,12);
+        ok((Boolean)idSeen.invoke(null,traySet,"sev3-id",
+            t419+5*3600*1000L,6*3600*1000L),
+           "tray dedupe still seen at 5h v4.19");
+        ok(!(Boolean)idSeen.invoke(null,traySet,"sev3-id",
+            t419+6*3600*1000L+1000,6*3600*1000L),
+           "tray dedupe expires after 6h v4.19");
+        ok((Boolean)idSeen.invoke(null,traySet,"sev3-id",
+            t419+31*60*1000L,6*3600*1000L),
+           "tray dedupe beyond old 30min v4.19");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

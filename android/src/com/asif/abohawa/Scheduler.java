@@ -246,6 +246,19 @@ public class Scheduler{
         if(am==null) return;
         SharedPreferences pr=ctx.getSharedPreferences(
             WeatherEngine.PREFS,Context.MODE_PRIVATE);
+        // v4.19: Prefetch OFF is absolute — cancel any armed
+        // pending-poll alarm instead of letting it wake/fetch.
+        if(!pr.getBoolean("sysPrefetch",true)){
+            try{
+                Intent ci=new Intent(ctx,AlarmReceiver.class);
+                ci.setAction("com.asif.abohawa.PENDING_POLL");
+                PendingIntent cpi=PendingIntent.getBroadcast(ctx,2030,ci,
+                    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                am.cancel(cpi);
+            }catch(Exception e){}
+            pr.edit().putLong("pendingPollNextAt",0).apply();
+            return;
+        }
         long now=System.currentTimeMillis();
         long next=pr.getLong("pendingPollNextAt",0);
         if(next>now) return; // already armed, keep cadence

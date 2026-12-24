@@ -53,6 +53,13 @@ public class PushReceiver extends BroadcastReceiver {
     public static final String WATCHDOG_ACK_URL =
         "https://instaweather-watchdog.pallobhasan62.workers.dev/ack";
     static final long SERVER_DEDUPE_MS = 2*3600*1000L;
+    // v4.19: exact-alertId dedupe must cover the longest pending
+    // life (sev3 6h; sev2 3h), not 30 min / 2h. A phone frozen
+    // >30 min after the tray copy buzzed must not buzz the same
+    // alertId again from pending/data. Type suppression
+    // (serverAlert_<key>) stays 2h via serverSuppresses.
+    static final long ALERT_ID_DEDUPE_MS = 6*3600*1000L;
+    static final long TRAY_DEDUPE_MS = ALERT_ID_DEDUPE_MS;
     // v4.14: x-app-secret is ONLY Asif's own server secret from
     // Safe > Server (same APP_SECRET in both Cloudflare workers).
     // The FCM token is never auth; it travels only as the delivery
@@ -576,11 +583,35 @@ public class PushReceiver extends BroadcastReceiver {
         try {
             SharedPreferences pr = prefs(ctx);
             String token = pr.getString("fcmToken", "");
-            if (token == null || token.length() == 0) return false;
+            if (token == null || token.length() == 0) {
+                pr.edit().putLong("syncLastErrAt",
+                        System.currentTimeMillis())
+                    .putString("syncLastErr",
+                        "push token not ready yet").apply();
+                return false;
+            }
+            // v4.19: no APP_SECRET entered = no sync POST at
+            // all (it would only 403), and the diagnostic says
+            // the true reason instead of a stale HTTP error.
+            String auth = authHeader(ctx, token);
+            if (auth.length() == 0) {
+                pr.edit().putLong("syncLastErrAt",
+                        System.currentTimeMillis())
+                    .putString("syncLastErr",
+                        "APP_SECRET not set (Safe > Server)")
+                    .apply();
+                return false;
+            }
             double[] coords = preferLive ? liveLastKnown(ctx) : null;
             if (coords == null) coords = savedPlace(ctx);
             if (coords == null) coords = liveLastKnown(ctx);
-            if (coords == null) return false;
+            if (coords == null) {
+                pr.edit().putLong("syncLastErrAt",
+                        System.currentTimeMillis())
+                    .putString("syncLastErr",
+                        "no saved place yet").apply();
+                return false;
+            }
             // A rotated token must reach the server at once.
             if (pr.getInt("syncTokenHash", 0) != token.hashCode()) force = true;
             // v3.87: journal waiting, RECOVERING, or a changed
@@ -602,8 +633,7 @@ public class PushReceiver extends BroadcastReceiver {
                 con.setReadTimeout(8000);
                 con.setDoOutput(true);
                 con.setRequestProperty("Content-Type", "application/json");
-                con.setRequestProperty("x-app-secret",
-                    authHeader(ctx, token));
+                con.setRequestProperty("x-app-secret", auth);
                 byte[] body = syncBodyFull(ctx, coords[0], coords[1],
                     token).getBytes("UTF-8");
                 con.setFixedLengthStreamingMode(body.length);
@@ -1067,7 +1097,8 @@ public class PushReceiver extends BroadcastReceiver {
             if (e.substring(0, at).equals(encId(alertId))) {
                 try {
                     long ts = Long.parseLong(e.substring(at + 1));
-                    if (serverSuppresses(ts, now)) return true;
+                    if (idSeenWithin(ts, now, ALERT_ID_DEDUPE_MS))
+                        return true;
                 } catch (Exception ignored) {}
             }
         }
@@ -1078,53 +1109,133 @@ public class PushReceiver extends BroadcastReceiver {
             && serverSuppresses(pr.getLong("serverAlertAt", 0), now);
     }
 
-    // v4.16 dual-track (sev2+sev3) tray dedupe: the server
-    // notification track carries tag=alertId and is shown by
-    // the system even when the app process is frozen. The
-    // listener records that tray landing here; a later data
-    // track / pending-poll copy of the same alertId is then
-    // acked without a second buzz. 30-min window, set of 12.
-    static boolean trayAlertSeen(SharedPreferences pr,
-            String alertId, long now) {
+    // v4.16 dual-track (sev2+sev3) tray dedupe, v4.19 window:
+    // the server notification track carries tag=alertId and is
+    // shown by the system even when the app process is frozen.
+    // The listener records that tray landing here AND in
+    // serverAlertIds; a later data track / pending-poll copy of
+    // the same alertId is then acked without a second buzz for
+    // the whole pending life (sev3 6h), even if the phone was
+    // frozen for hours between the tray buzz and the poll.
+    static boolean idSeenWithin(long ts, long now, long windowMs) {
+        long age = now - ts;
+        return ts > 0 && age >= -5*60*1000L && age < windowMs;
+    }
+    static boolean idSetSeen(String all, String alertId,
+            long now, long windowMs) {
         if (alertId == null || alertId.length() == 0) return false;
-        for (String e : pr.getString("trayAlertIds", "")
-                .split(";")) {
+        for (String e : (all == null ? "" : all).split(";")) {
             int at = e.lastIndexOf('@');
             if (at <= 0) continue;
             if (e.substring(0, at).equals(encId(alertId))) {
                 try {
                     long ts = Long.parseLong(e.substring(at + 1));
-                    if (now - ts >= 0
-                            && now - ts < 30 * 60 * 1000L)
-                        return true;
+                    if (idSeenWithin(ts, now, windowMs)) return true;
                 } catch (Exception ignored) {}
             }
         }
         return false;
     }
-    static void recordTrayAlert(Context ctx, String alertId,
-            long now) {
-        if (alertId == null || alertId.length() == 0) return;
-        SharedPreferences pr = prefs(ctx);
-        if (trayAlertSeen(pr, alertId, now)) return;
+    static String idSetAdd(String all, String alertId,
+            long now, long windowMs, int cap) {
         StringBuilder sb = new StringBuilder();
         sb.append(encId(alertId)).append('@').append(now);
         int kept = 1;
-        for (String e : pr.getString("trayAlertIds", "")
-                .split(";")) {
+        for (String e : (all == null ? "" : all).split(";")) {
             int at = e.lastIndexOf('@');
-            if (at <= 0 || kept >= 12) continue;
-            if (e.substring(0, at).equals(encId(alertId)))
-                continue;
+            if (at <= 0 || kept >= cap) continue;
+            if (e.substring(0, at).equals(encId(alertId))) continue;
             try {
                 long ts = Long.parseLong(e.substring(at + 1));
-                if (now - ts >= 0 && now - ts < 30 * 60 * 1000L) {
+                if (idSeenWithin(ts, now, windowMs)) {
                     sb.append(';').append(e); kept++;
                 }
             } catch (Exception ignored) {}
         }
-        pr.edit().putString("trayAlertIds", sb.toString())
+        return sb.toString();
+    }
+    static boolean trayAlertSeen(SharedPreferences pr,
+            String alertId, long now) {
+        return idSetSeen(pr.getString("trayAlertIds", ""),
+            alertId, now, TRAY_DEDUPE_MS);
+    }
+    static void recordTrayAlert(Context ctx, String alertId,
+            long now) {
+        if (alertId == null || alertId.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        if (trayAlertSeen(pr, alertId, now)
+                && recentAlertSeen(pr, alertId, now)) return;
+        // Both sets, one commit: trayAlertIds for the tray
+        // checks, serverAlertIds so every exact-id dedupe path
+        // (push, pending fetch, enqueue, flush) sees it for 6h.
+        pr.edit()
+            .putString("trayAlertIds", idSetAdd(
+                pr.getString("trayAlertIds", ""), alertId, now,
+                TRAY_DEDUPE_MS, 12))
+            .putString("serverAlertIds", idSetAdd(
+                pr.getString("serverAlertIds", ""), alertId, now,
+                ALERT_ID_DEDUPE_MS, 12))
             .commit();
+    }
+
+    // v4.19 own-notification registry: the app's own alert
+    // notification uses tag=alertId, exactly like the server
+    // tray copy, so the listener could not tell them apart and
+    // cancelled the app's own just-shown alert when the
+    // delivered record landed first. WeatherEngine now records
+    // (alertId, nid) here BEFORE notify; the listener treats a
+    // posting with that exact nid as own (never cancel, never
+    // tray-record) and any other nid with the same tag as the
+    // tray copy. Pure string helpers, unit-tested.
+    static boolean ownNotifSeen(String all, String tag,
+            int nid, long now) {
+        if (tag == null || tag.length() == 0) return false;
+        for (String e : (all == null ? "" : all).split(";")) {
+            String[] f = e.split("@");
+            if (f.length != 3) continue;
+            if (!f[0].equals(encId(tag))) continue;
+            try {
+                if (Integer.parseInt(f[1]) == nid
+                        && idSeenWithin(Long.parseLong(f[2]),
+                            now, ALERT_ID_DEDUPE_MS))
+                    return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
+    }
+    static String ownNotifAdd(String all, String tag,
+            int nid, long now) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(encId(tag)).append('@').append(nid)
+          .append('@').append(now);
+        int kept = 1;
+        for (String e : (all == null ? "" : all).split(";")) {
+            String[] f = e.split("@");
+            if (f.length != 3 || kept >= 12) continue;
+            if (f[0].equals(encId(tag))
+                    && f[1].equals(String.valueOf(nid))) continue;
+            try {
+                if (idSeenWithin(Long.parseLong(f[2]), now,
+                        ALERT_ID_DEDUPE_MS)) {
+                    sb.append(';').append(e); kept++;
+                }
+            } catch (Exception ignored) {}
+        }
+        return sb.toString();
+    }
+    static void recordOwnNotif(Context ctx, String tag, int nid) {
+        if (tag == null || tag.length() == 0) return;
+        try {
+            SharedPreferences pr = prefs(ctx);
+            pr.edit().putString("ownNotifIds", ownNotifAdd(
+                pr.getString("ownNotifIds", ""), tag, nid,
+                System.currentTimeMillis())).commit();
+        } catch (Exception ignored) {}
+    }
+    static boolean isOwnNotif(SharedPreferences pr, String tag,
+            int nid, long now) {
+        return ownNotifSeen(pr.getString("ownNotifIds", ""),
+            tag, nid, now);
     }
 
     static void recordServerAlert(Context ctx, String alertId,
@@ -1152,7 +1263,8 @@ public class PushReceiver extends BroadcastReceiver {
                     if (e.substring(0, at).equals(encId(alertId))) continue;
                     try {
                         long ts = Long.parseLong(e.substring(at + 1));
-                        if (now - ts >= 0 && now - ts < SERVER_DEDUPE_MS) {
+                        if (idSeenWithin(ts, now,
+                                ALERT_ID_DEDUPE_MS)) {
                             sb.append(';').append(e); kept++;
                         }
                     } catch (Exception ignored) {}

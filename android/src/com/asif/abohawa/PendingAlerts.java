@@ -490,7 +490,8 @@ public class PendingAlerts {
                 &&!prefs(app).getBoolean("sysPrefetch",true)
                 &&why!=null&&(why.startsWith("prefetch")
                     ||why.equals("alarm wake")||why.equals("push wake")))
-            return flushLocal(app,System.currentTimeMillis(),false);
+            return flushLocal(app,System.currentTimeMillis(),
+                interactive(app));
         return flushServerHold(app, why, retry,
             why != null && why.startsWith("prefetch")
                 && prefetchHold(screenOffSoundOn(app)));
@@ -584,7 +585,10 @@ public class PendingAlerts {
                         why + ": server unreachable, pending kept")
                     .apply();
                 recordFlush(app, why + ": unreachable");
-                return shown;
+                // v4.19: fetch failure must not strand held
+                // local alerts; release them if screen is on.
+                return flushLocal(app, System.currentTimeMillis(),
+                    interactive(app));
             }
             lastFetchOk = true;
             JSONObject root = new JSONObject(resp);
@@ -642,6 +646,10 @@ public class PendingAlerts {
                     .putString("pendingFlushResult",
                         why + ": " + e.getClass().getSimpleName())
                     .apply();
+            } catch (Exception ignored) {}
+            try {
+                shown += flushLocal(app,
+                    System.currentTimeMillis(), interactive(app));
             } catch (Exception ignored) {}
         }
         return shown;
@@ -854,6 +862,23 @@ public class PendingAlerts {
                         if (id.length() > 0) ackAlertAsync(app, id);
                         continue;
                     }
+                    // v4.19: queued before the tray copy
+                    // buzzed (or delivered by another path):
+                    // ack and drop, never buzz a second time.
+                    String qAlertId = a.optString("alertId", "");
+                    if (qAlertId.length() > 0
+                            && (PushReceiver.recentAlertSeen(
+                                    pr, qAlertId, now)
+                                || (sev >= 2
+                                    && PushReceiver.trayAlertSeen(
+                                        pr, qAlertId, now)))) {
+                        PushReceiver.recordServerAlert(app,
+                            qAlertId, a.optString("key", "alert"),
+                            a.optString("keys", ""),
+                            a.optString("eventId", ""), now, true);
+                        ackAlertAsync(app, qAlertId);
+                        continue;
+                    }
                     long queuedAt = a.optLong("queuedAt", createdAt);
                     if (holdEligible(sev,
                             a.optBoolean("hold", false),
@@ -1003,7 +1028,7 @@ screenOffSoundOn(app))) claim.add(a);
             .apply();
         new Thread(new Runnable() { public void run() {
             String resp = postJson(app, PENDING_TEST_URL, "{}");
-            String result = "failed: server/token unreachable";
+            String result = "failed: server unreachable or APP_SECRET not set (Safe > Server)";
             long at = System.currentTimeMillis();
             if (resp != null) {
                 try {
@@ -1040,7 +1065,7 @@ screenOffSoundOn(app))) claim.add(a);
             .apply();
         new Thread(new Runnable() { public void run() {
             String resp = postJson(app, PENDING_DELAYED_URL, "{}");
-            String result = "failed: server/token unreachable";
+            String result = "failed: server unreachable or APP_SECRET not set (Safe > Server)";
             long at = 0;
             if (resp != null) {
                 try {

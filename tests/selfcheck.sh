@@ -821,4 +821,57 @@ grep -qF 'google_weathernext3_ensemble_mean' server-push/worker/src/index.js || 
 grep -qF 'calibrationLog' server-push/worker/src/index.js || { echo "FAIL v4.18 calibration"; exit 1; }
 node --check server-push/worker/src/index.js || { echo "FAIL v4.18 worker syntax"; exit 1; }
 echo "PASS v4.18 quota-safe speed"
+# v4.19 bug-fix regressions
+grep -qF 'recordOwnNotif(ctx,canonicalId,id)' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.19 own nid record before notify"; exit 1; }
+grep -qF 'isOwnNotif(pr, tag, sbn.getId()' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.19 listener own check"; exit 1; }
+grep -qF 'TRAY_DEDUPE_MS = ALERT_ID_DEDUPE_MS' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.19 tray 6h"; exit 1; }
+grep -qF 'putString("serverAlertIds", idSetAdd(' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.19 tray into serverAlertIds"; exit 1; }
+grep -qF 'am.cancel(cpi)' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.19 prefetch off cancels poll alarm"; exit 1; }
+grep -qF 'if(ppr0.getBoolean("sysPrefetch",true))' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v4.19 prefetch off no re-arm"; exit 1; }
+grep -qF 'PendingAlerts.interactive(app));' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.19 held flush interactive"; exit 1; }
+[ "$(grep -c 'PendingAlerts.interactive(app));' android/src/com/asif/abohawa/ListenerProbeService.java)" -ge 2 ] || { echo "FAIL v4.19 listener held flush interactive count"; exit 1; }
+grep -qF 'APP_SECRET not set (Safe > Server)' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.19 syncOnce auth guard"; exit 1; }
+if grep -rq 'server/token unreachable' android/src/; then echo "FAIL v4.19 stale server/token wording"; exit 1; fi
+grep -qF 'validateSuspect' server-push/watchdog/src/index.js || { echo "FAIL v4.19 suspect validation"; exit 1; }
+grep -qF 'recoveryReady(healthyCount)' server-push/watchdog/src/index.js || { echo "FAIL v4.19 recovery 2 samples"; exit 1; }
+grep -qF 'forceAgeMs: blendForce ? 10 * 60 * 1000 : 0' server-push/worker/src/index.js || { echo "FAIL v4.19 blend force refresh"; exit 1; }
+grep -qF 'blendStaleForThunder' server-push/worker/src/index.js || { echo "FAIL v4.19 stale blend thunder guard"; exit 1; }
+grep -qF 'emergencyPaceOk(n, q.cap, frac)' server-push/worker/src/index.js || { echo "FAIL v4.19 emergency pace"; exit 1; }
+grep -qF 'sources.weathernext = "skipped-quota"' server-push/worker/src/index.js || { echo "FAIL v4.19 weathernext quota gate"; exit 1; }
+grep -qF 'fogFc: d.fogTaf ? 1 : 0' server-push/worker/src/index.js || { echo "FAIL v4.19 fog forecast field"; exit 1; }
+grep -qF 'calibrationAgeOk(now - last.at)' server-push/worker/src/index.js || { echo "FAIL v4.19 calibration age window"; exit 1; }
+grep -qF 'if (changed) {' server-push/worker/src/index.js || { echo "FAIL v4.19 calibration write gate"; exit 1; }
+# endWrites persistence must precede shadow/calibration in runCheck
+python3 - <<'PYEOF'
+src=open('server-push/worker/src/index.js').read()
+assert src.index('await cachePutMany(endWrites)') < src.index('await weatherNextShadow(lat, lon, locKey, sources)'), "shadow before endWrites"
+assert src.index('await cachePutMany(endWrites)') < src.index('await calibrationLog(now,'), "calibration before endWrites"
+# fetch handler resets subreqUsed
+fetch=src[src.index('async fetch(req, env)'):]
+assert 'subreqUsed = 0;' in fetch[:300], "fetch subreqUsed reset"
+print("PASS v4.19 ordering/reset")
+PYEOF
+grep -qF 'lastReminderAttemptAt = now' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v4.19 reminder attempt record"; exit 1; }
+grep -qF 'capRejected: true' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v4.19 email cap not attempt"; exit 1; }
+grep -qF 'retryWindowReopen_' server-push/apps-script-watchdog/Code.gs || { echo "FAIL v4.19 attempt reopen"; exit 1; }
+if grep -q 'Always-on' server-push/apps-script-watchdog/Code.gs; then echo "FAIL v4.19 stale Always-on in Code.gs"; exit 1; fi
+node --input-type=module -e "
+import * as wd from './server-push/watchdog/src/index.js';
+import * as wk from './server-push/worker/src/index.js';
+const now=1000000000000;
+console.assert(wd.validateSuspect(now-3600000,now-3600000,now)===now);
+console.assert(wd.validateSuspect(now+60000,now-10000,now)===now);
+console.assert(wd.validateSuspect(now-10000,now-10000,now)===now-10000);
+console.assert(!wd.recoveryReady(1)&&wd.recoveryReady(2));
+console.assert(wk.emergencyPaceOk(750,5000,0)===false);
+console.assert(wk.emergencyPaceOk(4000,5000,0.8)===true);
+console.assert(wk.blendStaleForThunder(11)===true&&wk.blendStaleForThunder(0)===false);
+console.assert(wk.calibrationAgeOk(90*60000)&&!wk.calibrationAgeOk(91*60000));
+console.assert(wk.parseLightning(null,now)===null);
+console.log('PASS v4.19 node behavioral');
+" || { echo "FAIL v4.19 node behavioral"; exit 1; }
+cp server-push/apps-script-watchdog/Code.gs /tmp/Code-check-419.js && node --check /tmp/Code-check-419.js || { echo "FAIL v4.19 Code.gs syntax"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.19 worker syntax"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.19 watchdog syntax"; exit 1; }
+echo "PASS v4.19 bug fixes"
 echo ALL_SELFCHECKS_OK

@@ -1325,8 +1325,13 @@ public class WeatherEngine {
         }
         // v4.16 tag=alertId so the listener can match/cancel
         // the server tray-track duplicate of the same alert.
-        if(canonicalId!=null&&canonicalId.length()>0)
+        // v4.19: record (alertId, own nid) BEFORE posting, so
+        // the listener never cancels this own notification
+        // thinking it is the tray copy (same tag, other nid).
+        if(canonicalId!=null&&canonicalId.length()>0){
+            PushReceiver.recordOwnNotif(ctx,canonicalId,id);
             nm.notify(canonicalId,id,b.build());
+        }
         else nm.notify(id,b.build());
         // Confirmed posted: now claim the dedupe hash.
         if(!testAlert) claimNotifyHash(pr,hash,nowMs,sev);

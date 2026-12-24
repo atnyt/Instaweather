@@ -146,6 +146,27 @@ const QUOTA = {
 const QUOTA_GUARD = 0.9;
 const QUOTA_SLOW = 0.7; // >=70%: non-essential tiers slow x2
 const QUOTA_RESERVE = 0.8; // last 20%: essential emergency only
+// v4.19 emergency pace ceiling (pure, node-tested): emergency
+// calls may use the reserve, but total monthly use may not run
+// more than 15% of cap ahead of the elapsed-month pace, so a
+// long thunder spell early in the month cannot exhaust the
+// month. Sev3 stays allowed while inside this pace; beyond it
+// tiered() serves stale / the main model still alerts.
+function emergencyPaceOk(used, cap, elapsedFrac) {
+  if (!cap || cap <= 0) return true;
+  const frac = Math.max(0, Math.min(1, elapsedFrac || 0));
+  return used < Math.floor(cap * Math.min(1, frac + 0.15));
+}
+// v4.19 blend staleness for thunder (pure): age unknown or
+// >10 min counts stale; a just-fetched blend (age 0) is fresh.
+function blendStaleForThunder(ageMin) {
+  return ageMin == null || ageMin > 10;
+}
+// v4.19 calibration evaluation window (pure): score a sample
+// only 50-90 min after it was taken; older truth is expired.
+function calibrationAgeOk(ageMs) {
+  return ageMs >= 50 * 60 * 1000 && ageMs <= 90 * 60 * 1000;
+}
 // Control push (server_down/server_ok) — keep in sync with
 // watchdog/src/index.js.
 const CONTROL_TTL_SEC = 900;
@@ -350,6 +371,7 @@ export default {
   },
   async fetch(req, env) {
     ENV = env;
+    subreqUsed = 0; // v4.19: per-invocation budget, like scheduled
     const url = new URL(req.url);
     try {
       if (url.pathname === "/health") {
@@ -1625,21 +1647,30 @@ async function runCheck(env, fast) {
   if (blendModels && main) {
     const blendHint = isThunder(main.code) || isRainCode(main.code)
       || main.precip > 0 || (main.cloudCover ?? 0) >= 50;
+    // v4.19: fresh main thunder/rain force-refreshes a blend
+    // older than 10 min (like Rainbow forceAgeMs); a 30-60 min
+    // cached blend must not suppress/downgrade fresh thunder.
+    const blendForce = isThunder(main.code)
+      || isRainCode(main.code) || main.precip > 0;
     blend = await tiered("blend", locKey, (blendHint ? 30 : 60) * 60,
       async () => {
         await ledgerCount("openmeteo", blendModels.length).catch(() => 0);
         const b = await fetchBlend(lat, lon, blendModels);
         if (!b) throw new Error("blend nodata");
         return b;
-      }).catch(() => null);
+      }, { forceAgeMs: blendForce ? 10 * 60 * 1000 : 0 })
+      .catch(() => null);
     sources.blendAgeMin = tierAgeMin.blend ?? null;
     if (blend) sources.modelAgreement = blend.agreement ?? null;
   }
   sources.openMeteoCallsToday = await ledgerUsed("openmeteo").catch(() => omUsed + 1);
   sources.openMeteo = main ? "ok" : "err";
   sources.aqi = tierSourceStatus("aqi", aqi);
+  // v4.19 truthful: stale-served blend says degraded:..., not ok.
   sources.blend = fast ? "skipped-fast"
-    : !blendModels ? "skipped-quota" : (blend ? "ok" : "err");
+    : !blendModels ? "skipped-quota"
+    : !main ? "skipped-no-main"
+    : tierSourceStatus("blend", blend);
   // Source-down episode: 2 consecutive main failures -> one sev2
   // alert + healthchecks /fail; first success after -> recovery.
   await noteMainSource(env, !!main, token, place, now).catch(() => {});
@@ -1655,8 +1686,15 @@ async function runCheck(env, fast) {
 
   let { temp, feels, code, precip, gust, cloudCover } = main;
   if (blend) {
+    // v4.19: stale blend (>10 min, e.g. force-refresh failed
+    // and stale was served) never downgrades fresh main
+    // thunder: keep the main thunder code, skip the vote and
+    // the thunderConfirmed downgrade below.
+    const staleBlendThunder = isThunder(main.code)
+      && blendStaleForThunder(sources.blendAgeMin);
+    if (staleBlendThunder) sources.blendStaleThunderKept = true;
     if (blend.temp != null && Math.abs(blend.temp - temp) <= 3) temp = blend.temp;
-    if (blend.codeVote >= 0) code = blend.codeVote;
+    if (blend.codeVote >= 0 && !staleBlendThunder) code = blend.codeVote;
     if (blend.precip > precip) precip = blend.precip;
     if (blend.gust > gust) gust = blend.gust;
     if (blend.cloudMean >= 0) {
@@ -1668,7 +1706,7 @@ async function runCheck(env, fast) {
     }
     // Main-model-only thunderstorm against the blend field is not
     // emergency proof (app: thunderConfirmed).
-    if (isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
+    if (!staleBlendThunder && isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
       code = (precip >= 0.1 || blend.precip >= 0.1) ? 63 : 3;
   }
   // Fast mode has no blend vote: main-only thunder needs real
@@ -1701,7 +1739,7 @@ async function runCheck(env, fast) {
 
   // Hourly / next-2h aggregates from the main forecast.
   const agg = aggregates(main, now);
-  let { rainProbNext, rainAmtNext, thunderNext, gustNext, tempIn3h,
+  let { rainProbNext, rainProb1h, rainAmtNext, thunderNext, gustNext, tempIn3h,
         minutelyRain, minutelyProbNext } = agg;
   gustNext = Math.max(gustNext, gust);
 
@@ -1911,6 +1949,10 @@ async function runCheck(env, fast) {
   } else {
     endWrites.push(["riskmode", { until: 0 }, 60]);
   }
+  // v4.19: baseline/dedupe/riskmode persistence FIRST. Shadow
+  // and calibration are logging-only and must never delay or
+  // starve the writes that stop duplicate alerts.
+  await cachePutMany(endWrites).catch(() => {});
   // Dual places: light-check every synced place that is not the
   // primary, on this same 5-min NORMAL cadence only (never in
   // 1-min fast risk mode, so primary cadence/quota is unchanged).
@@ -1921,12 +1963,12 @@ async function runCheck(env, fast) {
     const wn = await weatherNextShadow(lat, lon, locKey, sources)
       .catch(() => null);
     await calibrationLog(now, { temp, code, precip, rainProbNext,
-      tempIn3h, fogNow, blend, wn, freshKeys: fresh.map(a => a.key),
+      rainProb1h, tempIn3h, fogNow, fogTaf, blend, wn,
+      freshKeys: fresh.map(a => a.key),
       sources }).catch(() => {});
     sources.sourceAgesMin = { ...tierAgeMin };
   }
   sources.subreqUsed = subreqUsed;
-  await cachePutMany(endWrites).catch(() => {});
   await saveLastRun(now, sources,
     [...fresh.map(a => a.key), ...secKeys],
     { code, temp: Math.round(temp) });
@@ -2283,6 +2325,7 @@ function aggregates(main, now) {
     hCode = h.weather_code || [], hGust = h.wind_gusts_10m || [];
   const idx = ht.findIndex(x => x.startsWith(main.curTime.slice(0, 13)));
   let rainProbNext = 0, rainAmtNext = 0, thunderNext = false, gustNext = main.gust;
+  let rainProb1h = 0; // v4.19 calibration horizon: next hourly bucket
   let tempIn3h = main.temp;
   if (idx >= 0) {
     for (let i = idx; i < Math.min(idx + 2, ht.length); i++) {
@@ -2291,6 +2334,7 @@ function aggregates(main, now) {
       if (isThunder(hCode[i])) thunderNext = true;
       gustNext = Math.max(gustNext, hGust[i] || 0);
     }
+    rainProb1h = hProb[idx + 1] || 0;
     if (idx + 3 < hTemp.length && hTemp[idx + 3] != null) tempIn3h = hTemp[idx + 3];
   }
   // Minutely: precipitation at T is the preceding 15 min; prorate
@@ -2308,7 +2352,7 @@ function aggregates(main, now) {
     const ov = Math.min(endMs, now + 3600 * 1000) - Math.max(startMs, now);
     if (ov > 0) minutelyRain += (mp[i] || 0) * (ov / (15 * 60 * 1000));
   }
-  return { rainProbNext, rainAmtNext, thunderNext, gustNext, tempIn3h,
+  return { rainProbNext, rainProb1h, rainAmtNext, thunderNext, gustNext, tempIn3h,
     minutelyRain, minutelyProbNext };
 }
 
@@ -2646,9 +2690,11 @@ function lightningErrorKind(root) {
 }
 
 function parseLightning(root, now) {
-  if (!root.success || !Array.isArray(root.response)) return null;
+  if (!root || typeof root !== "object"
+      || !root.success || !Array.isArray(root.response)) return null;
   let best = null, count = 0;
   for (const o of root.response) {
+    if (!o || typeof o !== "object") continue;
     const rel = o.relativeTo;
     if (!rel || rel.distanceKM == null) continue;
     let ageSec = -9999;
@@ -2681,6 +2727,15 @@ function lightningText(hit) {
 // model initializes every 6h, so tier TTL is 6h. Counted as
 // 4 Open-Meteo calls (ensemble equivalent) in the ledger.
 async function weatherNextShadow(lat, lon, locKey, sources) {
+  // v4.19: shadow is optional logging; gate it by the
+  // Open-Meteo ledger guard (>=90% of daily cap) so it can
+  // never compete with main/blend alert calls.
+  const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
+  if (omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD) {
+    sources.weathernext = "skipped-quota";
+    sources.weathernextShadow = "skipped-quota";
+    return null;
+  }
   const wn = await tiered("weathernext", locKey, 6 * 3600, async () => {
     await ledgerCount("openmeteo", 4).catch(() => 0);
     const u = "https://ensemble-api.open-meteo.com/v1/ensemble?latitude=" +
@@ -2702,9 +2757,11 @@ async function weatherNextShadow(lat, lon, locKey, sources) {
     return { temp: temps[idx], rain3h: Math.round(rain3h * 100) / 100,
       at: times[idx] };
   }).catch(() => null);
+  // v4.19 truthful degraded status, same shape as other sources.
+  sources.weathernext = tierSourceStatus("weathernext", wn);
   sources.weathernextShadow = wn
     ? ("temp" + Math.round(wn.temp) + " rain3h" + wn.rain3h + "mm")
-    : tierSourceStatus("weathernext", null);
+    : sources.weathernext;
   return wn;
 }
 
@@ -2722,13 +2779,28 @@ async function calibrationLog(now, d) {
     st.score.alerts[k] = (st.score.alerts[k] || 0) + 1;
   const last = st.samples[st.samples.length - 1];
   const dueSample = !last || now - last.at >= 55 * 60 * 1000;
+  // v4.19: write only when something changed (hourly sample due
+  // or alert counts moved); a 5-min run with neither must not
+  // rewrite the calibration row every time.
+  const changed = dueSample || d.freshKeys.length > 0 || !rec;
   if (dueSample) {
     const raining = isRainCode(d.code) || d.precip >= 0.1;
     const foggy = d.code === 45 || d.fogNow;
-    // Evaluate the previous sample's +1h forecast against now.
-    if (last && !last.evaluated && now - last.at >= 50 * 60 * 1000) {
+    // Evaluate the previous sample's +1h forecast against now,
+    // only inside the 50-90 min window; older is expired and
+    // never scored against stale truth.
+    if (last && !last.evaluated
+        && !calibrationAgeOk(now - last.at)) {
+      if (now - last.at > 90 * 60 * 1000) {
+        last.evaluated = true;
+        last.expired = true;
+      }
+    } else if (last && !last.evaluated) {
       last.evaluated = true;
-      const fcRain = last.rainProbNext >= 50;
+      // Rain horizon: score the +1h probability, not the
+      // next-2h maximum (legacy samples fall back to 2h).
+      const fcRain = (last.rainProb1h != null
+        ? last.rainProb1h : last.rainProbNext) >= 50;
       if (fcRain && raining) st.score.rainHit++;
       else if (!fcRain && raining) st.score.rainMiss++;
       else if (fcRain && !raining) st.score.rainFalse++;
@@ -2745,9 +2817,13 @@ async function calibrationLog(now, d) {
     }
     st.samples.push({ at: now, temp: Math.round(d.temp * 10) / 10,
       code: d.code, precip: d.precip, rainProbNext: d.rainProbNext,
+      rainProb1h: d.rainProb1h != null ? d.rainProb1h : null,
       tempFc1h: d.tempIn3h != null
         ? Math.round((d.temp + (d.tempIn3h - d.temp) / 3) * 10) / 10 : null,
-      fogFc: d.code === 45 ? 1 : 0,
+      // Fog forecast = TAF dense-fog-soon, not current fog;
+      // current fog is recorded separately as fogNow.
+      fogFc: d.fogTaf ? 1 : 0,
+      fogNow: d.fogNow || d.code === 45 ? 1 : 0,
       agreement: d.blend ? d.blend.agreement ?? null : null,
       blendAgeMin: tierAgeMin.blend ?? null,
       wnTemp: d.wn ? Math.round(d.wn.temp * 10) / 10 : null,
@@ -2755,8 +2831,10 @@ async function calibrationLog(now, d) {
       ages: { ...tierAgeMin } });
     if (st.samples.length > 720) st.samples = st.samples.slice(-720);
   }
-  st.updatedAt = now;
-  await cachePut("calibration", st, 90 * 24 * 3600);
+  if (changed) {
+    st.updatedAt = now;
+    await cachePut("calibration", st, 90 * 24 * 3600);
+  }
   return st;
 }
 function calibrationSummary(rec) {
@@ -2886,6 +2964,12 @@ async function ledgerAllow(name, emergency) {
   const frac = periodElapsedFrac(q.period);
   if (!emergency && pct >= QUOTA_SLOW && frac > 0.1
       && pct / frac > 1.2) return false;
+  // v4.19: emergency beyond the reserve is pace-capped (daily
+  // pace ceiling via elapsed month) so Rainbow/Xweather
+  // emergency fetching cannot exhaust the month early. Hard
+  // cap above still applies; sev3 within pace still allowed.
+  if (emergency && q.period === "month"
+      && !emergencyPaceOk(n, q.cap, frac)) return false;
   await cachePut(key, { n: n + 1, since: (cur && cur.since) || Date.now() },
     40 * 24 * 3600);
   return true;
@@ -3755,3 +3839,8 @@ async function ensureHeartbeat(env) {
   bumpSubreq();
   await stub.fetch("https://heartbeat/start");
 }
+
+// Pure helpers exported for node regression checks (no effect
+// on the Worker runtime).
+export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
+  parseLightning };

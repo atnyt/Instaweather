@@ -239,7 +239,7 @@ public class PushTest {
             if (!ok && !parsed)
                 prefs(app).edit().putString("pushTestState", "failed")
                     .putString("pushTestError", resp == null
-                        ? "server/token unreachable"
+                        ? "server unreachable or APP_SECRET not set (Safe > Server)"
                         : "bad server response").apply();
             if (onDone != null) try { onDone.run(); }
                 catch (Exception ignored) {}
@@ -298,7 +298,7 @@ public class PushTest {
         if (!ok && resp == null)
             ed.putString("pushTestState", "failed")
               .putString("pushTestError",
-                    "server/token unreachable");
+                    "server unreachable or APP_SECRET not set (Safe > Server)");
         else if (!ok && !parsed)
             ed.putString("pushTestState", "failed")
               .putString("pushTestError", "bad server response");

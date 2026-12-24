@@ -92,6 +92,7 @@ var MAX_PUSH_ATTEMPTS = 36;            // per transition, 5 min apart
 var MAX_EMAIL_ATTEMPTS = 12;           // per transition
 var MAX_EMAILS_PER_DAY = 20;           // flap guard, push unaffected
 var CONTROL_TTL = '900s';
+var RETRY_WINDOW_MS = 6 * 60 * 60 * 1000; // exhausted attempts reopen after 6h
 
 var DOWN_TITLE = 'Instaweather server problem';
 var DOWN_BODY =
@@ -99,8 +100,8 @@ var DOWN_BODY =
 var OK_TITLE = 'Instaweather server back';
 var OK_BODY = 'Weather server is working again. Backup check off.';
 var TEST_DOWN_BODY =
-  'TEST only (Apps Script watchdog simulate). Always-on may start ' +
-  'briefly; healthy server checks stop it.';
+  'TEST only (Apps Script watchdog simulate). Backup check may ' +
+  'start briefly on your phone; healthy server checks stop it.';
 var TEST_OK_BODY =
   'TEST only (Apps Script watchdog simulate recovery).';
 
@@ -317,6 +318,13 @@ function selfTest() {
     okNote.android.priority === 'NORMAL' &&
     okNote.android.collapse_key === 'control-notify');
 
+  expect('retry window: exhausted + 6h reopens',
+    retryWindowReopen_(36, 36, 1000, 1000 + RETRY_WINDOW_MS));
+  expect('retry window: exhausted recently stays closed',
+    !retryWindowReopen_(36, 36, 1000, 1000 + 60000));
+  expect('retry window: attempts left stays closed',
+    !retryWindowReopen_(3, 36, 1000, 1000 + RETRY_WINDOW_MS));
+
   Logger.log(fails.length
     ? 'selfTest: FAIL — ' + fails.join('; ')
     : 'selfTest: PASS (health decision + payload shape; ' +
@@ -338,7 +346,7 @@ function simulateDownTest() {
   Logger.log('simulateDownTest: push ' +
     (push.ok ? 'accepted by FCM' : 'FAILED (' + push.error + ')') +
     ', email ' + (mail.ok ? 'sent' : 'FAILED (' + mail.error + ')') +
-    '. Phone should show the TEST notification and Always-on may ' +
+    '. Phone should show the TEST notification and backup check may ' +
     'start briefly. Now run simulateRecoveryTest, then set ' +
     'SIMULATE_ENABLED back to false.');
 }
@@ -403,6 +411,8 @@ function runCheck_() {
       state.recoveryEmailOk = false;
       state.recoveryPushAttempts = 0;
       state.recoveryEmailAttempts = 0;
+      state.recoveryPushLastAttemptAt = 0;
+      state.recoveryEmailLastAttemptAt = 0;
     }
     if (state.pendingRecovery) {
       // Persist episode/controlId BEFORE sending: a crash
@@ -437,6 +447,10 @@ function runCheck_() {
       state.downPushAttempts = 0;
       state.downEmailAttempts = 0;
       state.reminderCount = 0;
+      state.reminderAttempts = 0;
+      state.lastReminderAttemptAt = 0;
+      state.downPushLastAttemptAt = 0;
+      state.downEmailLastAttemptAt = 0;
       state.lastPushAt = 0;
       state.lastPushError = '';
     }
@@ -462,11 +476,34 @@ function runCheck_() {
     ' healthcheckPing=' + (ping.ok ? 'ok' : ping.error));
 }
 
+/**
+ * Pure: an exhausted attempt counter reopens after
+ * RETRY_WINDOW_MS, so a long episode is never permanently
+ * silenced by early failures (v4.19).
+ */
+function retryWindowReopen_(attempts, max, lastAttemptAt, now) {
+  return attempts >= max && !!lastAttemptAt &&
+    now - lastAttemptAt >= RETRY_WINDOW_MS;
+}
+
 function attemptDownAlert_(state, now, health) {
+  // Attempt exhaustion must not permanently silence the
+  // episode: after 6h the counters reopen for a fresh window.
+  if (!state.downPushOk && retryWindowReopen_(
+        state.downPushAttempts, MAX_PUSH_ATTEMPTS,
+        state.downPushLastAttemptAt, now)) {
+    state.downPushAttempts = 0;
+  }
+  if (!state.downEmailOk && retryWindowReopen_(
+        state.downEmailAttempts, MAX_EMAIL_ATTEMPTS,
+        state.downEmailLastAttemptAt, now)) {
+    state.downEmailAttempts = 0;
+  }
   var pushResult = null;
   if (!state.downPushOk &&
       state.downPushAttempts < MAX_PUSH_ATTEMPTS) {
     state.downPushAttempts++;
+    state.downPushLastAttemptAt = now;
     pushResult = sendControlPush_('server_down', state.controlId,
       now, DOWN_TITLE, DOWN_BODY);
     if (pushResult.ok) {
@@ -477,10 +514,16 @@ function attemptDownAlert_(state, now, health) {
       state.lastPushError = pushResult.error;
     }
   } else if (state.downPushOk &&
-      now - (state.lastPushAt || 0) >= REMINDER_MS &&
-      state.reminderCount < MAX_REMINDERS) {
+      now - Math.max(state.lastPushAt || 0,
+        state.lastReminderAttemptAt || 0) >= REMINDER_MS &&
+      (state.reminderAttempts || 0) < MAX_REMINDERS) {
     // Same controlId, fresh ts: app renews its server-down flag,
     // dedupe by controlId means no second buzz if it got the first.
+    // v4.19: record the ATTEMPT (success or failure) so a failing
+    // reminder throttles to hourly and counts toward the cap,
+    // instead of retrying every 5 minutes forever.
+    state.lastReminderAttemptAt = now;
+    state.reminderAttempts = (state.reminderAttempts || 0) + 1;
     var reminder = sendControlPush_('server_down', state.controlId,
       now, DOWN_TITLE, DOWN_BODY, false);
     if (reminder.ok) {
@@ -494,6 +537,7 @@ function attemptDownAlert_(state, now, health) {
   if (!state.downEmailOk &&
       state.downEmailAttempts < MAX_EMAIL_ATTEMPTS) {
     state.downEmailAttempts++;
+    state.downEmailLastAttemptAt = now;
     var mail = sendWatchdogEmail_('down',
       'Health check failed ' + state.consecutiveFails +
       ' time(s) in a row. Reason: ' + health.reason +
@@ -504,14 +548,28 @@ function attemptDownAlert_(state, now, health) {
         : {ok: false, error: state.lastPushError || 'not sent yet'}),
       state);
     if (mail.ok) state.downEmailOk = true;
+    // v4.19: daily-cap rejection is not an attempt; the email
+    // retries next day with its attempt budget intact.
+    else if (mail.capRejected) state.downEmailAttempts--;
   }
 }
 
 function attemptRecovery_(state, now) {
+  if (!state.recoveryPushOk && retryWindowReopen_(
+        state.recoveryPushAttempts, MAX_PUSH_ATTEMPTS,
+        state.recoveryPushLastAttemptAt, now)) {
+    state.recoveryPushAttempts = 0;
+  }
+  if (!state.recoveryEmailOk && retryWindowReopen_(
+        state.recoveryEmailAttempts, MAX_EMAIL_ATTEMPTS,
+        state.recoveryEmailLastAttemptAt, now)) {
+    state.recoveryEmailAttempts = 0;
+  }
   var pushResult = null;
   if (!state.recoveryPushOk &&
       state.recoveryPushAttempts < MAX_PUSH_ATTEMPTS) {
     state.recoveryPushAttempts++;
+    state.recoveryPushLastAttemptAt = now;
     pushResult = sendControlPush_('server_ok',
       state.recoveryControlId, now, OK_TITLE, OK_BODY);
     if (pushResult.ok) state.recoveryPushOk = true;
@@ -520,6 +578,7 @@ function attemptRecovery_(state, now) {
   if (!state.recoveryEmailOk &&
       state.recoveryEmailAttempts < MAX_EMAIL_ATTEMPTS) {
     state.recoveryEmailAttempts++;
+    state.recoveryEmailLastAttemptAt = now;
     var mail = sendWatchdogEmail_('ok',
       'Health check is healthy again. Down episode started ' +
       fmtTime_(state.episodeStartedAt) + ', recovered ' +
@@ -529,12 +588,15 @@ function attemptRecovery_(state, now) {
         : {ok: false, error: state.lastPushError || 'not sent yet'}),
       state);
     if (mail.ok) state.recoveryEmailOk = true;
+    else if (mail.capRejected) state.recoveryEmailAttempts--;
   }
-  var pushDone = state.recoveryPushOk ||
-    state.recoveryPushAttempts >= MAX_PUSH_ATTEMPTS;
+  // v4.19: the episode ends only once the phone was actually
+  // told server_ok (email exhaustion alone may end it; push
+  // exhaustion may not — the retry window above reopens it,
+  // so recovery is never permanently silenced).
   var emailDone = state.recoveryEmailOk ||
     state.recoveryEmailAttempts >= MAX_EMAIL_ATTEMPTS;
-  if (pushDone && emailDone) {
+  if (state.recoveryPushOk && emailDone) {
     resetEpisode_(state);
   }
 }
@@ -549,11 +611,17 @@ function resetEpisode_(state) {
   state.downPushAttempts = 0;
   state.downEmailAttempts = 0;
   state.reminderCount = 0;
+  state.reminderAttempts = 0;
+  state.lastReminderAttemptAt = 0;
+  state.downPushLastAttemptAt = 0;
+  state.downEmailLastAttemptAt = 0;
   state.recoveryControlId = null;
   state.recoveryPushOk = false;
   state.recoveryEmailOk = false;
   state.recoveryPushAttempts = 0;
   state.recoveryEmailAttempts = 0;
+  state.recoveryPushLastAttemptAt = 0;
+  state.recoveryEmailLastAttemptAt = 0;
   state.recoveredAt = null;
 }
 
@@ -799,7 +867,8 @@ function sendWatchdogEmail_(kind, detail, pushResult, state) {
       state.emailsToday = 0;
     }
     if ((state.emailsToday || 0) >= MAX_EMAILS_PER_DAY) {
-      return {ok: false, error: 'daily watchdog email cap (' +
+      return {ok: false, capRejected: true,
+        error: 'daily watchdog email cap (' +
         MAX_EMAILS_PER_DAY + ') reached; push still sent'};
     }
   }
@@ -815,7 +884,7 @@ function sendWatchdogEmail_(kind, detail, pushResult, state) {
         ? 'Phone push: accepted by FCM.'
         : 'Phone push: FAILED (' + pushResult.error + '). ' +
           'Open the app — it checks the server itself and starts ' +
-          'Always-on.')
+          'backup check.')
     : 'Phone push: not part of this test.';
   var body = [
     'Instaweather Apps Script watchdog (outside Cloudflare).',

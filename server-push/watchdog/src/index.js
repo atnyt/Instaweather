@@ -1,8 +1,12 @@
-// Independent watchdog (v2): cron every 1 min, reads main worker's
-// heartbeat + last weather run straight from shared D1.
+// Independent watchdog: Durable Object alarm every 10s runs the
+// check (1-min cron only re-arms the DO chain if it died), reads
+// main worker's heartbeat + last weather run from shared D1.
 // Down = heartbeat older than 90s (main writes it every minute),
-// or weather check older than 12 min while heartbeat lives.
-// Alert once per episode, recovery notice once. Direct FCM push
+// or weather check older than 12 min while heartbeat lives, and
+// the down state must then persist DOWN_CONFIRM_MS (2 min)
+// before the user is notified. Recovery needs 2 healthy
+// samples before the server_ok notice. Alert once per episode,
+// recovery notice once. Direct FCM push
 // when this worker has its own FCM secrets (set in the dashboard:
 // FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY —
 // same values as main worker); until then falls back to main
@@ -38,6 +42,37 @@ function mainUrl(env) {
 }
 const HB_STALE_MS = 90 * 1000;
 const DOWN_CONFIRM_MS = 120 * 1000; // v4.17 flap fix: down must persist ~2min before user notify; app backup starts silently on its own health check
+const SUSPECT_GAP_MS = 5 * 60 * 1000; // unobserved gap: suspect cannot confirm across it
+const SUSPECT_MAX_MS = 30 * 60 * 1000; // suspect older than this is stale, re-confirm
+const RECOVERY_SAMPLES = 2; // healthy samples before server_ok notice
+
+// v4.19 suspect validation (pure, node-tested): a suspectSince
+// from before an unobserved gap (watchdog itself was dead /
+// state not checked), a future suspectSince (clock/state
+// corruption), an inconsistent suspect after the last check, or
+// a suspect older than SUSPECT_MAX_MS must NOT instant-confirm
+// a down episode on the first new sample. It restarts the
+// 2-min confirmation from now.
+function validateSuspect(suspectSince, lastCheck, now) {
+  if (!suspectSince || typeof suspectSince !== "number") return now;
+  if (suspectSince > now) return now; // future: reset
+  if (!lastCheck || now - lastCheck > SUSPECT_GAP_MS) return now;
+  if (suspectSince > lastCheck) return now; // inconsistent
+  if (now - suspectSince > SUSPECT_MAX_MS) return now; // expired
+  return suspectSince;
+}
+// v4.19 recovery confirmation (pure): count consecutive healthy
+// samples, resetting across an unobserved gap; ready only at
+// RECOVERY_SAMPLES, so one lucky healthy blip during a flap
+// never sends server_ok.
+function nextHealthyCount(prevCount, lastCheck, now, healthy) {
+  if (!healthy) return 0;
+  if (!lastCheck || now - lastCheck > SUSPECT_GAP_MS) return 1;
+  return (prevCount || 0) + 1;
+}
+function recoveryReady(healthyCount) {
+  return (healthyCount || 0) >= RECOVERY_SAMPLES;
+}
 const RUN_STALE_MS = 12 * 60 * 1000;
 // Keep these in sync with worker/src/index.js.
 const CONTROL_TTL = "900s";
@@ -344,10 +379,13 @@ async function check(env, simulate) {
   // instead of being forgotten forever. Same for recovery.
   // v4.17: confirmation window. First stale check only records
   // suspectSince; notify after DOWN_CONFIRM_MS of continuous down.
-  const suspectSince = down && !st.down ? (st.suspectSince || now) : null;
+  const suspectSince = down && !st.down
+    ? validateSuspect(st.suspectSince, st.lastCheck, now) : null;
   const downConfirmed = down && (st.down || (suspectSince && now - suspectSince >= DOWN_CONFIRM_MS));
   const wantDown = downConfirmed && !st.down;
-  const wantUp = !down && st.down;
+  const healthyCount = nextHealthyCount(
+    st.healthyCount, st.lastCheck, now, !down);
+  const wantUp = !down && st.down && recoveryReady(healthyCount);
   if ((wantDown || wantUp) && now - (st.lastAlertAttempt || 0) >= 60000)
     result = await notify(env, down, down ? reason : "recovered");
   // Steady state: ack-resend only (never in a transition cycle, so
@@ -358,7 +396,9 @@ async function check(env, simulate) {
   }
   const confirmedDown = result.alerted ? down : !!st.down;
   const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
-    pendingDown: down && !confirmedDown, reason,
+    healthyCount: confirmedDown && down ? 0 : healthyCount,
+    pendingDown: down && !confirmedDown,
+    pendingUp: !down && !!st.down && !wantUp, reason,
     lastAlertAttempt: (wantDown || wantUp) && result.via ? now : (st.lastAlertAttempt || null),
     lastAlert: result.alerted && down ? now : (st.lastAlert || null),
     via: result.via || st.via || null,
@@ -457,7 +497,9 @@ export default {
 };
 
 // Watchdog Durable Object: alarm every 10s runs the same check, so
-// detection = 90s limit + at most ~10s (+1-2s direct verify).
+// suspect detection = 90s limit + at most ~10s (+1-2s direct
+// verify); user notify adds the 2-min DOWN_CONFIRM_MS window,
+// recovery notice adds 2 healthy samples (~10-20s).
 export class WatchdogDO {
   constructor(state, env) { this.state = state; this.env = env; }
   async fetch() {
@@ -473,3 +515,7 @@ export class WatchdogDO {
     }
   }
 }
+
+// Pure helpers exported for node regression checks (no effect
+// on the Worker runtime).
+export { validateSuspect, nextHealthyCount, recoveryReady };

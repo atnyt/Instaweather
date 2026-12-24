@@ -39,10 +39,14 @@ public class AlarmReceiver extends BroadcastReceiver{
         if(intent!=null&&intent.getBooleanExtra("pending_poll",false)){
             final Context papp=ctx.getApplicationContext();
             try{
-                papp.getSharedPreferences(WeatherEngine.PREFS,
-                    Context.MODE_PRIVATE).edit()
-                    .putLong("pendingPollNextAt",0).apply();
-                Scheduler.schedulePendingPoll(papp);
+                SharedPreferences ppr0=papp.getSharedPreferences(
+                    WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                ppr0.edit().putLong("pendingPollNextAt",0).apply();
+                // v4.19: Prefetch OFF — a stale armed alarm
+                // must not re-arm the chain (local held flush
+                // below still runs; no network fetch).
+                if(ppr0.getBoolean("sysPrefetch",true))
+                    Scheduler.schedulePendingPoll(papp);
             }catch(Exception e){}
             final PendingResult ppr=goAsync();
             PowerManager ppm=(PowerManager)papp.getSystemService(Context.POWER_SERVICE);

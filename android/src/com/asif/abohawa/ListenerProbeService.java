@@ -464,15 +464,25 @@ public class ListenerProbeService extends NotificationListenerService {
         heldFlushing = true;
         new Thread(new Runnable() { public void run() {
             try {
+                // v4.19: release held alerts when the screen
+                // is actually on; hard-coding false kept sev1/2
+                // held forever with screen-off sound OFF.
                 PendingAlerts.flushLocal(app,
-                    System.currentTimeMillis(), false);
+                    System.currentTimeMillis(),
+                    PendingAlerts.interactive(app));
             } catch (Throwable ignored) {
             } finally { heldFlushing = false; }
         }}).start();
     }
     private void maybePrefetch(final Context app) {
         try {
-            if (!prefs(app).getBoolean("sysPrefetch", true)) return; // OFF absolute
+            if (!prefs(app).getBoolean("sysPrefetch", true)) {
+                // Prefetch OFF is absolute for network, but a
+                // held local alert still releases screen-on.
+                if (PendingAlerts.interactive(app))
+                    flushHeldAsync(app);
+                return;
+            }
             if (prefetching) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
@@ -516,8 +526,12 @@ public class ListenerProbeService extends NotificationListenerService {
                 } catch (Exception ignored) { wl = null; }
                 try {
                     // Order preserved: held flush before fetch.
+                    // v4.19: screen-on poll passes interactive,
+                    // so held sev1/2 release instead of waiting
+                    // for a screen-on receiver that already ran.
                     PendingAlerts.flushLocal(app,
-                        System.currentTimeMillis(), false);
+                        System.currentTimeMillis(),
+                        PendingAlerts.interactive(app));
                     boolean ok = PendingAlerts.prefetch(app);
                     SharedPreferences pr2 = prefs(app);
                     pr2.edit()
@@ -570,7 +584,14 @@ public class ListenerProbeService extends NotificationListenerService {
             // this alertId, remove the tray duplicate; if the
             // tray copy landed first, record it so the data
             // track / poll copy is acked without a second buzz.
-            if (tag != null && tag.length() > 0
+            // v4.19: own just-shown alert (exact nid recorded
+            // before notify) is never cancelled and never
+            // tray-recorded; only a different nid with the
+            // same tag is the server tray copy.
+            boolean ownNotif = tag != null
+                && PushReceiver.isOwnNotif(pr, tag, sbn.getId(),
+                    System.currentTimeMillis());
+            if (!ownNotif && tag != null && tag.length() > 0
                     && !tag.equals(pr.getString(
                         "pendingCompanionId", ""))
                     && !tag.startsWith("pushtest-")) {
