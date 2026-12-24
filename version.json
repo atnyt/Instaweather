@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.22 radar design: dark teal-gold map, clearer labels, pinch zoom off (Zoom buttons stay). Alert/sound same.",
- "versionCode": 142,
- "versionName": "4.22"
+ "notes": "v4.23 radar clarity: gold Bangladesh boundary, large place labels, auto zoom favours 7. Alert/sound same.",
+ "versionCode": 143,
+ "versionName": "4.23"
 }

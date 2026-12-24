@@ -898,4 +898,10 @@ grep -qF 'dark teal-black basemap' android/src/com/asif/abohawa/MainActivity.jav
 grep -qF 'Faint gold grid' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 gold grid"; exit 1; }
 grep -qF '"Zoom "+z' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 zoom buttons"; exit 1; }
 echo "PASS v4.22 radar design"
+# v4.23 radar clarity regressions
+grep -qF 'Bangladesh clarity' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 BD boundary"; exit 1; }
+grep -qF '"Munshiganj"' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 place labels"; exit 1; }
+grep -qF 'favour 7' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 auto zoom 7"; exit 1; }
+grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.23 pinch off kept"; exit 1; }
+echo "PASS v4.23 radar clarity"
 echo ALL_SELFCHECKS_OK

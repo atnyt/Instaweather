@@ -3073,6 +3073,7 @@ public class MainActivity extends Activity{
         double tapGx=-1, tapGy=-1; // tapped point, tile-grid coords
         double nearKm=-1, nearBearing=0; boolean approaching=false;
         double latForRings=23.56; int zoomForRings=7;
+        double centreLat=23.56, centreLon=90.53; // v4.23 BD outline/labels projection
         float lastTx=0,lastTy=0,downTx=0,downTy=0; long downAt=0; boolean touchMoved=false;
         RadarView(Context c){ super(c); } // pinch zoom OFF: Zoom 5/6/7 buttons only
         void clampPan(){
@@ -3114,7 +3115,7 @@ public class MainActivity extends Activity{
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
             ColorMatrix inv=new ColorMatrix(new float[]{
-                -0.92f,0,0,0,238, 0,-0.90f,0,0,248, 0,0,-0.89f,0,245, 0,0,0,1,0});
+                -0.98f,0,0,0,244, 0,-0.96f,0,0,254, 0,0,-0.95f,0,251, 0,0,0,1,0});
             cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3181,6 +3182,85 @@ public class MainActivity extends Activity{
             }
             rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
+            // v4.23 Bangladesh clarity: thick gold BD boundary +
+            // large overlay place labels, drawn over the rain so
+            // the country shape reads at a glance. Simplified
+            // embedded outline (lon,lat pairs, ~35 points).
+            {
+                double[][] bd={{88.08,25.95},{88.45,26.35},{88.63,26.63},
+                {89.15,26.35},{89.65,26.10},{90.15,25.95},{90.55,25.75},
+                {91.00,25.35},{91.85,25.20},{92.35,25.05},{92.68,24.45},
+                {92.35,24.00},{92.30,23.55},{92.15,22.95},{91.95,22.55},
+                {92.30,22.20},{92.55,21.95},{92.35,21.45},{92.30,20.85},
+                {91.95,21.45},{91.75,21.85},{91.40,22.25},{91.00,22.15},
+                {90.65,21.95},{90.10,21.85},{89.65,21.75},{89.10,21.65},
+                {88.85,22.15},{88.95,22.75},{88.75,23.25},{88.55,23.75},
+                {88.35,24.35},{88.15,24.85},{88.05,25.35}};
+                double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
+                float fB=tile/256f;
+                Path bdPath=new Path();
+                for(int i=0;i<bd.length;i++){
+                    float bx=px+(float)((bd[i][0]-centreLon)*111.32
+                        *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
+                    float by=py-(float)((bd[i][1]-centreLat)*110.57/kmppB*fB);
+                    if(i==0) bdPath.moveTo(bx,by); else bdPath.lineTo(bx,by);
+                }
+                bdPath.close();
+                Paint halo=new Paint(Paint.ANTI_ALIAS_FLAG);
+                halo.setStyle(Paint.Style.STROKE); halo.setStrokeWidth(dp(5));
+                halo.setStrokeJoin(Paint.Join.ROUND);
+                halo.setColor(Color.argb(140,0,0,0));
+                cv.drawPath(bdPath,halo);
+                Paint goldB=new Paint(Paint.ANTI_ALIAS_FLAG);
+                goldB.setStyle(Paint.Style.STROKE); goldB.setStrokeWidth(dp(3));
+                goldB.setStrokeJoin(Paint.Join.ROUND);
+                goldB.setColor(Color.argb(235,232,197,90));
+                cv.drawPath(bdPath,goldB);
+                // Large clear place labels (tile labels are small).
+                String[] names={"Dhaka","Munshiganj","Chattogram","Khulna",
+                    "Rajshahi","Sylhet","Barisal","Rangpur","Cumilla","Mymensingh"};
+                double[][] pts={{23.81,90.41},{23.54,90.53},{22.36,91.78},
+                    {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
+                    {25.74,89.24},{23.46,91.18},{24.75,90.41}};
+                Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                lp.setColor(Color.WHITE); lp.setTextSize(dp(13));
+                lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+                lp.setShadowLayer(dp(3),0,0,Color.BLACK);
+                Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
+                ldot.setColor(Color.argb(230,232,197,90));
+                float[][] drawn=new float[names.length][2]; int dn=0;
+                for(int i=0;i<names.length;i++){
+                    float lx=px+(float)((pts[i][1]-centreLon)*111.32
+                        *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
+                    float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
+                    if(lx<dp(6)||lx>w-dp(6)||ly<dp(34)||ly>w-dp(10)) continue;
+                    boolean clash=false;
+                    for(int j=0;j<dn;j++)
+                        if(Math.abs(drawn[j][0]-lx)<dp(64)
+                                &&Math.abs(drawn[j][1]-ly)<dp(20)) clash=true;
+                    if(clash) continue;
+                    drawn[dn][0]=lx; drawn[dn][1]=ly; dn++;
+                    cv.drawCircle(lx,ly,dp(3),ldot);
+                    float tw=lp.measureText(names[i]);
+                    float tx=Math.max(dp(4),Math.min(w-tw-dp(4),lx+dp(6)));
+                    cv.drawText(names[i],tx,ly+dp(4),lp);
+                }
+                if(zoomForRings<=6){
+                    Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                    cp.setColor(Color.argb(200,232,197,90));
+                    cp.setTextSize(dp(15));
+                    cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+                    cp.setLetterSpacing(0.35f);
+                    cp.setShadowLayer(dp(3),0,0,Color.BLACK);
+                    float cx2=px+(float)((90.35-centreLon)*111.32
+                        *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
+                    float cy2=py-(float)((24.15-centreLat)*110.57/kmppB*fB);
+                    String bdName="BANGLADESH";
+                    float tw2=cp.measureText(bdName);
+                    if(cx2-tw2/2>0&&cx2+tw2/2<w&&cy2>dp(40)&&cy2<w-dp(14))
+                        cv.drawText(bdName,cx2-tw2/2,cy2,cp);
+                }
+            }
             // Direction arrow: rain approaching from its bearing.
             if(approaching&&nearKm>0){
                 double br=Math.toRadians(nearBearing);
@@ -3303,7 +3383,7 @@ public class MainActivity extends Activity{
         page.addView(head);
         // Remember last view (zoom/speed/satellite); auto setup
         // may still adjust zoom/play on open until user overrides.
-        radarZoom=Math.max(5,Math.min(7,pr.getInt("radarZoom",6)));
+        radarZoom=Math.max(5,Math.min(7,pr.getInt("radarZoom",7))); // v4.23 default 7, BD readable
         radarSpeedIdx=Math.max(0,Math.min(2,pr.getInt("radarSpeedIdx",1)));
         radarSatellite=pr.getBoolean("radarSatellite",false);
         LinearLayout zoomRow=new LinearLayout(this);
@@ -3836,6 +3916,7 @@ public class MainActivity extends Activity{
                     radarView.cxFrac=fx; radarView.cyFrac=fy;
                     radarView.nearKm=nearKm; radarView.nearBearing=nearBearing;
                     radarView.latForRings=lat; radarView.zoomForRings=z;
+                    radarView.centreLat=lat; radarView.centreLon=lon;
                     if(radarLegendRow!=null)
                         radarLegendRow.setVisibility(
                             !satMode&&nearKm>=0&&nearKm<=100?View.VISIBLE:View.GONE);
@@ -3845,7 +3926,7 @@ public class MainActivity extends Activity{
                     // open, never against a manual zoom.
                     if(!satMode&&!radarManualZoom&&!radarAutoZoomDone){
                         radarAutoZoomDone=true;
-                        int target=(nearKm<0||nearKm>150)?5:(nearKm>=50?6:7);
+                        int target=(nearKm<0||nearKm>300)?7:(nearKm>=100?6:7); // v4.23 favour 7; widen only for far rain 100-300km
                         if(target!=radarZoom){
                             radarZoom=target; refreshRadarPills(); loadRadar();
                         }
