@@ -39,19 +39,32 @@ alertId); app dedupe prevents double buzz.
 
 Sources, tiered with a quota ledger (server share of each free
 limit, so app + server stay inside it):
-- Open-Meteo main + up-to-9-model blend every 5 min (counted,
+- Open-Meteo main every 5 min; 9-model blend tier-cached calm
+  60 min / risk-hint 30 min (counted only on real fetch,
   10,000/day; blend lightens at >=90%, skips at >=100%, main never
-  stopped), AQI 15 min.
+  stopped), AQI 15 min. WeatherNext 3 ensemble-mean shadow vote
+  6-hour tier, logged only, never alerts.
 - METAR/TAF (VGHS) + BMD WIS2 SYNOP 15 min; WeatherAPI/OpenWeather
-  15 min if keys set; Rainbow nowcast 10 min if key set (server cap
-  5,000/mo + app cap 4,500/mo = 9,500 < 10,000 free); Xweather
-  lightning risk-gated, server cap 900 polls/mo; Google Weather
-  hourly if key set (server 45/day + app guard 45/day).
+  10 min day / 30 min night if keys set; Rainbow nowcast calm-dry
+  20 min, cloud/rain hint 10 min, emergency force-fetch if cache
+  >5 min (night 30/15; server cap 5,000/mo + app cap 4,500/mo =
+  9,500 < 10,000 free); Xweather lightning 3 min thunder risk /
+  5 min rain risk, daily cap 30 (emergency 60 only if monthly
+  use <70%), server cap 900 polls/mo; Google Weather hourly if
+  key set (server 45/day + app guard 45/day).
+- Quota burn-rate guard: >=70% non-essential tiers slow x2 and
+  pace-over-cap pauses non-emergency calls; >=90% essential only;
+  last 20% (>=80%) essential emergency only.
+- Calibration logging (hourly sample, thresholds unchanged):
+  source ages, model agreement, forecast-vs-observation rain/fog
+  hit-miss and temp error, alert counts; summary in authed
+  /health `calibration`, ages/agreement/shadow in lastrun sources.
 - Tier cache: last-success timestamp never advances on failure;
   stale data serves only within 2xTTL and is reported `degraded:*`
   in source status; beyond the guard it is not used for alerts.
 - Night 02:00-04:00 Asia/Dhaka: non-urgent sources slow down
-  (15->60 min, Rainbow 10->30, Google 60->120), never stop.
+  (15->60 min, WeatherAPI/OpenWeather 10->30, Rainbow 20/10->30/15,
+  Google 60->120), never stop.
 - BMD CAP official warnings: RSS polled 15 min (ETag, backoff),
   persisted GUID queue — a warning is marked seen only after it
   validates and is enqueued; fetch failures retry with backoff,

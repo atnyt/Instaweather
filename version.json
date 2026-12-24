@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.17 flap fix: server-down message needs 2-min confirmation, backup wording corrected. Design/sound same.",
- "versionCode": 137,
- "versionName": "4.17"
+ "notes": "v4.18 quota-safe speed, calibration logging, WeatherNext shadow. Design/sound same.",
+ "versionCode": 138,
+ "versionName": "4.18"
 }

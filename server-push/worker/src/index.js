@@ -144,6 +144,8 @@ const QUOTA = {
   openmeteo:   { cap: 10000, period: "day",   essential: true },
 };
 const QUOTA_GUARD = 0.9;
+const QUOTA_SLOW = 0.7; // >=70%: non-essential tiers slow x2
+const QUOTA_RESERVE = 0.8; // last 20%: essential emergency only
 // Control push (server_down/server_ok) — keep in sync with
 // watchdog/src/index.js.
 const CONTROL_TTL_SEC = 900;
@@ -465,7 +467,7 @@ async function health(req, env) {
   // One batched D1 read for all health keys (Bug5).
   const rows = await cacheGetManyRO(
     ["lastrun", "heartbeat", "bmdcap", "delivery-recent",
-     "handover", "sync"]).catch(() => ({}));
+     "handover", "sync", "calibration"]).catch(() => ({}));
   const last = rows.lastrun || null, hb = rows.heartbeat || null;
   const lastRunAgeSec = last && last.at
     ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
@@ -516,6 +518,7 @@ async function health(req, env) {
       seen: (bmd.seen || []).length } : null,
     delivery: deliverySummary(rows["delivery-recent"] || []),
     quota: await quotaReport().catch(() => null),
+    calibration: calibrationSummary(rows.calibration || null),
     healthcheckConfigured: !!(env.HEALTHCHECK_URL || env.HEALTHCHECK_PING_URL),
   });
 }
@@ -1610,16 +1613,29 @@ async function runCheck(env, fast) {
       ? MODELS.slice(0, 3) : MODELS;
   if (blendModels && blendModels.length < MODELS.length)
     sources.blendLightened = blendModels.length;
-  await ledgerCount("openmeteo",
-    1 + (blendModels ? blendModels.length : 0)).catch(() => 0);
-  sources.openMeteoCallsToday = omUsed + 1 +
-    (blendModels ? blendModels.length : 0);
-  const [main, blend, aqi] = await Promise.all([
+  await ledgerCount("openmeteo", 1).catch(() => 0);
+  const [main, aqi] = await Promise.all([
     fetchMain(lat, lon).catch(() => null),
-    blendModels ? fetchBlend(lat, lon, blendModels).catch(() => null)
-      : Promise.resolve(null),
     tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
   ]);
+  // v4.18 blend cache: models update ~6h, so blend is tier-cached
+  // calm 60 min / risk-hint 30 min (fast mode unchanged: skipped).
+  // Quota counted only on a real blend fetch, inside the fetcher.
+  let blend = null;
+  if (blendModels && main) {
+    const blendHint = isThunder(main.code) || isRainCode(main.code)
+      || main.precip > 0 || (main.cloudCover ?? 0) >= 50;
+    blend = await tiered("blend", locKey, (blendHint ? 30 : 60) * 60,
+      async () => {
+        await ledgerCount("openmeteo", blendModels.length).catch(() => 0);
+        const b = await fetchBlend(lat, lon, blendModels);
+        if (!b) throw new Error("blend nodata");
+        return b;
+      }).catch(() => null);
+    sources.blendAgeMin = tierAgeMin.blend ?? null;
+    if (blend) sources.modelAgreement = blend.agreement ?? null;
+  }
+  sources.openMeteoCallsToday = await ledgerUsed("openmeteo").catch(() => omUsed + 1);
   sources.openMeteo = main ? "ok" : "err";
   sources.aqi = tierSourceStatus("aqi", aqi);
   sources.blend = fast ? "skipped-fast"
@@ -1689,10 +1705,21 @@ async function runCheck(env, fast) {
         minutelyRain, minutelyProbNext } = agg;
   gustNext = Math.max(gustNext, gust);
 
-  // Tier 3 (10 min, key only): Rainbow nowcast replaces minutely rain.
+  // Tier 3 Rainbow: calm dry 20 min, any cloud/rain hint 10 min,
+  // emergency hint forces a fetch if cache is >5 min old.
+  // Night: calm 30 / hint 15 (quota-safe, never stopped).
+  const rbHint = isThunder(code) || isRainCode(code) || precip > 0
+    || cloudCover >= 30 || rainProbNext >= 30 || minutelyProbNext >= 30
+    || thunderNext;
+  const rbEmergency = isThunder(code) || code === 65 || code === 82
+    || rainProbNext >= 70 || thunderNext;
+  sources.rainbowTierMin = night ? (rbHint ? 15 : 30) : (rbHint ? 10 : 20);
   if (env.RAINBOW_KEY) {
-    const rb = await tiered("rainbow", locKey, (night ? 30 : 10) * 60,
-      () => fetchRainbow(env, lat, lon), "rainbow").catch(() => null);
+    const rb = await tiered("rainbow", locKey,
+      sources.rainbowTierMin * 60,
+      () => fetchRainbow(env, lat, lon),
+      { quotaName: "rainbow", emergency: rbEmergency,
+        forceAgeMs: rbEmergency ? 5 * 60 * 1000 : 0 }).catch(() => null);
     sources.rainbow = tierSourceStatus("rainbow", rb);
     if (rb) {
       const total = rb.reduce((a, b) => a + b, 0);
@@ -1890,6 +1917,14 @@ async function runCheck(env, fast) {
   const secKeys = fast ? []
     : await secondaryPlaceChecks(env, sync, token, now, sources,
         locKey).catch(() => []);
+  if (!fast) {
+    const wn = await weatherNextShadow(lat, lon, locKey, sources)
+      .catch(() => null);
+    await calibrationLog(now, { temp, code, precip, rainProbNext,
+      tempIn3h, fogNow, blend, wn, freshKeys: fresh.map(a => a.key),
+      sources }).catch(() => {});
+    sources.sourceAgesMin = { ...tierAgeMin };
+  }
   sources.subreqUsed = subreqUsed;
   await cachePutMany(endWrites).catch(() => {});
   await saveLastRun(now, sources,
@@ -2312,9 +2347,12 @@ async function fetchBlend(lat, lon, models) {
     const hi = clouds.length >= 6 ? clouds.length - 1 : clouds.length;
     cloudMean = clouds.slice(lo, hi).reduce((a, b) => a + b, 0) / (hi - lo);
   }
+  const clearVotes = ok.length - thunderVotes - rainVotes - cloudyVotes;
+  const agreement = Math.round(100 * Math.max(thunderVotes, rainVotes,
+    cloudyVotes, clearVotes) / ok.length);
   return { temp: medT, codeVote, precip: precs[Math.floor(precs.length / 2)],
     gust: gusts[Math.floor(gusts.length / 2)], answered: ok.length,
-    cloudMean, cloudyVotes, thunderVotes };
+    cloudMean, cloudyVotes, thunderVotes, rainVotes, agreement };
 }
 
 async function fetchAqi(lat, lon) {
@@ -2410,11 +2448,11 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
           : false; }
       sources.bmd = tierSourceStatus("bmd", r); }).catch(() => { sources.bmd = tierSourceStatus("bmd", null); }));
   if (env.WEATHERAPI_KEY) jobs.push(
-    tiered("weatherapi", locKey, (night ? 60 : 15) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
+    tiered("weatherapi", locKey, (night ? 30 : 10) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
       .then(r => { if (r) src[1] = r; sources.weatherapi = tierSourceStatus("weatherapi", r); })
       .catch(() => { sources.weatherapi = tierSourceStatus("weatherapi", null); }));
   if (env.OPENWEATHER_KEY) jobs.push(
-    tiered("openweather", locKey, (night ? 60 : 15) * 60, () => fetchOpenWeather(env, lat, lon), "openweather")
+    tiered("openweather", locKey, (night ? 30 : 10) * 60, () => fetchOpenWeather(env, lat, lon), "openweather")
       .then(r => { if (r) src[2] = r; sources.openweather = tierSourceStatus("openweather", r); })
       .catch(() => { sources.openweather = tierSourceStatus("openweather", null); }));
   if (env.GOOGLE_WEATHER_KEY) jobs.push(
@@ -2540,8 +2578,9 @@ async function fetchRainbow(env, lat, lon) {
   return b;
 }
 
-// Xweather lightning: risk-gated (5 min thunder risk / 10 min rain
-// risk), monthly ledger cap, 401/429 stops polling for the month.
+// Xweather lightning: risk-gated (3 min thunder risk / 5 min rain
+// risk), daily cap 30 (emergency 60 only if monthly pace <70%),
+// monthly ledger cap 900, 401/429 stops polling for the month.
 function lightningRiskLevel(code, thunderNext, nowRaining, rainProbNext, minutelyProb, gustNext) {
   if (isThunder(code) || thunderNext) return 2;
   if (nowRaining || rainProbNext >= 70 || minutelyProb >= 70 ||
@@ -2556,10 +2595,19 @@ async function lightningAlert(env, lat, lon, risk, now) {
   if (status && (status.kind === "401" || status.kind === "429") &&
       now - (status.at || 0) < 24 * 3600 * 1000) return null;
   const last = await cacheGet("xwlast");
-  const interval = risk >= 2 ? 5 * 60 * 1000 : 10 * 60 * 1000;
+  const interval = risk >= 2 ? 3 * 60 * 1000 : 5 * 60 * 1000;
   if (last && now - last.at < interval) return null;
+  // Daily cap: 30/day; emergency (risk 2) may use 60/day only
+  // while monthly use is below 70% of the 900 cap.
+  const dayKey = "xwday/" + new Date(now).toISOString().slice(0, 10);
+  const dayRec = await cacheGet(dayKey);
+  const dayUsed = dayRec ? dayRec.n || 0 : 0;
+  const monthUsed = await ledgerUsed("xweather").catch(() => 0);
+  const dayCap = (risk >= 2 && monthUsed < QUOTA.xweather.cap * 0.7) ? 60 : 30;
+  if (dayUsed >= dayCap) return null;
   // Ledger first: a failed poll still costs accesses.
-  if (!(await ledgerAllow("xweather"))) return null;
+  if (!(await ledgerAllow("xweather", risk >= 2))) return null;
+  await cachePut(dayKey, { n: dayUsed + 1 }, 3 * 24 * 3600);
   await cachePut("xwlast", { at: now }, 3600);
   const u = "https://data.api.xweather.com/lightning/closest?p=" + lat + "," + lon +
     "&radius=15km&limit=10&format=json&client_id=" +
@@ -2626,6 +2674,104 @@ function lightningText(hit) {
   return head + " Stay indoors, away from open fields, trees and water.";
 }
 
+
+// ---- v4.18 WeatherNext 3 shadow + calibration logging ----
+// Shadow vote only: logged, never used for alert/display.
+// Ensemble Mean endpoint verified live for Bangladesh point;
+// model initializes every 6h, so tier TTL is 6h. Counted as
+// 4 Open-Meteo calls (ensemble equivalent) in the ledger.
+async function weatherNextShadow(lat, lon, locKey, sources) {
+  const wn = await tiered("weathernext", locKey, 6 * 3600, async () => {
+    await ledgerCount("openmeteo", 4).catch(() => 0);
+    const u = "https://ensemble-api.open-meteo.com/v1/ensemble?latitude=" +
+      lat + "&longitude=" + lon +
+      "&hourly=temperature_2m,precipitation" +
+      "&models=google_weathernext3_ensemble_mean" +
+      "&forecast_days=2&timezone=Asia%2FDhaka";
+    const root = await fetchJson(u);
+    const h = root.hourly || {};
+    const times = h.time || [], temps = h.temperature_2m || [],
+      precs = h.precipitation || [];
+    const nowMs = Date.now();
+    let idx = times.findIndex(t => parseDhakaIso(t) >= nowMs - 3600e3);
+    if (idx < 0) idx = 0;
+    if (temps[idx] == null) throw new Error("weathernext nodata");
+    let rain3h = 0;
+    for (let i = idx; i < Math.min(idx + 3, precs.length); i++)
+      rain3h += precs[i] || 0;
+    return { temp: temps[idx], rain3h: Math.round(rain3h * 100) / 100,
+      at: times[idx] };
+  }).catch(() => null);
+  sources.weathernextShadow = wn
+    ? ("temp" + Math.round(wn.temp) + " rain3h" + wn.rain3h + "mm")
+    : tierSourceStatus("weathernext", null);
+  return wn;
+}
+
+// Logging only (alert thresholds unchanged): hourly sample of
+// forecast vs later observation, rain/fog hit-miss, temp error,
+// model agreement, source ages, alert counts. Stored in one
+// state row, capped; summary exposed in authed /health.
+async function calibrationLog(now, d) {
+  const rec = await cacheGet("calibration").catch(() => null);
+  const st = rec && rec.v === 1 ? rec : { v: 1, samples: [],
+    score: { rainHit: 0, rainMiss: 0, rainFalse: 0, rainDry: 0,
+      fogHit: 0, fogMiss: 0, fogFalse: 0, fogDry: 0,
+      tempErrSum: 0, tempN: 0, alerts: {} } };
+  for (const k of d.freshKeys)
+    st.score.alerts[k] = (st.score.alerts[k] || 0) + 1;
+  const last = st.samples[st.samples.length - 1];
+  const dueSample = !last || now - last.at >= 55 * 60 * 1000;
+  if (dueSample) {
+    const raining = isRainCode(d.code) || d.precip >= 0.1;
+    const foggy = d.code === 45 || d.fogNow;
+    // Evaluate the previous sample's +1h forecast against now.
+    if (last && !last.evaluated && now - last.at >= 50 * 60 * 1000) {
+      last.evaluated = true;
+      const fcRain = last.rainProbNext >= 50;
+      if (fcRain && raining) st.score.rainHit++;
+      else if (!fcRain && raining) st.score.rainMiss++;
+      else if (fcRain && !raining) st.score.rainFalse++;
+      else st.score.rainDry++;
+      const fcFog = !!last.fogFc;
+      if (fcFog && foggy) st.score.fogHit++;
+      else if (!fcFog && foggy) st.score.fogMiss++;
+      else if (fcFog && !foggy) st.score.fogFalse++;
+      else st.score.fogDry++;
+      if (last.tempFc1h != null) {
+        st.score.tempErrSum += Math.abs(last.tempFc1h - d.temp);
+        st.score.tempN++;
+      }
+    }
+    st.samples.push({ at: now, temp: Math.round(d.temp * 10) / 10,
+      code: d.code, precip: d.precip, rainProbNext: d.rainProbNext,
+      tempFc1h: d.tempIn3h != null
+        ? Math.round((d.temp + (d.tempIn3h - d.temp) / 3) * 10) / 10 : null,
+      fogFc: d.code === 45 ? 1 : 0,
+      agreement: d.blend ? d.blend.agreement ?? null : null,
+      blendAgeMin: tierAgeMin.blend ?? null,
+      wnTemp: d.wn ? Math.round(d.wn.temp * 10) / 10 : null,
+      wnRain3h: d.wn ? d.wn.rain3h : null,
+      ages: { ...tierAgeMin } });
+    if (st.samples.length > 720) st.samples = st.samples.slice(-720);
+  }
+  st.updatedAt = now;
+  await cachePut("calibration", st, 90 * 24 * 3600);
+  return st;
+}
+function calibrationSummary(rec) {
+  if (!rec || rec.v !== 1) return null;
+  const sc = rec.score || {};
+  return { samples: (rec.samples || []).length,
+    updatedAt: rec.updatedAt || null,
+    rain: { hit: sc.rainHit || 0, miss: sc.rainMiss || 0,
+      falseAlarm: sc.rainFalse || 0, correctDry: sc.rainDry || 0 },
+    fog: { hit: sc.fogHit || 0, miss: sc.fogMiss || 0,
+      falseAlarm: sc.fogFalse || 0, correctDry: sc.fogDry || 0 },
+    tempMae: sc.tempN ? Math.round(sc.tempErrSum / sc.tempN * 100) / 100 : null,
+    tempN: sc.tempN || 0, alerts: sc.alerts || {} };
+}
+
 // ---------------- tiered cache + quota ledger ----------------
 
 // Serve from cache while fresh; otherwise fetch (counting against
@@ -2641,17 +2787,30 @@ function lightningText(hit) {
 // they are never served: refetch now, or null/degraded on failure.
 const tierErrors = {};
 const tierStatus = {};
+const tierAgeMin = {};
 function tierSourceStatus(name, data) {
   if (data != null) return tierStatus[name] || "ok";
   return tierStatus[name] || ("err:" + (tierErrors[name] || "?"));
 }
-async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
+async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
+  const quotaName = typeof quotaOpts === "string" ? quotaOpts
+    : quotaOpts && quotaOpts.quotaName;
+  const emergency = !!(quotaOpts && quotaOpts.emergency);
+  const forceAgeMs = (quotaOpts && quotaOpts.forceAgeMs) || 0;
   const key = "src/" + name + "/" + locKey;
   const now = Date.now();
   const hit = await cacheGet(key);
   const legacy = !!(hit && hit.v !== 2);
   const fetchedAt = hit && !legacy && hit.at ? hit.at : null;
   const ageMs = fetchedAt ? now - fetchedAt : Infinity;
+  tierAgeMin[name] = fetchedAt ? Math.round(ageMs / 60000) : null;
+  // Burn-rate slow: non-essential quota source at >=70% serves
+  // cache for 2x TTL before fetching again.
+  if (quotaName && QUOTA[quotaName] && !QUOTA[quotaName].essential
+      && !emergency) {
+    const used = await ledgerUsed(quotaName).catch(() => 0);
+    if (used >= QUOTA[quotaName].cap * QUOTA_SLOW) ttlSec *= 2;
+  }
   const serveStale = (why) => {
     if (hit && !legacy && hit.data != null && ageMs < ttlSec * 2000) {
       tierStatus[name] = "degraded:" + why + ":stale" +
@@ -2661,7 +2820,8 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
     tierStatus[name] = "degraded:" + why + ":no-data";
     return null;
   };
-  if (!legacy && hit && ageMs < ttlSec * 1000) {
+  if (!legacy && hit && ageMs < ttlSec * 1000
+      && !(forceAgeMs && ageMs >= forceAgeMs)) {
     tierStatus[name] = "ok";
     return hit.data;
   }
@@ -2669,13 +2829,14 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
   if (!legacy && hit && hit.retryAt && now < hit.retryAt)
     return serveStale("backoff");
   if (!optionalBudgetOk()) return serveStale("budget");
-  if (quotaName && !(await ledgerAllow(quotaName)))
+  if (quotaName && !(await ledgerAllow(quotaName, emergency)))
     return serveStale("quota");
   try {
     const data = await fetcher();
     await cachePut(key, { v: 2, at: Date.now(), data, retryAt: 0, fails: 0 },
       ttlSec + 2 * 24 * 3600);
     tierStatus[name] = "ok";
+    tierAgeMin[name] = 0;
     delete tierErrors[name];
     return data;
   } catch (e) {
@@ -2699,7 +2860,15 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaName) {
 // call. Hard stop at cap; at >=90% non-essential sources pause
 // (stale cache is served by tiered()) so the last 10% is reserved
 // for essential rain/lightning calls until the period resets.
-async function ledgerAllow(name) {
+function periodElapsedFrac(kind, nowMs) {
+  const d = new Date(nowMs || Date.now());
+  if (kind === "day")
+    return (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60) / 86400;
+  const dim = new Date(Date.UTC(d.getUTCFullYear(),
+    d.getUTCMonth() + 1, 0)).getUTCDate();
+  return (d.getUTCDate() - 1 + d.getUTCHours() / 24) / dim;
+}
+async function ledgerAllow(name, emergency) {
   const q = QUOTA[name];
   if (!q) return true;
   const period = quotaPeriod(q.period);
@@ -2707,7 +2876,16 @@ async function ledgerAllow(name) {
   const cur = await cacheGet(key);
   const n = cur ? cur.n : 0;
   if (n >= q.cap) return false;
-  if (!q.essential && n >= q.cap * QUOTA_GUARD) return false;
+  const pct = n / q.cap;
+  // >=90%: essential only. Last 20% (>=80%): essential emergency
+  // only, so a long risk month cannot burn the emergency reserve.
+  if (!q.essential && pct >= QUOTA_GUARD) return false;
+  if (q.essential && pct >= QUOTA_RESERVE && !emergency) return false;
+  // Pace-aware: projected period-end use above cap at >=70%
+  // already spent -> non-emergency calls pause early.
+  const frac = periodElapsedFrac(q.period);
+  if (!emergency && pct >= QUOTA_SLOW && frac > 0.1
+      && pct / frac > 1.2) return false;
   await cachePut(key, { n: n + 1, since: (cur && cur.since) || Date.now() },
     40 * 24 * 3600);
   return true;
@@ -2776,7 +2954,9 @@ async function quotaReport() {
       essential: q.essential, period: q.period,
       elapsedDays: Math.round(elapsedDays * 10) / 10,
       status: used >= q.cap ? "exhausted"
-        : pct >= 90 ? "guard90"
+        : pct >= 90 ? "guard90-essential-only"
+        : pct >= 80 ? "reserve80-emergency-only"
+        : pct >= 70 ? "slow70"
         : projected > q.cap ? "projected-over" : "ok",
     };
   }

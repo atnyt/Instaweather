@@ -811,4 +811,14 @@ grep -qF 'DOWN_CONFIRM_MS = 120 * 1000' server-push/watchdog/src/index.js || { e
 grep -qF 'suspectSince' server-push/watchdog/src/index.js || { echo "FAIL v4.17 suspectSince"; exit 1; }
 node --check server-push/watchdog/src/index.js || { echo "FAIL v4.17 watchdog syntax"; exit 1; }
 echo "PASS v4.17 flap fix"
+# v4.18 quota-safe speed + calibration logging + WeatherNext shadow
+grep -qF 'rbHint ? 10 : 20' server-push/worker/src/index.js || { echo "FAIL v4.18 rainbow tier"; exit 1; }
+grep -qF '(night ? 30 : 10) * 60, () => fetchWeatherApi' server-push/worker/src/index.js || { echo "FAIL v4.18 weatherapi tier"; exit 1; }
+grep -qF '(blendHint ? 30 : 60) * 60' server-push/worker/src/index.js || { echo "FAIL v4.18 blend cache"; exit 1; }
+grep -qF 'risk >= 2 ? 3 * 60 * 1000 : 5 * 60 * 1000' server-push/worker/src/index.js || { echo "FAIL v4.18 xweather interval"; exit 1; }
+grep -qF 'QUOTA_RESERVE = 0.8' server-push/worker/src/index.js || { echo "FAIL v4.18 reserve"; exit 1; }
+grep -qF 'google_weathernext3_ensemble_mean' server-push/worker/src/index.js || { echo "FAIL v4.18 weathernext shadow"; exit 1; }
+grep -qF 'calibrationLog' server-push/worker/src/index.js || { echo "FAIL v4.18 calibration"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.18 worker syntax"; exit 1; }
+echo "PASS v4.18 quota-safe speed"
 echo ALL_SELFCHECKS_OK
