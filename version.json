@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.28 radar dark slate map, white Bangladesh border, bold white labels. Alert/sound same.",
- "versionCode": 148,
- "versionName": "4.28"
+ "notes": "v4.29 radar detailed real Bangladesh border, Dhaka label visible. Alert/sound same.",
+ "versionCode": 149,
+ "versionName": "4.29"
 }

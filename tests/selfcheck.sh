@@ -928,4 +928,8 @@ grep -qF 'lp.setColor(Color.WHITE)' android/src/com/asif/abohawa/MainActivity.ja
 grep -qF 'Munshiganj below marker' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 label offsets kept"; exit 1; }
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 pinch off kept"; exit 1; }
 echo "PASS v4.28 radar dark slate"
+# v4.29 detailed border + Dhaka label regressions
+grep -qF 'v4.29 detailed real BD border' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.29 border"; exit 1; }
+grep -qF 'if(i>=2) for(int j=0;j<dn;j++)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.29 Dhaka never hidden"; exit 1; }
+echo "PASS v4.29 radar border fix"
 echo ALL_SELFCHECKS_OK
