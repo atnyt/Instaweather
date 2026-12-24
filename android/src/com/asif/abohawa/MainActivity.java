@@ -3105,20 +3105,21 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF0B1410); // v4.27 deep earth backdrop
+            cv.drawColor(0xFF1B2631); // v4.28 dark slate backdrop
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.27 premium earth basemap: raw OSM earth colours
-            // kept (land green-brown, water blue) but muted and
-            // darkened to a premium established tone; warm shift
-            // (red up, blue down) so land reads green-brown and
-            // water stays dark blue. Small tile labels stay dark
-            // on mid-dark land, large overlay labels are cream.
+            // v4.28 dark slate basemap (Gemini-pic design): OSM
+            // tiles inverted to slate-grey land, dark blue sea
+            // (water has blue>red, land red>=blue, so the blue
+            // row separates them); dark tile text inverts to
+            // light, so small labels stay readable. Not earth,
+            // not pure black, not navy, no green fill.
             ColorMatrix cm=new ColorMatrix();
-            cm.setSaturation(0.78f);
-            ColorMatrix earth=new ColorMatrix(new float[]{
-                0.50f,0,0,0,6, 0,0.47f,0,0,8, 0,0,0.40f,0,10, 0,0,0,1,0});
-            cm.postConcat(earth);
+            cm.setSaturation(0.55f);
+            ColorMatrix slate=new ColorMatrix(new float[]{
+                -0.22f,-0.10f,0,0,118, -0.18f,-0.12f,0,0,124,
+                -0.62f,0,0.68f,0,58, 0,0,0,1,0});
+            cm.postConcat(slate);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
             Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -3137,17 +3138,17 @@ public class MainActivity extends Activity{
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
-            // Faint gold grid, very low alpha so labels and
+            // Faint white grid, very low alpha so labels and
             // rain stay the clearest things on the map.
             {
                 Paint grid=new Paint(Paint.ANTI_ALIAS_FLAG);
-                grid.setColor(Color.argb(16,212,175,55));
+                grid.setColor(Color.argb(14,255,255,255));
                 grid.setStrokeWidth(hairline());
                 float step=dp(56);
                 for(float gx=step;gx<w;gx+=step) cv.drawLine(gx,0,gx,w,grid);
                 for(float gy=step;gy<w;gy+=step) cv.drawLine(0,gy,w,gy,grid);
             }
-            // Subtle faint gold distance rings (25/50/100 km), so
+            // Subtle faint white distance rings (25/50/100 km), so
             // rain colours never clash with them.
             {
                 float px0=(float)((1+cxFrac)*tile), py0=(float)((1+cyFrac)*tile);
@@ -3155,9 +3156,9 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(90,212,175,55));
+                ringP.setColor(Color.argb(80,255,255,255));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(240,255,243,214)); gl.setTextSize(dp(11));
+                gl.setColor(Color.argb(245,255,255,255)); gl.setTextSize(dp(11));
                 gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                 gl.setShadowLayer(dp(2),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
@@ -3171,36 +3172,6 @@ public class MainActivity extends Activity{
                         if(rk==50) cv.drawText("50 km",px0-r-dp(34),py0+dp(14),gl);
                     }
                 }
-            }
-            // v4.27 NO boundary line at all (Asif): Bangladesh
-            // shape shown only by a warm olive fill tint over the
-            // earth basemap, drawn under rain, no stroke.
-            {
-                double[][] bd={{88.08,25.95},{88.45,26.35},{88.63,26.63},
-                {89.15,26.35},{89.65,26.10},{90.15,25.95},{90.55,25.75},
-                {91.00,25.35},{91.85,25.20},{92.35,25.05},{92.65,24.60},
-                {92.40,24.10},{92.65,23.60},{92.60,23.00},{92.35,22.60},
-                {92.30,22.20},{92.55,21.95},{92.40,21.60},{92.32,21.10},
-                {92.30,20.80},{92.05,21.30},{91.85,21.70},{91.55,22.05},
-                {91.10,22.25},{90.70,22.05},{90.20,21.90},{89.70,21.75},
-                {89.10,21.65},{88.90,21.95},{88.95,22.45},{88.80,22.90},
-                {88.70,23.40},{88.55,23.90},{88.40,24.40},{88.18,24.90},
-                {88.05,25.40}};
-                double kmppF=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
-                float fF=tile/256f;
-                float fx0=(float)((1+cxFrac)*tile), fy0=(float)((1+cyFrac)*tile);
-                Path fillPath=new Path();
-                for(int i=0;i<bd.length;i++){
-                    float bx=fx0+(float)((bd[i][0]-centreLon)*111.32
-                        *Math.cos(Math.toRadians(centreLat))/kmppF*fF);
-                    float by=fy0-(float)((bd[i][1]-centreLat)*110.57/kmppF*fF);
-                    if(i==0) fillPath.moveTo(bx,by); else fillPath.lineTo(bx,by);
-                }
-                fillPath.close();
-                Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
-                bdFill.setStyle(Paint.Style.FILL);
-                bdFill.setColor(Color.argb(70,168,186,92));
-                cv.drawPath(fillPath,bdFill);
             }
             // Crossfade only while playing; a paused/scrubbed frame
             // is drawn at fade=1, i.e. the true frame colours.
@@ -3218,22 +3189,27 @@ public class MainActivity extends Activity{
             }
             rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
-            // v4.27 premium earth: BD fill tint only, no boundary
-            // line + large bold cream overlay labels with
+            // v4.28 dark slate: white medium-bold BD border,
+            // accurate shape (east/south-east correct), no fill
+            // + large bold white overlay labels with
             // per-label offsets so nothing overlaps the marker.
             // Embedded outline (lon,lat pairs), south-east coast
             // and hill-tracts border given extra points.
             {
-                double[][] bd={{88.08,25.95},{88.45,26.35},{88.63,26.63},
-                {89.15,26.35},{89.65,26.10},{90.15,25.95},{90.55,25.75},
-                {91.00,25.35},{91.85,25.20},{92.35,25.05},{92.65,24.60},
-                {92.40,24.10},{92.65,23.60},{92.60,23.00},{92.35,22.60},
-                {92.30,22.20},{92.55,21.95},{92.40,21.60},{92.32,21.10},
-                {92.30,20.80},{92.05,21.30},{91.85,21.70},{91.55,22.05},
-                {91.10,22.25},{90.70,22.05},{90.20,21.90},{89.70,21.75},
-                {89.10,21.65},{88.90,21.95},{88.95,22.45},{88.80,22.90},
-                {88.70,23.40},{88.55,23.90},{88.40,24.40},{88.18,24.90},
-                {88.05,25.40}};
+                double[][] bd={{88.02,26.00},{88.12,26.32},{88.35,26.55},
+                {88.63,26.63},{88.95,26.45},{89.30,26.35},{89.72,26.18},
+                {90.05,26.02},{90.42,25.90},{90.75,25.80},{91.05,25.55},
+                {91.45,25.32},{91.95,25.22},{92.28,25.12},{92.52,24.85},
+                {92.62,24.55},{92.45,24.28},{92.30,24.05},{92.48,23.82},
+                {92.65,23.55},{92.62,23.20},{92.50,22.95},{92.35,22.70},
+                {92.28,22.40},{92.42,22.12},{92.55,21.92},{92.48,21.65},
+                {92.38,21.35},{92.32,21.05},{92.28,20.78},{92.12,21.05},
+                {91.98,21.42},{91.82,21.72},{91.60,21.98},{91.32,22.18},
+                {91.02,22.32},{90.72,22.12},{90.45,21.98},{90.12,21.88},
+                {89.78,21.78},{89.42,21.68},{89.08,21.62},{88.92,21.85},
+                {88.98,22.18},{88.90,22.48},{88.82,22.82},{88.72,23.15},
+                {88.68,23.48},{88.58,23.85},{88.45,24.22},{88.32,24.58},
+                {88.15,24.92},{88.05,25.30},{88.02,25.65}};
                 double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
                 float fB=tile/256f;
                 Path bdPath=new Path();
@@ -3244,7 +3220,13 @@ public class MainActivity extends Activity{
                     if(i==0) bdPath.moveTo(bx,by); else bdPath.lineTo(bx,by);
                 }
                 bdPath.close();
-                // Fill tint drawn before rain (below); no stroke.
+                Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
+                bdLine.setStyle(Paint.Style.STROKE);
+                bdLine.setStrokeWidth(dp(2));
+                bdLine.setStrokeJoin(Paint.Join.ROUND);
+                bdLine.setColor(Color.argb(235,255,255,255));
+                bdLine.setShadowLayer(dp(2),0,0,Color.BLACK);
+                cv.drawPath(bdPath,bdLine);
                 // Large clear place labels (tile labels are small).
                 // Munshiganj + Dhaka first (never hidden), with
                 // offsets: Dhaka text left of its dot, Munshiganj
@@ -3255,11 +3237,11 @@ public class MainActivity extends Activity{
                     {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
                     {25.74,89.24},{23.46,91.18},{24.75,90.41}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                lp.setColor(0xFFFFF3D6); lp.setTextSize(dp(14));
+                lp.setColor(Color.WHITE); lp.setTextSize(dp(14));
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                 lp.setShadowLayer(dp(3),0,0,Color.BLACK);
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ldot.setColor(Color.argb(220,212,175,55));
+                ldot.setColor(Color.argb(235,255,255,255));
                 float[][] drawn=new float[names.length][2]; int dn=0;
                 for(int i=0;i<names.length;i++){
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
@@ -3283,7 +3265,7 @@ public class MainActivity extends Activity{
                 }
                 if(zoomForRings<=6){
                     Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                    cp.setColor(Color.argb(215,255,243,214));
+                    cp.setColor(Color.argb(220,255,255,255));
                     cp.setTextSize(dp(15));
                     cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                     cp.setLetterSpacing(0.35f);

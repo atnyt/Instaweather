@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.27 radar premium earth colour map, no boundary line, Bangladesh fill tint, cream bold labels. Alert/sound same.",
- "versionCode": 147,
- "versionName": "4.27"
+ "notes": "v4.28 radar dark slate map, white Bangladesh border, bold white labels. Alert/sound same.",
+ "versionCode": 148,
+ "versionName": "4.28"
 }
