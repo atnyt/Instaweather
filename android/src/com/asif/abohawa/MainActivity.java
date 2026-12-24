@@ -54,6 +54,12 @@ public class MainActivity extends Activity{
     Runnable radarStep=null; boolean radarPlaying=false;
     java.util.List<Bitmap[][]> radarFrames=null;
     long[] radarFrameTimes=null; int radarFrameIdx=0;
+    // v4.20 radar premium controls (radar page only).
+    SeekBar radarSeek; TextView radarPlayPill;
+    TextView[] radarSpeedPills=new TextView[3];
+    int radarSpeedIdx=1; boolean radarUserPaused=false, radarSeekSync=false;
+    ValueAnimator radarFadeAnim=null;
+    double radarSpeed(){ return radarSpeedIdx==0?0.5:(radarSpeedIdx==2?2.0:1.0); }
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
     LinearLayout salatBody;
     PremiumViews.MoonView moonView;
@@ -3054,6 +3060,7 @@ public class MainActivity extends Activity{
 
     class RadarView extends View{
         Bitmap[][] base=new Bitmap[3][3], rain=new Bitmap[3][3];
+        Bitmap[][] rainPrev=null; float fade=1f; // crossfade while playing
         double cxFrac=0.5, cyFrac=0.5; // saved place inside centre tile
         String frameLabel=""; int frameIdx=-1, frameCount=0;
         RadarView(Context c){ super(c); }
@@ -3062,20 +3069,52 @@ public class MainActivity extends Activity{
             cv.drawColor(0xFF0A0A0A);
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
+            // Dark basemap: desaturate, then invert luminance so the
+            // map goes near-black while road/place labels turn light
+            // and stay readable (halo effect on raster tiles).
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
-            ColorMatrix dark=new ColorMatrix(new float[]{
-                0.55f,0,0,0,0, 0,0.55f,0,0,0, 0,0,0.55f,0,0, 0,0,0,1,0});
-            cm.postConcat(dark);
+            ColorMatrix inv=new ColorMatrix(new float[]{
+                -0.78f,0,0,0,198, 0,-0.78f,0,0,198, 0,0,-0.78f,0,198, 0,0,0,1,0});
+            cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
+            // Rain colours brighter/more saturated than raw tiles.
             Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
+            ColorMatrix rm=new ColorMatrix();
+            rm.setSaturation(1.35f);
+            ColorMatrix bright=new ColorMatrix(new float[]{
+                1.12f,0,0,0,0, 0,1.12f,0,0,0, 0,0,1.12f,0,0, 0,0,0,1,0});
+            rm.postConcat(bright);
+            rp.setColorFilter(new ColorMatrixColorFilter(rm));
             RectF dst=new RectF();
             for(int y=0;y<3;y++)for(int x=0;x<3;x++){
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
+            }
+            // Crossfade only while playing; a paused/scrubbed frame
+            // is drawn at fade=1, i.e. the true frame colours.
+            if(rainPrev!=null&&fade<1f){
+                rp.setAlpha((int)(255*(1f-fade)));
+                for(int y=0;y<3;y++)for(int x=0;x<3;x++){
+                    dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
+                    if(rainPrev[y][x]!=null) cv.drawBitmap(rainPrev[y][x],null,dst,rp);
+                }
+            }
+            rp.setAlpha((int)(255*Math.min(1f,Math.max(0f,fade))));
+            for(int y=0;y<3;y++)for(int x=0;x<3;x++){
+                dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(rain!=null&&rain[y][x]!=null) cv.drawBitmap(rain[y][x],null,dst,rp);
             }
+            rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
+            // Pulse ring around the saved place (page visible only).
+            float phase=(System.currentTimeMillis()%1800)/1800f;
+            Paint pulse=new Paint(Paint.ANTI_ALIAS_FLAG);
+            pulse.setStyle(Paint.Style.STROKE); pulse.setStrokeWidth(dp(2));
+            pulse.setColor(Color.argb((int)(150*(1f-phase)),255,255,255));
+            cv.drawCircle(px,py,dp(9)+dp(16)*phase,pulse);
+            if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE&&resumed)
+                postInvalidateDelayed(60);
             Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(dp(2));
             ring.setColor(Color.WHITE);
@@ -3087,17 +3126,17 @@ public class MainActivity extends Activity{
             // being shown, so an old frame never looks like "now".
             if(frameLabel.length()>0){
                 Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                tp.setColor(Color.WHITE); tp.setTextSize(dp(12));
+                tp.setColor(Color.WHITE); tp.setTextSize(dp(13));
                 tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 float tw=tp.measureText(frameLabel);
-                RectF pill=new RectF(dp(10),dp(10),dp(10)+tw+dp(20),dp(10)+dp(26));
+                RectF pill=new RectF(dp(10),dp(10),dp(10)+tw+dp(22),dp(10)+dp(30));
                 Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                pp.setColor(Color.argb(175,0,0,0));
+                pp.setColor(Color.argb(205,0,0,0));
                 cv.drawRoundRect(pill,dp(13),dp(13),pp);
                 pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
                 pp.setColor(Color.argb(80,255,255,255));
                 cv.drawRoundRect(pill,dp(13),dp(13),pp);
-                cv.drawText(frameLabel,dp(20),dp(10)+dp(17),tp);
+                cv.drawText(frameLabel,dp(21),dp(10)+dp(20),tp);
             }
             // Animation progress segments along the bottom edge.
             if(frameCount>1&&frameIdx>=0){
@@ -3165,6 +3204,43 @@ public class MainActivity extends Activity{
         radarView.setBackground(cardBg());
         radarView.setClipToOutline(true);
         page.addView(radarView);
+        // Timeline scrub (last ~2h) + play/pause + speed.
+        radarSeek=new SeekBar(this);
+        radarSeek.setMax(0); radarSeek.setProgress(0);
+        radarSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar sb,int prog,boolean fromUser){
+                if(!fromUser||radarSeekSync) return;
+                radarUserPaused=true; stopRadarAnim(); refreshRadarPlayPill();
+                showRadarFrame(prog);
+            }
+            public void onStartTrackingTouch(SeekBar sb){}
+            public void onStopTrackingTouch(SeekBar sb){}
+        });
+        page.addView(radarSeek);
+        LinearLayout ctlRow=new LinearLayout(this);
+        ctlRow.setOrientation(LinearLayout.HORIZONTAL);
+        radarPlayPill=modePill("Pause");
+        radarPlayPill.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                if(radarPlaying){ radarUserPaused=true; stopRadarAnim(); }
+                else { radarUserPaused=false; startRadarAnim(); }
+                refreshRadarPlayPill();
+            }});
+        ctlRow.addView(radarPlayPill);
+        String[] spd={"0.5x","1x","2x"};
+        for(int i=0;i<3;i++){
+            final int si=i;
+            TextView sp=modePill(spd[i]);
+            sp.setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){
+                    radarSpeedIdx=si; refreshRadarSpeedPills();
+                    if(radarPlaying) startRadarAnim();
+                }});
+            radarSpeedPills[i]=sp;
+            ctlRow.addView(sp);
+        }
+        page.addView(ctlRow);
+        refreshRadarSpeedPills();
         radarStatusTv=tv("Loading radar...",12,SUB,1);
         page.addView(radarStatusTv);
         TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,SUB,1);
@@ -3311,9 +3387,23 @@ public class MainActivity extends Activity{
         return out;
     }
     // ---- animation ----
+    void refreshRadarPlayPill(){
+        if(radarPlayPill!=null) radarPlayPill.setText(radarPlaying?"Pause":"Play");
+    }
+    void refreshRadarSpeedPills(){
+        for(int i=0;i<3;i++){
+            if(radarSpeedPills[i]==null) continue;
+            boolean sel=i==radarSpeedIdx;
+            radarSpeedPills[i].setBackground(pillBg(sel));
+            radarSpeedPills[i].setTextColor(sel?Color.WHITE:SUB);
+        }
+    }
     void stopRadarAnim(){
         radarPlaying=false;
         if(radarStep!=null) radarHandler.removeCallbacks(radarStep);
+        if(radarFadeAnim!=null){ radarFadeAnim.cancel(); radarFadeAnim=null; }
+        if(radarView!=null){ radarView.fade=1f; radarView.rainPrev=null; radarView.invalidate(); }
+        refreshRadarPlayPill();
     }
     String radarTimeLabel(long tMs,boolean latest){
         if(tMs<=0) return latest?"Latest":"";
@@ -3323,8 +3413,32 @@ public class MainActivity extends Activity{
     void showRadarFrame(int idx){
         if(radarView==null||radarFrames==null||idx<0||idx>=radarFrames.size()) return;
         if(radarFrames.get(idx)==null) return; // preload not done yet
+        boolean animate=radarPlaying&&idx!=radarFrameIdx&&radarView.rain!=null;
+        if(animate){
+            radarView.rainPrev=radarView.rain; radarView.fade=0f;
+            if(radarFadeAnim!=null) radarFadeAnim.cancel();
+            radarFadeAnim=ValueAnimator.ofFloat(0f,1f);
+            radarFadeAnim.setDuration((long)(280/radarSpeed()));
+            radarFadeAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
+                public void onAnimationUpdate(ValueAnimator a){
+                    if(radarView==null) return;
+                    radarView.fade=(Float)a.getAnimatedValue();
+                    if(radarView.fade>=1f) radarView.rainPrev=null;
+                    radarView.invalidate();
+                }});
+            radarFadeAnim.start();
+        }else{
+            if(radarFadeAnim!=null){ radarFadeAnim.cancel(); radarFadeAnim=null; }
+            radarView.fade=1f; radarView.rainPrev=null;
+        }
         radarFrameIdx=idx;
         radarView.rain=radarFrames.get(idx);
+        if(radarSeek!=null){
+            radarSeekSync=true;
+            radarSeek.setMax(Math.max(0,radarFrames.size()-1));
+            radarSeek.setProgress(idx);
+            radarSeekSync=false;
+        }
         radarView.frameIdx=idx;
         radarView.frameCount=radarFrames.size();
         long t=radarFrameTimes!=null&&idx<radarFrameTimes.length?radarFrameTimes[idx]:0;
@@ -3333,6 +3447,7 @@ public class MainActivity extends Activity{
     }
     void startRadarAnim(){
         stopRadarAnim();
+        if(radarUserPaused) return;
         if(radarFrames==null||radarFrames.size()<2) return;
         if(radarScroll==null||radarScroll.getVisibility()!=View.VISIBLE||!resumed) return;
         radarPlaying=true;
@@ -3345,14 +3460,16 @@ public class MainActivity extends Activity{
                 int next=radarFrameIdx+1;
                 if(next>=radarFrames.size()) next=0;
                 showRadarFrame(next);
-                long delay=(next==radarFrames.size()-1)?1700:480;
+                long delay=(long)(((next==radarFrames.size()-1)?1700:480)/radarSpeed());
                 radarHandler.postDelayed(radarStep,delay);
             }};
         }
+        refreshRadarPlayPill();
         // Latest frame is on screen first; hold it, then play from oldest.
-        radarHandler.postDelayed(radarStep,1700);
+        radarHandler.postDelayed(radarStep,(long)(1700/radarSpeed()));
     }
     void openRadar(){
+        radarUserPaused=false;
         showPanel(radarScroll);
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) loadRadar();
     }
@@ -3375,6 +3492,28 @@ public class MainActivity extends Activity{
                 if(WeatherEngine.isRainPixel(px[i])) count++;
         }
         return count;
+    }
+    // Nearest detected rain (km, bearing) in one frame, or null.
+    double[] nearestRainInFrame(Bitmap[][] frame,double lat,int z,double fx,double fy){
+        if(frame==null) return null;
+        int step=2, gw=768/step, gh=768/step;
+        boolean[] grid=new boolean[gw*gh];
+        for(int ty=0;ty<3;ty++)for(int tx=0;tx<3;tx++){
+            Bitmap rb=frame[ty][tx];
+            if(rb==null) continue;
+            int bw=rb.getWidth(), bh=rb.getHeight();
+            int[] px=new int[bw*bh];
+            rb.getPixels(px,0,bw,0,0,bw,bh);
+            for(int py=0;py<bh;py+=step)for(int pxx=0;pxx<bw;pxx+=step){
+                if(!WeatherEngine.isRainPixel(px[py*bw+pxx])) continue;
+                int gx=(tx*256+pxx*256/bw)/step;
+                int gy=(ty*256+py*256/bh)/step;
+                if(gx<gw&&gy<gh) grid[gy*gw+gx]=true;
+            }
+        }
+        return WeatherEngine.nearestRain(grid,gw,gh,
+            (1+fx)*256/step,(1+fy)*256/step,
+            WeatherEngine.kmPerPixel(lat,z)*step);
     }
     void loadRadar(){
         final int gen=++radarGen;
@@ -3449,29 +3588,16 @@ public class MainActivity extends Activity{
                     }catch(Exception ignored){}
                     if(!satelliteLayer) throw new Exception("rain tiles failed");
                 }
-                // Nearest real rain from the latest frame's pixels.
-                int step=2, gw=768/step, gh=768/step;
-                boolean[] grid=new boolean[gw*gh];
-                for(int ty=0;ty<3;ty++)for(int tx=0;tx<3;tx++){
-                    Bitmap rb=latest[ty][tx];
-                    if(rb==null) continue;
-                    int bw=rb.getWidth(), bh=rb.getHeight();
-                    int[] px=new int[bw*bh];
-                    rb.getPixels(px,0,bw,0,0,bw,bh);
-                    for(int py=0;py<bh;py+=step)for(int pxx=0;pxx<bw;pxx+=step){
-                        if(!WeatherEngine.isRainPixel(px[py*bw+pxx])) continue;
-                        int gx=(tx*256+pxx*256/bw)/step;
-                        int gy=(ty*256+py*256/bh)/step;
-                        if(gx<gw&&gy<gh) grid[gy*gw+gx]=true;
-                    }
-                }
-                double userGx=(1+fx)*256/step, userGy=(1+fy)*256/step;
-                double[] near=WeatherEngine.nearestRain(grid,gw,gh,userGx,userGy,
-                    WeatherEngine.kmPerPixel(lat,z)*step);
+                // Nearest detected rain from the latest frame.
+                double[] near=satelliteLayer?null
+                    :nearestRainInFrame(latest,lat,z,fx,fy);
+                final double nearKm=(near==null?-1:near[0]);
                 String nearText;
-                if(near==null||near[0]>300) nearText="No rain near";
-                else if(near[0]<3) nearText="Rain at your location";
-                else nearText="Nearest rain ~"+Math.round(near[0])+" km "
+                if(satelliteLayer) nearText="Rain radar unavailable";
+                else if(near==null||near[0]>300)
+                    nearText="Rain not detected on radar near you";
+                else if(near[0]<3) nearText="Rain detected at your location";
+                else nearText="Nearest rain detected ~"+Math.round(near[0])+" km "
                     +WeatherEngine.directionName(near[1]);
                 String when=times[count-1]>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
                     .format(new Date(times[count-1])):"";
@@ -3542,7 +3668,34 @@ public class MainActivity extends Activity{
                                     !satelliteLayer));
                         }
                     }catch(Exception ignored){}
-                    final String trendFinal=trendLabel;
+                    // Approximate ETA from nearest-rain closing
+                    // speed oldest->latest. Estimate only, labelled.
+                    String etaLabel="";
+                    try{
+                        if(!satelliteLayer&&kept.size()>=2
+                                &&nearKm>=3&&nearKm<=300){
+                            double[] oldNear=nearestRainInFrame(
+                                kept.get(0),lat,z,fx,fy);
+                            long dtMs=keptT[keptT.length-1]-keptT[0];
+                            if(oldNear!=null&&dtMs>=30*60000L
+                                    &&oldNear[0]>nearKm+2){
+                                double closing=(oldNear[0]-nearKm)
+                                    /(dtMs/3600000.0);
+                                if(closing>5&&closing<80){
+                                    double etaMin=nearKm/closing*60;
+                                    if(etaMin<=180){
+                                        long lo=Math.max(5,Math.round(etaMin*0.7));
+                                        long hi=Math.max(lo+5,Math.round(etaMin*1.3));
+                                        etaLabel="approx. rain ETA "+lo+"-"+hi
+                                            +" min (estimate)";
+                                    }
+                                }
+                            }
+                        }
+                    }catch(Exception ignored){}
+                    final String trendFinal=trendLabel.length()>0
+                        &&etaLabel.length()>0?trendLabel+" \u00B7 "+etaLabel
+                        :trendLabel+etaLabel;
                     runOnUiThread(new Runnable(){public void run(){
                         if(gen!=radarGen||radarView==null) return;
                         radarFrames=kept; radarFrameTimes=keptT;

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.19 bug fixes: tray/own dedupe, held release, blend thunder, quota pace, watchdog confirm. Design/sound same.",
- "versionCode": 139,
- "versionName": "4.19"
+ "notes": "v4.20 radar premium: crossfade, timeline scrub, speed, dark map, pulse marker, approx rain ETA. Alert/sound/design same.",
+ "versionCode": 140,
+ "versionName": "4.20"
 }

@@ -874,4 +874,12 @@ cp server-push/apps-script-watchdog/Code.gs /tmp/Code-check-419.js && node --che
 node --check server-push/worker/src/index.js || { echo "FAIL v4.19 worker syntax"; exit 1; }
 node --check server-push/watchdog/src/index.js || { echo "FAIL v4.19 watchdog syntax"; exit 1; }
 echo "PASS v4.19 bug fixes"
+# v4.20 radar premium regressions
+grep -qF 'rainPrev' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar crossfade"; exit 1; }
+grep -qF 'radarSeek=new SeekBar' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar timeline"; exit 1; }
+grep -qF 'double radarSpeed()' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar speed"; exit 1; }
+grep -qF 'Rain not detected on radar near you' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar wording"; exit 1; }
+grep -qF 'approx. rain ETA' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.20 radar eta"; exit 1; }
+if grep -qF '"No rain near"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.20 stale no-rain wording"; exit 1; fi
+echo "PASS v4.20 radar premium"
 echo ALL_SELFCHECKS_OK
