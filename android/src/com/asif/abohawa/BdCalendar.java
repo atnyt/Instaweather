@@ -15,6 +15,9 @@ import java.util.*;
 public class BdCalendar{
     public static final String PREFS="bd_calendar";
     public static final String CHANNEL="calendar";
+    // v4.50 Important = real alarm-priority channel, distinct
+    // from the normal reminder channel.
+    public static final String CHANNEL_IMPORTANT="calendar_important";
     static final String[] BANGA_MONTHS={"Boishakh","Jaishtha","Asharh","Shrabon",
         "Bhadro","Ashwin","Kartik","Agrahayan","Poush","Magh","Falgun","Chaitra"};
     static final int[] BANGA_LEN={31,31,31,31,31,31,30,30,30,30,29,30};
@@ -187,6 +190,7 @@ public class BdCalendar{
                 br.close();
                 JSONObject r=new JSONObject(sb.toString());
                 if(!r.optBoolean("ok")) return;
+                pr.edit().putLong("lastSyncAt",System.currentTimeMillis()).apply();
                 long srvAt=r.optLong("updatedAt",0);
                 if(srvAt>pr.getLong("eventsUpdatedAt",0)
                         && r.optJSONArray("events")!=null)
@@ -207,6 +211,7 @@ public class BdCalendar{
             boolean first=prev.length()==0;
             pr.edit().putString("serverHolidays",hol.toString()).apply();
             if(first) return; // first sync: list is not news
+            if(!pr.getBoolean("holidayNotify",true)) return;
             long now=System.currentTimeMillis();
             java.util.Iterator<String> it=hol.keys();
             while(it.hasNext()){
@@ -283,16 +288,73 @@ public class BdCalendar{
     public static void ensureChannel(Context ctx){
         if(Build.VERSION.SDK_INT<26) return;
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if(nm==null||nm.getNotificationChannel(CHANNEL)!=null) return;
-        NotificationChannel ch=new NotificationChannel(CHANNEL,
-            "Calendar reminders",NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("Event reminders from the Bangladesh calendar");
-        Uri snd=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        ch.setSound(snd,new android.media.AudioAttributes.Builder()
-            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-        ch.enableVibration(true); // phone sound/vibrate/DND rules still apply
-        nm.createNotificationChannel(ch);
+        if(nm==null) return;
+        if(nm.getNotificationChannel(CHANNEL)==null){
+            NotificationChannel ch=new NotificationChannel(CHANNEL,
+                "Calendar reminders",NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("Event reminders from the Bangladesh calendar");
+            Uri snd=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            ch.setSound(snd,new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            ch.enableVibration(true); // phone sound/vibrate/DND rules still apply
+            nm.createNotificationChannel(ch);
+        }
+        if(nm.getNotificationChannel(CHANNEL_IMPORTANT)==null){
+            NotificationChannel ch=new NotificationChannel(CHANNEL_IMPORTANT,
+                "Calendar Important alarms",NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("High-priority alarm for Important calendar events");
+            Uri snd=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if(snd==null) snd=RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION);
+            ch.setSound(snd,new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            ch.enableVibration(true);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(ch);
+        }
+    }
+    // v4.50 schedule one reminder: Important uses setAlarmClock
+    // (real alarm), falling back gracefully; normal stays exact.
+    static void scheduleOne(Context ctx,AlarmManager am,long at,
+            PendingIntent pi,boolean important){
+        try{
+            if(important){
+                Intent show=new Intent(ctx,CalendarActivity.class);
+                PendingIntent showPi=PendingIntent.getActivity(ctx,710001,show,
+                    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(at,showPi),pi);
+                return;
+            }
+            if(Build.VERSION.SDK_INT>=31&&!am.canScheduleExactAlarms())
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
+            else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
+        }catch(SecurityException se){
+            try{ am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi); }
+            catch(Exception ex){
+                try{ am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi); }
+                catch(Exception ignored){}
+            }
+        }catch(Exception ex){
+            try{ am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi); }
+            catch(Exception ignored){}
+        }
+    }
+    // v4.50 overflow test buttons: fire in 1 minute.
+    public static void testReminder(Context ctx,boolean important){
+        try{
+            ensureChannel(ctx);
+            AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+            if(am==null) return;
+            Intent in=new Intent(ctx,CalendarReminderReceiver.class);
+            in.putExtra("test",true);
+            in.putExtra("testImportant",important);
+            int req=important?710002:710003;
+            PendingIntent pi=PendingIntent.getBroadcast(ctx,req,in,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            scheduleOne(ctx,am,System.currentTimeMillis()+60000L,pi,important);
+        }catch(Exception ignored){}
     }
     public static void rescheduleAll(Context ctx){
         try{
@@ -314,14 +376,8 @@ public class BdCalendar{
                 if(start<0) continue;
                 long at=start-rem*60000L;
                 if(at<=now) continue;
-                try{
-                    if(Build.VERSION.SDK_INT>=31&&!am.canScheduleExactAlarms())
-                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
-                    else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
-                }catch(Exception ex){
-                    try{ am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi); }
-                    catch(Exception ignored){}
-                }
+                scheduleOne(ctx,am,at,pi,
+                    e.optBoolean("important")||e.optBoolean("importantDay"));
             }
         }catch(Exception ignored){}
     }

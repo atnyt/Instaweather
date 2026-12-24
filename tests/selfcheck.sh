@@ -1116,11 +1116,18 @@ for pat in 'calendarSync' 'calendarTick' 'CAL_HOLIDAYS' 'calendar-holidays-extra
 done
 echo "PASS v4.48 calendar server sync present"
 
-# Calendar design monochrome v4.49
-for pat in 'v4.49 calendar design matches' 'no red/gold accents' 'bg(ACTIVE,sel?SILVER:BORDER,14)'; do
-  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.49 calendar design: $pat"; exit 1; }
+# Flagship Calendar v4.50 (supersedes v4.49 design)
+for pat in 'v4.50 flagship Calendar' 'CORAL=0xFFE05B5B' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
-echo "PASS v4.49 calendar design present"
+for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.50 alarm: $pat"; exit 1; }
+done
+# no bloat rows, no blue-tint surfaces in calendar
+for pat in 'Quick create' 'Other participants' 'Attachments' 'My calendar' 'Time zone' '0xFF111315' '0xFF16191D' '0xFFC9D2DC'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.50 bloat/tint: $pat"; exit 1; }
+done
+echo "PASS v4.50 flagship calendar present"
 
 echo ALL_SELFCHECKS_OK
 

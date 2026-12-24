@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.49 Calendar design matches Instaweather monochrome premium. Function/sync/notifications unchanged.",
- "versionCode": 169,
- "versionName": "4.49"
+ "notes": "v4.50 flagship Calendar: neutral AMOLED black and white, coral only for govt holidays and Important, Year/Month/Week/Day, agenda timeline, event/search/options sheets, Important alarm. Logic/sync/notifications preserved.",
+ "versionCode": 170,
+ "versionName": "4.50"
 }
