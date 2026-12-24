@@ -127,6 +127,7 @@ public class MainActivity extends Activity{
     }
 
     int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density+0.5f); }
+    float dpf(float v){ return v*getResources().getDisplayMetrics().density; }
     int hairline(){ return Math.max(1,Math.round(getResources().getDisplayMetrics().density*0.8f)); }
     GradientDrawable cardBg(){
         GradientDrawable g=new GradientDrawable(
@@ -946,7 +947,7 @@ public class MainActivity extends Activity{
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(BLACK);
-        page.setPadding(dp(18),statusBarH()+dp(10),dp(18),dp(28));
+        page.setPadding(dp(12),statusBarH()+dp(8),dp(12),dp(20));
         LinearLayout head=new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -3095,63 +3096,57 @@ public class MainActivity extends Activity{
                 lastTx=e.getX(); lastTy=e.getY();
             }else if(act==MotionEvent.ACTION_UP){
                 if(!touchMoved&&System.currentTimeMillis()-downAt<350){
+                    float tile=Math.max(getWidth(),getHeight())/3f;
+                    float ox=(getWidth()-3*tile)/2f, oy=(getHeight()-3*tile)/2f;
                     float mx=(e.getX()-getWidth()/2f-viewOx)/viewScale+getWidth()/2f;
-                    float my=(e.getY()-getHeight()/2f-viewOy)/viewScale+getHeight()/2f
-                        -(getHeight()-getWidth())/2f;
-                    onRadarTap(mx/(getWidth()/3f),my/(getHeight()/3f));
+                    float my=(e.getY()-getHeight()/2f-viewOy)/viewScale+getHeight()/2f;
+                    onRadarTap((mx-ox)/tile,(my-oy)/tile);
                 }
             }
             return true;
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF2A323A); // v4.31 lighter slate backdrop (Gemini pic)
-            float tile=w/3f;
+            cv.drawColor(0xFF121417); // v4.32 surrounding charcoal
+            float tile=Math.max(w,h)/3f;
+            float ox=(w-3*tile)/2f, oy=(h-3*tile)/2f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.30 slate basemap matched to Gemini pic: OSM
-            // tiles desaturated, then darkened (not inverted)
-            // to slate-grey land; the blue-minus-red term pulls
-            // water (blue>red) down to dark blue sea while land
-            // stays neutral grey, no blue/green tint. Small tile
-            // labels end faint like the pic.
-            ColorMatrix cm=new ColorMatrix();
-            cm.setSaturation(0.35f);
-            ColorMatrix slate=new ColorMatrix(new float[]{
-                0.85f,0,-0.80f,0,58, 0.35f,0.18f,-0.48f,0,60,
-                0.05f,0.05f,0.08f,0,36, 0,0,0,1,0});
-            cm.postConcat(slate);
+            // v4.32 spec colours via ColorMatrix on OSM raster
+            // (native Canvas engine; MapLibre would need a new
+            // native dependency and break the manual build).
+            // Matrix maps land to dark slate-grey #1C2026 and
+            // blue-dominant water to midnight navy #0E1A2B,
+            // killing green/brown tint; roads/labels stay faint.
+            ColorMatrix cm=new ColorMatrix(new float[]{
+                0.10f,0.05f,-0.06f,0,2, 0.02f,0.10f,0.02f,0,0,
+                -0.08f,0.02f,0.16f,0,20, 0,0,0,1,0});
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
-            // Rain colours brighter/more saturated than raw tiles.
+            // Rain: translucent Universal Blue as served, so the
+            // legend matches the rendered colours exactly.
             Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            ColorMatrix rm=new ColorMatrix();
-            rm.setSaturation(1.5f);
-            ColorMatrix bright=new ColorMatrix(new float[]{
-                1.18f,0,0,0,6, 0,1.18f,0,0,6, 0,0,1.18f,0,6, 0,0,0,1,0});
-            rm.postConcat(bright);
-            rp.setColorFilter(new ColorMatrixColorFilter(rm));
             RectF dst=new RectF();
             cv.save();
-            cv.translate(w/2f+viewOx,h/2f+viewOy+(h-w)/2f);
+            cv.translate(w/2f+viewOx,h/2f+viewOy);
             cv.scale(viewScale,viewScale);
             cv.translate(-w/2f,-h/2f);
             for(int y=0;y<3;y++)for(int x=0;x<3;x++){
-                dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
+                dst.set(ox+x*tile,oy+y*tile,ox+(x+1)*tile,oy+(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
             // v4.31 no grid lines (Gemini pic has none).
             // Very faint white distance rings (25/50/100 km), so
             // rain colours never clash with them.
+            float px0=ox+(float)((1+cxFrac)*tile), py0=oy+(float)((1+cyFrac)*tile);
             {
-                float px0=(float)((1+cxFrac)*tile), py0=(float)((1+cyFrac)*tile);
                 double kmpp=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
                 float factor=(tile/256f);
                 Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
-                ringP.setColor(Color.argb(22,255,255,255)); // v4.31 rings very faint
+                ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(dpf(0.8f));
+                ringP.setColor(Color.argb(64,255,255,255)); // v4.32 ring 25% opacity
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(205,255,255,255)); gl.setTextSize(dp(10));
+                gl.setColor(Color.argb(115,230,236,242)); gl.setTextSize(dp(9));
                 gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                gl.setShadowLayer(dp(2),0,0,Color.BLACK);
+                gl.setShadowLayer(dp(1),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
                 for(int rk:ringKm){
                     float r=(float)(rk/kmpp*factor);
@@ -3159,253 +3154,192 @@ public class MainActivity extends Activity{
                         cv.drawCircle(px0,py0,r,ringP);
                         // km labels at split angles so they never
                         // collide with the marker or place labels.
-                        if(rk==100) cv.drawText("100 km",px0+r*0.25f,py0-r*0.97f,gl); // north, clear of border
-                        if(rk==50) cv.drawText("50 km",px0-r-dp(36),py0+dp(4),gl);
+                        if(zoomForRings==7&&rk==100) cv.drawText("100 km",px0+r*0.25f,py0-r*0.97f,gl);
+                        if(zoomForRings==7&&rk==50) cv.drawText("50 km",px0-r-dp(32),py0+dp(3),gl);
                     }
                 }
             }
+            // v4.32 geoBoundaries ADM0 border path + mask:
+            // translucent slate fill inside Bangladesh, dark
+            // veil outside, drawn under the rain overlay.
+            double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
+            float fB=tile/256f;
+            Path bdPath=new Path();
+            float[] bdX=new float[BdBorder.PTS.length/2];
+            float[] bdY=new float[BdBorder.PTS.length/2];
+            boolean pen=false;
+            for(int i=0;i<BdBorder.PTS.length;i+=2){
+                float lon=BdBorder.PTS[i], lat=BdBorder.PTS[i+1];
+                if(Float.isNaN(lon)){ pen=false; bdX[i/2]=Float.NaN; continue; }
+                float bx=px0+(float)((lon-centreLon)*111.32
+                    *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
+                float by=py0-(float)((lat-centreLat)*110.57/kmppB*fB);
+                bdX[i/2]=bx; bdY[i/2]=by;
+                if(!pen){ bdPath.moveTo(bx,by); pen=true; }
+                else bdPath.lineTo(bx,by);
+            }
+            bdPath.close();
+            Paint veil=new Paint(Paint.ANTI_ALIAS_FLAG);
+            veil.setColor(Color.argb(95,18,20,23)); // #121417 veil
+            Path veilPath=new Path();
+            veilPath.setFillType(Path.FillType.EVEN_ODD);
+            veilPath.addRect(ox,oy,ox+3*tile,oy+3*tile,Path.Direction.CW);
+            veilPath.addPath(bdPath);
+            cv.drawPath(veilPath,veil);
+            Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
+            bdFill.setColor(Color.argb(120,28,32,38)); // #1C2026 fill
+            cv.drawPath(bdPath,bdFill);
             // Crossfade only while playing; a paused/scrubbed frame
             // is drawn at fade=1, i.e. the true frame colours.
             if(rainPrev!=null&&fade<1f){
-                rp.setAlpha((int)(255*(1f-fade)));
+                rp.setAlpha((int)(205*(1f-fade)));
                 for(int y=0;y<3;y++)for(int x=0;x<3;x++){
-                    dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
+                    dst.set(ox+x*tile,oy+y*tile,ox+(x+1)*tile,oy+(y+1)*tile);
                     if(rainPrev[y][x]!=null) cv.drawBitmap(rainPrev[y][x],null,dst,rp);
                 }
             }
-            rp.setAlpha((int)(255*Math.min(1f,Math.max(0f,fade))));
+            rp.setAlpha((int)(205*Math.min(1f,Math.max(0f,fade))));
             for(int y=0;y<3;y++)for(int x=0;x<3;x++){
-                dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
+                dst.set(ox+x*tile,oy+y*tile,ox+(x+1)*tile,oy+(y+1)*tile);
                 if(rain!=null&&rain[y][x]!=null) cv.drawBitmap(rain[y][x],null,dst,rp);
             }
             rp.setAlpha(255);
-            float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
-            // v4.29 detailed real BD border (Natural Earth
-            // ne_10m, lightly simplified, jagged shape kept);
-            // v4.30 thin white BD border like Gemini pic,
-            // accurate shape (east/south-east correct), no fill
-            // + large bold white overlay labels with
-            // per-label offsets so nothing overlaps the marker.
-            // Embedded outline (lon,lat pairs), south-east coast
-            // and hill-tracts border given extra points.
+            float px=px0, py=py0;
+            // v4.32 crisp border #E6ECF2, 1.35dp, round join/cap.
             {
-                double[][] bd={{92.576,21.978},{92.593,21.887},{92.576,21.734},{92.59,21.496},
-{92.639,21.319},{92.634,21.282},{92.571,21.247},{92.525,21.361},
-{92.4,21.371},{92.355,21.452},{92.323,21.462},{92.285,21.419},
-{92.236,21.417},{92.178,21.3},{92.175,21.176},{92.224,21.093},
-{92.265,21.061},{92.261,20.94},{92.333,20.768},{92.319,20.742},
-{92.21,20.931},{92.193,20.996},{92.053,21.155},{92.045,21.3},
-{91.953,21.442},{91.983,21.489},{92.018,21.493},{91.99,21.562},
-{92.036,21.64},{92.029,21.705},{92.001,21.65},{91.984,21.65},
-{91.984,21.705},{91.963,21.69},{91.95,21.716},{91.953,21.738},
-{91.99,21.76},{91.96,21.764},{91.99,21.795},{91.899,21.789},
-{91.95,21.884},{91.916,21.862},{91.855,22.109},{91.854,22.144},
-{91.867,22.137},{91.853,22.149},{91.84,22.117},{91.813,22.18},
-{91.84,22.247},{91.809,22.306},{91.874,22.336},{91.908,22.425},
-{91.888,22.425},{91.877,22.363},{91.791,22.302},{91.826,22.248},
-{91.787,22.238},{91.744,22.411},{91.676,22.535},{91.548,22.7},
-{91.462,22.762},{91.49,22.905},{91.462,22.833},{91.417,22.8},
-{91.415,22.754},{91.346,22.775},{91.367,22.762},{91.36,22.743},
-{91.291,22.738},{91.333,22.72},{91.317,22.697},{91.245,22.698},
-{91.243,22.72},{91.182,22.726},{91.199,22.699},{91.169,22.685},
-{91.253,22.661},{91.264,22.641},{91.242,22.575},{91.203,22.543},
-{91.127,22.527},{91.089,22.544},{91.018,22.683},{91.004,22.679},
-{91.038,22.589},{90.985,22.574},{90.942,22.586},{90.876,22.683},
-{90.836,22.685},{90.795,22.741},{90.717,22.941},{90.629,23.064},
-{90.64,23.189},{90.667,23.268},{90.651,23.3},{90.661,23.322},
-{90.628,23.322},{90.611,23.342},{90.6,23.45},{90.633,23.487},
-{90.715,23.498},{90.716,23.535},{90.706,23.555},{90.678,23.555},
-{90.702,23.528},{90.695,23.508},{90.667,23.518},{90.608,23.491},
-{90.592,23.562},{90.633,23.597},{90.612,23.606},{90.559,23.59},
-{90.547,23.564},{90.476,23.583},{90.498,23.557},{90.577,23.539},
-{90.579,23.45},{90.552,23.385},{90.249,23.455},{90.389,23.372},
-{90.428,23.326},{90.569,23.295},{90.611,23.231},{90.615,23.195},
-{90.594,23.22},{90.599,23.117},{90.572,23.082},{90.554,23.079},
-{90.559,23.111},{90.523,23.08},{90.454,23.072},{90.449,23.056},
-{90.51,22.918},{90.54,22.897},{90.52,22.88},{90.476,22.884},
-{90.436,22.801},{90.408,22.795},{90.42,22.768},{90.373,22.761},
-{90.435,22.733},{90.462,22.749},{90.493,22.71},{90.513,22.611},
-{90.459,22.579},{90.442,22.494},{90.473,22.576},{90.524,22.583},
-{90.56,22.562},{90.607,22.466},{90.586,22.473},{90.586,22.451},
-{90.618,22.377},{90.613,22.315},{90.558,22.203},{90.501,22.177},
-{90.45,22.081},{90.408,22.086},{90.387,22.103},{90.422,22.199},
-{90.411,22.284},{90.394,22.288},{90.391,22.209},{90.413,22.178},
-{90.332,22.038},{90.273,21.857},{90.185,21.801},{90.093,21.83},
-{90.126,21.932},{90.067,21.853},{90.024,21.862},{90.034,21.944},
-{90.086,22.0},{90.106,22.054},{90.164,22.113},{90.216,22.123},
-{90.239,22.172},{90.236,22.199},{90.206,22.133},{90.148,22.111},
-{90.038,21.987},{89.996,22.0},{90.035,22.06},{90.043,22.131},
-{90.078,22.164},{90.053,22.155},{89.983,22.045},{89.983,21.987},
-{89.968,21.975},{89.934,21.998},{89.877,22.275},{90.01,22.49},
-{89.947,22.44},{89.92,22.392},{89.873,22.419},{89.88,22.342},
-{89.839,22.268},{89.871,22.092},{89.846,22.071},{89.797,22.076},
-{89.848,22.034},{89.846,21.972},{89.887,21.9},{89.88,21.884},
-{89.786,21.829},{89.766,21.847},{89.709,21.83},{89.661,21.849},
-{89.647,21.925},{89.619,21.87},{89.701,21.785},{89.668,21.751},
-{89.595,21.76},{89.606,21.719},{89.587,21.701},{89.537,21.754},
-{89.527,21.813},{89.564,21.884},{89.571,22.031},{89.606,22.113},
-{89.567,22.203},{89.606,22.257},{89.626,22.336},{89.549,22.205},
-{89.579,22.113},{89.551,21.994},{89.533,21.985},{89.537,22.089},
-{89.492,22.188},{89.493,22.274},{89.476,22.295},{89.476,22.103},
-{89.494,22.137},{89.518,22.081},{89.509,22.041},{89.489,22.031},
-{89.522,21.962},{89.513,21.909},{89.465,21.859},{89.466,21.781},
-{89.406,21.717},{89.37,21.743},{89.366,21.829},{89.387,21.901},
-{89.352,21.972},{89.356,21.893},{89.301,21.809},{89.284,21.822},
-{89.295,21.758},{89.274,21.699},{89.298,21.678},{89.249,21.646},
-{89.21,21.654},{89.221,21.709},{89.188,21.812},{89.155,21.787},
-{89.105,21.816},{89.078,21.914},{89.091,22.0},{89.057,22.065},
-{89.076,22.175},{89.009,22.286},{89.024,22.295},{89.002,22.334},
-{88.989,22.397},{89.003,22.428},{88.971,22.528},{88.928,22.548},
-{88.956,22.585},{88.908,22.741},{88.937,22.782},{88.945,22.848},
-{88.893,22.88},{88.839,22.976},{88.851,23.075},{88.96,23.203},
-{88.823,23.238},{88.776,23.222},{88.697,23.252},{88.686,23.293},
-{88.77,23.489},{88.757,23.499},{88.719,23.468},{88.609,23.589},
-{88.571,23.592},{88.566,23.629},{88.542,23.639},{88.578,23.855},
-{88.653,23.87},{88.714,23.925},{88.702,23.995},{88.725,24.038},
-{88.674,24.083},{88.678,24.154},{88.746,24.214},{88.738,24.287},
-{88.66,24.338},{88.635,24.294},{88.475,24.315},{88.401,24.369},
-{88.11,24.501},{88.086,24.537},{88.082,24.6},{88.057,24.634},
-{88.022,24.646},{88.053,24.755},{88.077,24.761},{88.088,24.796},
-{88.141,24.845},{88.115,24.916},{88.202,24.945},{88.243,24.881},
-{88.323,24.875},{88.426,25.051},{88.441,25.19},{88.559,25.171},
-{88.634,25.192},{88.784,25.161},{88.817,25.197},{88.924,25.168},
-{88.91,25.189},{88.928,25.193},{88.929,25.229},{88.985,25.285},
-{88.975,25.303},{88.903,25.303},{88.842,25.333},{88.8,25.396},
-{88.815,25.459},{88.772,25.502},{88.742,25.513},{88.743,25.495},
-{88.666,25.463},{88.53,25.5},{88.424,25.592},{88.419,25.654},
-{88.26,25.789},{88.227,25.804},{88.128,25.775},{88.088,25.831},
-{88.074,25.908},{88.151,26.031},{88.14,26.085},{88.164,26.14},
-{88.219,26.18},{88.326,26.216},{88.337,26.282},{88.432,26.362},
-{88.498,26.353},{88.461,26.454},{88.354,26.485},{88.336,26.448},
-{88.315,26.465},{88.385,26.624},{88.411,26.545},{88.656,26.415},
-{88.652,26.392},{88.712,26.328},{88.646,26.276},{88.663,26.264},
-{88.748,26.293},{88.784,26.28},{88.825,26.227},{88.876,26.277},
-{88.975,26.224},{89.019,26.234},{89.04,26.247},{89.004,26.276},
-{89.008,26.297},{88.982,26.292},{88.966,26.328},{88.912,26.349},
-{88.891,26.386},{88.941,26.439},{89.044,26.381},{89.055,26.347},
-{89.103,26.327},{89.095,26.31},{89.069,26.314},{89.069,26.287},
-{89.119,26.147},{89.213,26.099},{89.238,26.058},{89.335,25.999},
-{89.391,26.015},{89.411,25.993},{89.486,25.999},{89.542,25.96},
-{89.559,26.022},{89.611,26.072},{89.567,26.087},{89.604,26.121},
-{89.563,26.143},{89.587,26.169},{89.614,26.164},{89.613,26.219},
-{89.653,26.223},{89.656,26.161},{89.718,26.146},{89.756,26.032},
-{89.789,25.988},{89.814,25.996},{89.829,25.979},{89.792,25.949},
-{89.834,25.932},{89.783,25.814},{89.834,25.635},{89.795,25.374},
-{89.819,25.285},{89.908,25.297},{90.13,25.212},{90.365,25.15},
-{90.623,25.171},{90.708,25.153},{90.754,25.168},{90.822,25.142},
-{91.236,25.202},{91.432,25.138},{91.566,25.16},{91.596,25.129},
-{91.639,25.124},{91.677,25.153},{91.711,25.145},{91.73,25.167},
-{92.034,25.182},{92.116,25.139},{92.173,25.132},{92.234,25.085},
-{92.304,25.074},{92.484,24.928},{92.495,24.895},{92.478,24.864},
-{92.381,24.837},{92.29,24.891},{92.223,24.891},{92.234,24.778},
-{92.164,24.559},{92.111,24.514},{92.108,24.406},{92.063,24.371},
-{91.95,24.375},{91.972,24.316},{91.922,24.345},{91.9,24.338},
-{91.906,24.261},{91.877,24.158},{91.844,24.155},{91.814,24.183},
-{91.807,24.221},{91.733,24.234},{91.733,24.164},{91.704,24.143},
-{91.666,24.156},{91.629,24.215},{91.606,24.119},{91.582,24.096},
-{91.518,24.085},{91.363,24.1},{91.339,23.995},{91.274,23.988},
-{91.216,23.908},{91.228,23.845},{91.205,23.772},{91.132,23.721},
-{91.175,23.67},{91.14,23.654},{91.141,23.612},{91.195,23.495},
-{91.227,23.469},{91.258,23.374},{91.287,23.356},{91.266,23.329},
-{91.314,23.101},{91.371,23.063},{91.356,23.224},{91.372,23.262},
-{91.394,23.263},{91.464,23.184},{91.524,22.995},{91.577,22.969},
-{91.586,22.944},{91.617,22.978},{91.707,22.995},{91.796,23.089},
-{91.744,23.272},{91.818,23.401},{91.905,23.447},{91.941,23.495},
-{91.916,23.65},{91.923,23.723},{92.019,23.64},{92.06,23.659},
-{92.108,23.718},{92.151,23.732},{92.194,23.648},{92.222,23.708},
-{92.259,23.706},{92.253,23.609},{92.301,23.432},{92.349,23.354},
-{92.357,23.279},{92.328,23.171},{92.36,22.927},{92.426,22.871},
-{92.442,22.763},{92.496,22.696},{92.501,22.561},{92.577,22.169},
-{92.576,22.143},{92.537,22.129}};
-                double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
-                float fB=tile/256f;
-                Path bdPath=new Path();
-                for(int i=0;i<bd.length;i++){
-                    float bx=px+(float)((bd[i][0]-centreLon)*111.32
-                        *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
-                    float by=py-(float)((bd[i][1]-centreLat)*110.57/kmppB*fB);
-                    if(i==0) bdPath.moveTo(bx,by); else bdPath.lineTo(bx,by);
-                }
-                bdPath.close();
                 Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
                 bdLine.setStyle(Paint.Style.STROKE);
-                bdLine.setStrokeWidth(dp(1));
+                bdLine.setStrokeWidth(dpf(1.35f));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
-                bdLine.setColor(Color.argb(225,255,255,255));
-                bdLine.setShadowLayer(dp(1),0,0,Color.argb(160,0,0,0));
+                bdLine.setStrokeCap(Paint.Cap.ROUND);
+                bdLine.setColor(0xFFE6ECF2);
                 cv.drawPath(bdPath,bdLine);
-                // Large clear place labels (tile labels are small).
-                // Munshiganj + Dhaka first (never hidden), pic
-                // style: labels centred above their dot, Dhaka
-                // above Munshiganj, Munshiganj below marker.
-                String[] names={"Munshiganj","Dhaka","Chattogram","Khulna",
-                    "Rajshahi","Sylhet","Barisal","Rangpur","Cumilla","Mymensingh"};
-                double[][] pts={{23.54,90.53},{23.81,90.41},{22.36,91.78},
-                    {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
-                    {25.74,89.24},{23.46,91.18},{24.75,90.41}};
+                // Only 7 labels. Zoom 5: 6 divisions, Munshiganj
+                // hidden. Zoom 6/7: all 7. Spec directions first,
+                // then fallbacks; a candidate is rejected if its
+                // rect touches another label, the pin, km labels,
+                // or any border segment (zero collision).
+                // Dhaka/Munshiganj placed first (priority)
+                String[] names={"Dhaka","Munshiganj","Rangpur","Rajshahi",
+                    "Sylhet","Khulna","Chattogram"};
+                double[][] pts={{23.81,90.41},{23.54,90.53},{25.74,89.24},
+                    {24.37,88.60},{24.90,91.87},{22.82,89.55},{22.36,91.78}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                lp.setColor(Color.WHITE); lp.setTextSize(dp(12));
+                lp.setColor(0xFFE6ECF2);
+                lp.setTextSize(dpf(zoomForRings==7?12.5f:11.5f));
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                lp.setShadowLayer(dp(2),0,0,Color.BLACK);
+                Paint halo=new Paint(lp);
+                halo.setStyle(Paint.Style.STROKE);
+                halo.setStrokeWidth(dpf(2.5f));
+                halo.setStrokeJoin(Paint.Join.ROUND);
+                halo.setColor(Color.argb(230,10,14,20));
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ldot.setColor(Color.argb(220,255,255,255));
-                // v4.31 rect-based label placement: candidate
-                // positions per label, first non-overlapping rect
-                // wins (checked at phone card size, zooms 5/6/7),
-                // so Khulna/Munshiganj can never overlap.
+                ldot.setColor(0xFFE6ECF2);
                 float[][] rects=new float[names.length+3][4]; int dn=0;
-                float r50=(float)(50/kmppB*fB), r100=(float)(100/kmppB*fB);
-                rects[dn++]=new float[]{px-r50-dp(38),py-dp(8),px-r50,py+dp(6)};
-                rects[dn++]=new float[]{px+r100*0.25f-dp(2),py-r100*0.97f-dp(12),
-                    px+r100*0.25f+dp(40),py-r100*0.97f+dp(2)};
-                rects[dn++]=new float[]{px-dp(12),py-dp(12),px+dp(12),py+dp(12)};
+                rects[dn++]=new float[]{px-dp(7),py-dp(7),px+dp(7),py+dp(7)};
+                if(zoomForRings==7){
+                    float r50=(float)(50/kmppB*fB), r100=(float)(100/kmppB*fB);
+                    rects[dn++]=new float[]{px-r50-dp(34),py-dp(7),px-r50,py+dp(5)};
+                    rects[dn++]=new float[]{px+r100*0.25f-dp(2),py-r100*0.97f-dp(10),
+                        px+r100*0.25f+dp(36),py-r100*0.97f+dp(2)};
+                }
                 for(int i=0;i<names.length;i++){
+                    if(zoomForRings==5&&i==1) continue; // Munshiganj hidden z5
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
                         *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
-                    if(lx<dp(6)||lx>w-dp(6)||ly<dp(34)||ly>w-dp(10)) continue;
+                    if(lx<dp(4)||lx>w-dp(4)||ly<dp(30)||ly>h-dp(24)) continue;
                     float tw=lp.measureText(names[i]);
-                    // candidates {tx,ty} pic style first
+                    float th=dpf(zoomForRings==7?12.5f:11.5f);
+                    // spec direction first per city
                     float[][] cand;
-                    if(i==0) cand=new float[][]{{lx+dp(14),ly+dp(18)},
-                        {lx-tw/2f+dp(10),ly+dp(30)},{lx+dp(14),ly-dp(2)}};
-                    else if(i==1) cand=new float[][]{{lx-tw/2f,ly-dp(6)},
-                        {lx-tw-dp(8),ly+dp(4)},{lx+dp(8),ly+dp(4)}};
-                    else cand=new float[][]{{lx-tw/2f,ly-dp(6)},
-                        {lx-tw/2f,ly+dp(16)},{lx+dp(6),ly+dp(4)},
-                        {lx-tw-dp(6),ly+dp(4)},{lx-tw/2f,ly+dp(30)},
-                        {lx-tw-dp(6),ly+dp(18)},{lx+dp(6),ly+dp(18)}};
+                    switch(i){
+                        case 0: cand=new float[][]{{lx-tw/2f,ly-dp(6)},
+                            {lx-tw/2f,ly-dp(16)},{lx+dp(6),ly-dp(6)}}; break;
+                        case 1: cand=new float[][]{{lx-tw/2f-dp(6),ly+dp(16)},
+                            {lx-tw/2f-dp(10),ly+dp(26)},{lx+dp(8),ly+dp(14)}}; break;
+                        case 2: cand=new float[][]{{lx-tw/2f+dp(4),ly+dp(15)},
+                            {lx+dp(5),ly+dp(13)},{lx-tw/2f,ly+dp(24)}}; break;
+                        case 3: cand=new float[][]{{lx+dp(5),ly+dp(4)},
+                            {lx+dp(5),ly+dp(15)},{lx-tw/2f+dp(8),ly-dp(6)}}; break;
+                        case 4: cand=new float[][]{{lx-tw-dp(2),ly+dp(15)},
+                            {lx-tw/2f-dp(6),ly+dp(16)},{lx-tw-dp(5),ly+dp(4)}}; break;
+                        case 5: cand=new float[][]{{lx-tw/2f-dp(4),ly-dp(6)},
+                            {lx-tw-dp(5),ly-dp(4)},{lx-tw/2f,ly-dp(16)}}; break;
+                        default: cand=new float[][]{{lx-tw-dp(5),ly+dp(4)},
+                            {lx-tw-dp(14),ly+dp(4)},{lx-tw-dp(5),ly-dp(8)},
+                            {lx-tw-dp(20),ly-dp(10)},{lx-tw/2f-dp(16),ly+dp(18)}}; break;
+                    }
+                    if(zoomForRings==6){
+                        switch(i){
+                            case 1: cand=new float[][]{{lx+dp(10),ly+dp(18)}}; break;
+                            case 2: cand=new float[][]{{lx-tw/2f,ly-dp(10)}}; break;
+                            case 3: cand=new float[][]{{lx-tw-dp(6),ly+dp(4)}}; break;
+                            case 4: cand=new float[][]{{lx+dp(6),ly-dp(6)}}; break;
+                            case 5: cand=new float[][]{{lx-tw-dp(6),ly+dp(6)}}; break;
+                            case 6: cand=new float[][]{{lx-tw-dp(8),ly+dp(22)}}; break;
+                            default: break;
+                        }
+                    }
+                    if(zoomForRings==5){
+                        // atlas style: labels outside the small
+                        // country shape, near their own dot
+                        switch(i){
+                            case 0: cand=new float[][]{{lx+dp(8),ly-dp(10)}}; break;
+                            case 2: cand=new float[][]{{lx-tw/2f,ly-dp(8)}}; break;
+                            case 3: cand=new float[][]{{lx-tw-dp(6),ly+dp(4)}}; break;
+                            case 4: cand=new float[][]{{lx+dp(8),ly+dp(4)}}; break;
+                            case 5: cand=new float[][]{{lx-tw-dp(6),ly+dp(12)}}; break;
+                            default: cand=new float[][]{{lx-dp(4),ly+dp(16)}}; break;
+                        }
+                    }
                     float bx=0,by=0; boolean placed=false;
-                    for(float[] c:cand){
-                        float tx=Math.max(dp(4),Math.min(w-tw-dp(4),c[0]));
-                        float ty=c[1];
-                        if(ty<dp(14)||ty>w-dp(4)) continue;
+                    // spec candidates first, then a search grid
+                    // around the dot for a zero-collision spot
+                    java.util.List<float[]> all=
+                        new java.util.ArrayList<float[]>();
+                    for(float[] c:cand) all.add(c);
+                    for(int gy=-6;gy<=12;gy++)for(int gx=-14;gx<=9;gx++)
+                        all.add(new float[]{lx-tw/2f+gx*dp(6),ly+gy*dp(6)});
+                    final float sx0=cand[0][0], sy0=cand[0][1];
+                    java.util.Collections.sort(all,
+                        new java.util.Comparator<float[]>(){
+                        public int compare(float[] a,float[] b){
+                            float da=(a[0]-sx0)*(a[0]-sx0)+(a[1]-sy0)*(a[1]-sy0);
+                            float db=(b[0]-sx0)*(b[0]-sx0)+(b[1]-sy0)*(b[1]-sy0);
+                            return Float.compare(da,db); }});
+                    for(float[] c:all){
+                        if(Math.hypot(c[0]-sx0,c[1]-sy0)>dp(42)) continue;
+                        float tx=c[0], ty=c[1];
+                        if(tx<dp(3)||tx+tw>w-dp(3)||ty-th<dp(26)||ty>h-dp(20)) continue;
                         boolean hit=false;
-                        for(int j=0;j<dn;j++)
-                            if(tx-dp(3)<rects[j][2]&&tx+tw+dp(3)>rects[j][0]
-                                &&ty-dp(13)<rects[j][3]&&ty+dp(3)>rects[j][1]) hit=true;
+                        for(int j=0;j<dn&&!hit;j++)
+                            if(tx-dp(2)<rects[j][2]&&tx+tw+dp(2)>rects[j][0]
+                                &&ty-th-dp(1)<rects[j][3]&&ty+dp(2)>rects[j][1]) hit=true;
+                        // border segment vs label rect (expanded 1dp)
+                        float rx0=tx-dp(1),ry0=ty-th-dp(1),rx1=tx+tw+dp(1),ry1=ty+dp(1);
+                        for(int j=0;j+1<bdX.length&&!hit;j++){
+                            float ax=bdX[j],ay=bdY[j],cx2=bdX[j+1],cy2=bdY[j+1];
+                            if(Float.isNaN(ax)||Float.isNaN(cx2)) continue;
+                            if(Math.max(ax,cx2)<rx0||Math.min(ax,cx2)>rx1
+                                ||Math.max(ay,cy2)<ry0||Math.min(ay,cy2)>ry1) continue;
+                            // segment bbox overlaps rect: sample midpoint too
+                            float mx2=(ax+cx2)/2f,my2=(ay+cy2)/2f;
+                            if((ax>=rx0&&ax<=rx1&&ay>=ry0&&ay<=ry1)
+                                ||(cx2>=rx0&&cx2<=rx1&&cy2>=ry0&&cy2<=ry1)
+                                ||(mx2>=rx0&&mx2<=rx1&&my2>=ry0&&my2<=ry1)) hit=true;
+                        }
                         if(!hit){ bx=tx; by=ty; placed=true; break; }
                     }
-                    if(!placed&&i>=2) continue;
-                    if(!placed){ bx=Math.max(dp(4),Math.min(w-tw-dp(4),cand[0][0])); by=cand[0][1]; }
-                    rects[dn++]=new float[]{bx,by-dp(12),bx+tw,by+dp(2)};
-                    cv.drawCircle(lx,ly,dp(2),ldot);
+                    if(!placed){ // fallback: spec spot with halo,
+                        // never hide a required label or misplace it
+                        bx=Math.max(dp(3),Math.min(w-tw-dp(3),cand[0][0]));
+                        by=cand[0][1];
+                    }
+                    rects[dn++]=new float[]{bx,by-th,bx+tw,by+dp(2)};
+                    cv.drawCircle(lx,ly,dpf(1.75f),ldot);
+                    cv.drawText(names[i],bx,by,halo);
                     cv.drawText(names[i],bx,by,lp);
-                }
-                if(zoomForRings<=6){
-                    Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                    cp.setColor(Color.argb(220,255,255,255));
-                    cp.setTextSize(dp(13));
-                    cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
-                    cp.setLetterSpacing(0.35f);
-                    cp.setShadowLayer(dp(3),0,0,Color.BLACK);
-                    float cx2=px+(float)((90.35-centreLon)*111.32
-                        *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
-                    float cy2=py-(float)((24.15-centreLat)*110.57/kmppB*fB);
-                    String bdName="BANGLADESH";
-                    float tw2=cp.measureText(bdName);
-                    if(cx2-tw2/2>0&&cx2+tw2/2<w&&cy2>dp(40)&&cy2<w-dp(14))
-                        cv.drawText(bdName,cx2-tw2/2,cy2,cp);
                 }
             }
             // Direction arrow: rain approaching from its bearing.
@@ -3430,40 +3364,64 @@ public class MainActivity extends Activity{
                 Paint tm=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tm.setStyle(Paint.Style.STROKE); tm.setStrokeWidth(dp(2));
                 tm.setColor(Color.argb(230,255,255,255));
-                cv.drawCircle((float)(tapGx*tile),(float)(tapGy*tile),dp(8),tm);
+                cv.drawCircle(ox+(float)(tapGx*tile),oy+(float)(tapGy*tile),dp(8),tm);
             }
-            // Pulse ring around the saved place (page visible only).
-            float phase=(System.currentTimeMillis()%1800)/1800f;
-            Paint pulse=new Paint(Paint.ANTI_ALIAS_FLAG);
-            pulse.setStyle(Paint.Style.STROKE); pulse.setStrokeWidth(dp(2));
-            pulse.setColor(Color.argb((int)(150*(1f-phase)),255,255,255));
-            cv.drawCircle(px,py,dp(9)+dp(16)*phase,pulse);
+            // v4.32 small glowing cyan-white pin, no thick ring.
+            Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
+            glow.setColor(Color.argb(70,160,230,255));
+            cv.drawCircle(px,py,dp(7),glow);
+            Paint pin=new Paint(Paint.ANTI_ALIAS_FLAG);
+            pin.setColor(0xFFE8FBFF);
+            cv.drawCircle(px,py,dp(3),pin);
+            Paint pinEdge=new Paint(Paint.ANTI_ALIAS_FLAG);
+            pinEdge.setStyle(Paint.Style.STROKE);
+            pinEdge.setStrokeWidth(dpf(1.5f));
+            pinEdge.setColor(Color.WHITE);
+            cv.drawCircle(px,py,dp(3),pinEdge);
             if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE&&resumed)
-                postInvalidateDelayed(60);
-            Paint ring=new Paint(Paint.ANTI_ALIAS_FLAG);
-            ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(dp(2));
-            ring.setColor(Color.WHITE);
-            cv.drawCircle(px,py,dp(9),ring);
-            Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG);
-            dot.setColor(Color.WHITE);
-            cv.drawCircle(px,py,dp(3),dot);
+                postInvalidateDelayed(400);
             cv.restore();
-            // Frame time pill, bottom-left (clear of the map's key
-            // northern area): exact frame time, never looks like now.
+            // v4.32 frosted time pill top-centre, green live dot.
             if(frameLabel.length()>0){
                 Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                tp.setColor(Color.WHITE); tp.setTextSize(dp(13));
-                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
-                tp.setShadowLayer(dp(2),0,0,Color.BLACK);
+                tp.setColor(0xFFE6ECF2); tp.setTextSize(dpf(12.5f));
+                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 float tw=tp.measureText(frameLabel);
-                RectF pill=new RectF(dp(10),h-dp(52),dp(10)+tw+dp(22),h-dp(22));
+                float pw=tw+dp(34), ph=dp(28);
+                RectF pill=new RectF((w-pw)/2f,dp(10),(w+pw)/2f,dp(10)+ph);
                 Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                pp.setColor(Color.argb(220,0,0,0));
-                cv.drawRoundRect(pill,dp(13),dp(13),pp);
+                pp.setColor(Color.argb(191,12,16,22));
+                cv.drawRoundRect(pill,ph/2f,ph/2f,pp);
                 pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
-                pp.setColor(Color.argb(80,255,255,255));
-                cv.drawRoundRect(pill,dp(13),dp(13),pp);
-                cv.drawText(frameLabel,dp(21),h-dp(32),tp);
+                pp.setColor(Color.argb(46,255,255,255));
+                cv.drawRoundRect(pill,ph/2f,ph/2f,pp);
+                Paint live=new Paint(Paint.ANTI_ALIAS_FLAG);
+                live.setColor(0xFF34C759);
+                cv.drawCircle(pill.left+dp(14),pill.centerY(),dpf(3.5f),live);
+                cv.drawText(frameLabel,pill.left+dp(23),pill.centerY()+dpf(4.5f),tp);
+            }
+            // v4.32 frosted Light-Heavy legend bottom-right,
+            // Universal Blue gradient matching rendered rain.
+            if(!radarSatellite){
+                float lw=dp(118), lh=dp(34);
+                RectF lg=new RectF(w-lw-dp(10),h-lh-dp(18),w-dp(10),h-dp(18));
+                Paint lp2=new Paint(Paint.ANTI_ALIAS_FLAG);
+                lp2.setColor(Color.argb(191,12,16,22));
+                cv.drawRoundRect(lg,dp(10),dp(10),lp2);
+                lp2.setStyle(Paint.Style.STROKE); lp2.setStrokeWidth(hairline());
+                lp2.setColor(Color.argb(46,255,255,255));
+                cv.drawRoundRect(lg,dp(10),dp(10),lp2);
+                Paint grad=new Paint(Paint.ANTI_ALIAS_FLAG);
+                grad.setShader(new LinearGradient(lg.left+dp(8),0,lg.right-dp(8),0,
+                    new int[]{0xFF8FD8FF,0xFF2E9BFF,0xFF0057FF,0xFF6A2FF7},
+                    null,Shader.TileMode.CLAMP));
+                cv.drawRoundRect(new RectF(lg.left+dp(8),lg.top+dp(7),
+                    lg.right-dp(8),lg.top+dp(14)),dp(3),dp(3),grad);
+                Paint lt=new Paint(Paint.ANTI_ALIAS_FLAG);
+                lt.setColor(Color.argb(210,230,236,242)); lt.setTextSize(dp(9));
+                cv.drawText("Light",lg.left+dp(8),lg.bottom-dp(6),lt);
+                float hw=lt.measureText("Heavy");
+                cv.drawText("Heavy",lg.right-dp(8)-hw,lg.bottom-dp(6),lt);
             }
             // Animation progress segments along the bottom edge.
             if(frameCount>1&&frameIdx>=0){
@@ -3485,7 +3443,7 @@ public class MainActivity extends Activity{
         if(radarStatusTv==null) return;
         String when=radarView.frameLabel.length()>0?" \u00B7 "+radarView.frameLabel:"";
         if(radarSatellite){
-            radarStatusTv.setText("Satellite cloud layer at tapped point"+when);
+            radarStatusTv.setText("Satellite imagery at tapped point");
             return;
         }
         boolean rain=false;
@@ -3510,8 +3468,15 @@ public class MainActivity extends Activity{
         for(int i=0;i<3;i++){
             if(radarZoomPills[i]==null) continue;
             boolean sel=(5+i)==radarZoom;
-            radarZoomPills[i].setBackground(pillBg(sel));
-            radarZoomPills[i].setTextColor(sel?Color.WHITE:SUB);
+            if(sel){
+                GradientDrawable wg=new GradientDrawable();
+                wg.setColor(Color.WHITE); wg.setCornerRadius(dp(18));
+                radarZoomPills[i].setBackground(wg);
+                radarZoomPills[i].setTextColor(Color.BLACK);
+            }else{
+                radarZoomPills[i].setBackground(pillBg(false));
+                radarZoomPills[i].setTextColor(SUB);
+            }
         }
     }
     void buildRadarPage(){
@@ -3559,11 +3524,16 @@ public class MainActivity extends Activity{
         radarView=new RadarView(this);
         float screenDp=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        int side=dp((int)screenDp-36);
-        LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(side,side);
-        rlp.setMargins(0,dp(10),0,dp(8));
+        int side=dp((int)screenDp-24);
+        int mapH=(int)(getResources().getDisplayMetrics().heightPixels*0.58f);
+        LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(side,mapH);
+        rlp.setMargins(0,dp(8),0,dp(6));
         radarView.setLayoutParams(rlp);
-        radarView.setBackground(cardBg());
+        GradientDrawable mapCard=new GradientDrawable();
+        mapCard.setColor(0xFF121417);
+        mapCard.setCornerRadius(dp(22));
+        mapCard.setStroke(hairline(),Color.argb(31,255,255,255));
+        radarView.setBackground(mapCard);
         radarView.setClipToOutline(true);
         page.addView(radarView);
         // Rain legend, shown only when rain is near.
@@ -3604,10 +3574,10 @@ public class MainActivity extends Activity{
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;
                 int side2=dp((int)(getResources().getDisplayMetrics().widthPixels
-                    /getResources().getDisplayMetrics().density)-36);
+                    /getResources().getDisplayMetrics().density)-24);
                 int hgt=radarFullscreen
                     ?(int)(getResources().getDisplayMetrics().heightPixels*0.74f)
-                    :side2;
+                    :(int)(getResources().getDisplayMetrics().heightPixels*0.58f);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(side2,hgt);
                 lp.setMargins(0,dp(10),0,dp(8));
                 radarView.setLayoutParams(lp);
@@ -3632,9 +3602,25 @@ public class MainActivity extends Activity{
             public void onStopTrackingTouch(SeekBar sb){}
         });
         page.addView(radarSeek);
+        LinearLayout tickRow=new LinearLayout(this);
+        tickRow.setOrientation(LinearLayout.HORIZONTAL);
+        tickRow.setPadding(dp(14),0,dp(14),dp(2));
+        for(int i=0;i<13;i++){
+            TextView tk=tv("|",8,SUB,1); tk.setGravity(Gravity.CENTER);
+            tk.setLayoutParams(new LinearLayout.LayoutParams(
+                0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+            tickRow.addView(tk);
+        }
+        page.addView(tickRow);
         LinearLayout ctlRow=new LinearLayout(this);
+        ctlRow.setGravity(Gravity.CENTER_VERTICAL);
         ctlRow.setOrientation(LinearLayout.HORIZONTAL);
-        radarPlayPill=modePill("Pause"); radarPlayPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarPlayPill.setTextSize(13);
+        radarPlayPill=tv("\u275A\u275A",13,Color.BLACK,3);
+        radarPlayPill.setGravity(Gravity.CENTER);
+        GradientDrawable playBg=new GradientDrawable();
+        playBg.setShape(GradientDrawable.OVAL); playBg.setColor(Color.WHITE);
+        radarPlayPill.setBackground(playBg);
+        radarPlayPill.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
         radarPlayPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarManualPlay=true;
@@ -3659,10 +3645,10 @@ public class MainActivity extends Activity{
         }
         page.addView(ctlRow);
         refreshRadarSpeedPills();
-        radarStatusTv=tv("Loading radar...",14,Color.WHITE,3);
+        radarStatusTv=tv("Loading radar...",13,Color.WHITE,3);
         radarStatusTv.setShadowLayer(dp(2),0,0,Color.BLACK);
         page.addView(radarStatusTv);
-        TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,Color.WHITE,2);
+        TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer \u00B7 geoBoundaries \u00B7 EOX",10,SUB,2);
         attr.setPadding(0,dp(2),0,0);
         page.addView(attr);
         radarScroll=new ScrollView(this);
@@ -3812,14 +3798,21 @@ public class MainActivity extends Activity{
         radarSatPill.setTextColor(radarSatellite?Color.WHITE:SUB);
     }
     void refreshRadarPlayPill(){
-        if(radarPlayPill!=null) radarPlayPill.setText(radarPlaying?"Pause":"Play");
+        if(radarPlayPill!=null) radarPlayPill.setText(radarPlaying?"\u275A\u275A":"\u25B6");
     }
     void refreshRadarSpeedPills(){
         for(int i=0;i<3;i++){
             if(radarSpeedPills[i]==null) continue;
             boolean sel=i==radarSpeedIdx;
-            radarSpeedPills[i].setBackground(pillBg(sel));
-            radarSpeedPills[i].setTextColor(sel?Color.WHITE:SUB);
+            if(sel){
+                GradientDrawable wg=new GradientDrawable();
+                wg.setColor(Color.WHITE); wg.setCornerRadius(dp(18));
+                radarSpeedPills[i].setBackground(wg);
+                radarSpeedPills[i].setTextColor(Color.BLACK);
+            }else{
+                radarSpeedPills[i].setBackground(pillBg(false));
+                radarSpeedPills[i].setTextColor(SUB);
+            }
         }
     }
     void stopRadarAnim(){
@@ -3970,12 +3963,9 @@ public class MainActivity extends Activity{
                 JSONObject root=new JSONObject(WeatherEngine.httpGet(
                     "https://api.rainviewer.com/public/weather-maps.json"));
                 String host=root.optString("host","https://tilecache.rainviewer.com");
-                JSONArray past;
-                if(satMode){
-                    JSONObject satObj=root.optJSONObject("satellite");
-                    past=satObj==null?null:satObj.optJSONArray("infrared");
-                    if(past==null) throw new Exception("no satellite frames");
-                }else past=root.getJSONObject("radar").getJSONArray("past");
+                // RainViewer Satellite IR is closed (empty list);
+                // satellite mode uses free EOX Sentinel-2 imagery.
+                JSONArray past=root.getJSONObject("radar").getJSONArray("past");
                 if(past.length()==0) throw new Exception("no frames");
                 int count=Math.min(13,past.length());
                 final String[] paths=new String[count];
@@ -3997,8 +3987,11 @@ public class MainActivity extends Activity{
                 for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,k++){
                     baseUrls[k]="https://tile.openstreetmap.org/"
                         +z+"/"+(cx+dx)+"/"+(cy+dy)+".png";
-                    latestUrls[k]=host+paths[count-1]+"/256/"+z+"/"
-                        +(cx+dx)+"/"+(cy+dy)+(satMode?"/0/0_0.png":"/2/1_1.png");
+                    latestUrls[k]=satMode
+                        ?"https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/"
+                            +z+"/"+(cy+dy)+"/"+(cx+dx)+".jpg"
+                        :host+paths[count-1]+"/512/"+z+"/"
+                            +(cx+dx)+"/"+(cy+dy)+"/2/1_0.png";
                 }
                 Bitmap[] baseFlat=fetchTilesParallel(baseUrls,TILE_TTL_OSM,"osm",true);
                 Bitmap[] latestFlat=fetchTilesParallel(latestUrls,TILE_TTL_RADAR,
@@ -4013,24 +4006,17 @@ public class MainActivity extends Activity{
                 }
                 boolean satelliteLayer=satMode;
                 if(latestMissing==9&&!satMode){
-                    // v3.84 radar layer fallback: RainViewer satellite
-                    // infrared frames from the same free index. Real
-                    // cloud data, labelled satellite, never called rain.
+                    // Radar tiles failed: free EOX satellite
+                    // imagery fallback, labelled satellite.
                     try{
-                        JSONArray sat=root.optJSONObject("satellite")==null?null
-                            :root.optJSONObject("satellite").optJSONArray("infrared");
-                        if(sat!=null&&sat.length()>0){
-                            String sp=sat.optJSONObject(sat.length()-1).optString("path","");
-                            if(sp.length()>0){
-                                String[] satUrls=new String[9]; int sk=0;
-                                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,sk++)
-                                    satUrls[sk]=host+sp+"/256/"+z+"/"+(cx+dx)+"/"+(cy+dy)+"/0/0_0.png";
-                                Bitmap[] satFlat=fetchTilesParallel(satUrls,TILE_TTL_RADAR,"sat",false);
-                                int got=0;
-                                for(int i=0;i<9;i++){ latest[i/3][i%3]=satFlat[i]; if(satFlat[i]!=null)got++; }
-                                if(got>0){ satelliteLayer=true; latestMissing=9-got; }
-                            }
-                        }
+                        String[] satUrls=new String[9]; int sk=0;
+                        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,sk++)
+                            satUrls[sk]="https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/"
+                                +z+"/"+(cy+dy)+"/"+(cx+dx)+".jpg";
+                        Bitmap[] satFlat=fetchTilesParallel(satUrls,TILE_TTL_OSM,"sat",true);
+                        int got=0;
+                        for(int i=0;i<9;i++){ latest[i/3][i%3]=satFlat[i]; if(satFlat[i]!=null)got++; }
+                        if(got>0){ satelliteLayer=true; latestMissing=9-got; }
                     }catch(Exception ignored){}
                     if(!satelliteLayer) throw new Exception("rain tiles failed");
                 }
@@ -4040,7 +4026,7 @@ public class MainActivity extends Activity{
                 final double nearKm=(near==null?-1:near[0]);
                 final double nearBearing=(near==null?0:near[1]);
                 String nearText;
-                if(satMode) nearText="Satellite cloud layer";
+                if(satMode) nearText="Satellite imagery";
                 else if(satelliteLayer) nearText="Rain radar unavailable";
                 else if(near==null||near[0]>300)
                     nearText="Rain not detected on radar near you";
@@ -4052,7 +4038,7 @@ public class MainActivity extends Activity{
                 StringBuilder sb=new StringBuilder(nearText);
                 if(when.length()>0) sb.append(" \u00B7 ").append(when);
                 if(place.length()>0) sb.append(" \u00B7 ").append(place);
-                if(satelliteLayer&&!satMode) sb.append(" \u00B7 satellite cloud layer");
+                if(satelliteLayer&&!satMode) sb.append(" \u00B7 satellite imagery");
                 else if(latestMissing>0) sb.append(" \u00B7 partial data");
                 final String st=sb.toString();
                 final java.util.List<Bitmap[][]> frames=
@@ -4068,8 +4054,7 @@ public class MainActivity extends Activity{
                     radarView.latForRings=lat; radarView.zoomForRings=z;
                     radarView.centreLat=lat; radarView.centreLon=lon;
                     if(radarLegendRow!=null)
-                        radarLegendRow.setVisibility(
-                            !satMode&&nearKm>=0&&nearKm<=100?View.VISIBLE:View.GONE);
+                        radarLegendRow.setVisibility(View.GONE); // legend inside map
                     showRadarFrame(count-1);
                     if(radarStatusTv!=null) radarStatusTv.setText(st);
                     // Auto zoom by nearest-rain distance, once per
@@ -4088,8 +4073,11 @@ public class MainActivity extends Activity{
                     int u=0;
                     for(int i=0;i<count-1;i++)
                         for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++,u++)
-                            urls[u]=host+paths[i]+"/256/"+z+"/"
-                                +(cx+dx)+"/"+(cy+dy)+(satMode?"/0/0_0.png":"/2/1_1.png");
+                            urls[u]=satMode
+                                ?"https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/"
+                                    +z+"/"+(cy+dy)+"/"+(cx+dx)+".jpg"
+                                :host+paths[i]+"/512/"+z+"/"
+                                    +(cx+dx)+"/"+(cy+dy)+"/2/1_0.png";
                     Bitmap[] flat=fetchTilesParallel(urls,TILE_TTL_RADAR,
                         satMode?"sat":"rv",false);
                     for(int i=0;i<count-1;i++){

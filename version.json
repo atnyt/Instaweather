@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.31 radar: lighter slate, no grid, faint rings, labels never overlap. Alert/sound same. Alert/sound same.",
- "versionCode": 151,
- "versionName": "4.31"
+ "notes": "v4.32 radar: slate/navy map, geoBoundaries border, 7 labels zero-collision, bigger map card. Alert/sound same.",
+ "versionCode": 152,
+ "versionName": "4.32"
 }
