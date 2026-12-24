@@ -3107,7 +3107,7 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF121417); // v4.32 surrounding charcoal
+            cv.drawColor(0xFF181C22); // v4.33 surrounding charcoal
             float tile=Math.max(w,h)/3f;
             float ox=(w-3*tile)/2f, oy=(h-3*tile)/2f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -3117,9 +3117,13 @@ public class MainActivity extends Activity{
             // Matrix maps land to dark slate-grey #1C2026 and
             // blue-dominant water to midnight navy #0E1A2B,
             // killing green/brown tint; roads/labels stay faint.
+            // v4.33 brighter matrix (was too dark, rivers lost):
+            // land -> slate #262D38, water/rivers -> blue
+            // #2B4C6F direction, sea darkened by outside veil
+            // toward #0D2036. No green/brown land tint.
             ColorMatrix cm=new ColorMatrix(new float[]{
-                0.10f,0.05f,-0.06f,0,2, 0.02f,0.10f,0.02f,0,0,
-                -0.08f,0.02f,0.16f,0,20, 0,0,0,1,0});
+                0.107f,0.017f,-0.073f,0,25, -0.163f,0.017f,0.197f,0,38,
+                -0.533f,0.017f,0.567f,0,57, 0,0,0,1,0});
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain: translucent Universal Blue as served, so the
             // legend matches the rendered colours exactly.
@@ -3154,7 +3158,7 @@ public class MainActivity extends Activity{
                         cv.drawCircle(px0,py0,r,ringP);
                         // km labels at split angles so they never
                         // collide with the marker or place labels.
-                        if(zoomForRings==7&&rk==100) cv.drawText("100 km",px0+r*0.25f,py0-r*0.97f,gl);
+                        if(zoomForRings==7&&rk==100) cv.drawText("100 km",px0-r*0.71f-dp(34),py0-r*0.71f,gl); // NW, clear of Mymensingh
                         if(zoomForRings==7&&rk==50) cv.drawText("50 km",px0-r-dp(32),py0+dp(3),gl);
                     }
                 }
@@ -3180,14 +3184,14 @@ public class MainActivity extends Activity{
             }
             bdPath.close();
             Paint veil=new Paint(Paint.ANTI_ALIAS_FLAG);
-            veil.setColor(Color.argb(95,18,20,23)); // #121417 veil
+            veil.setColor(Color.argb(64,0,0,0)); // v4.33 outside veil 0.25, none inside
             Path veilPath=new Path();
             veilPath.setFillType(Path.FillType.EVEN_ODD);
             veilPath.addRect(ox,oy,ox+3*tile,oy+3*tile,Path.Direction.CW);
             veilPath.addPath(bdPath);
             cv.drawPath(veilPath,veil);
             Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
-            bdFill.setColor(Color.argb(120,28,32,38)); // #1C2026 fill
+            bdFill.setColor(Color.argb(28,38,45,56)); // v4.33 low-opacity #262D38 fill, rivers stay visible
             cv.drawPath(bdPath,bdFill);
             // Crossfade only while playing; a paused/scrubbed frame
             // is drawn at fade=1, i.e. the true frame colours.
@@ -3209,30 +3213,31 @@ public class MainActivity extends Activity{
             {
                 Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
                 bdLine.setStyle(Paint.Style.STROKE);
-                bdLine.setStrokeWidth(dpf(1.35f));
+                bdLine.setStrokeWidth(dpf(1.2f));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
                 bdLine.setStrokeCap(Paint.Cap.ROUND);
                 bdLine.setColor(0xFFE6ECF2);
                 cv.drawPath(bdPath,bdLine);
-                // Only 7 labels. Zoom 5: 6 divisions, Munshiganj
-                // hidden. Zoom 6/7: all 7. Spec directions first,
+                // Only 9 labels (8 divisions + Munshiganj, no Cumilla).
+                // Zoom 5: divisions, Munshiganj hidden. Zoom 6/7: all 9. Spec directions first,
                 // then fallbacks; a candidate is rejected if its
                 // rect touches another label, the pin, km labels,
                 // or any border segment (zero collision).
                 // Dhaka/Munshiganj placed first (priority)
                 String[] names={"Dhaka","Munshiganj","Rangpur","Rajshahi",
-                    "Sylhet","Khulna","Chattogram"};
+                    "Mymensingh","Sylhet","Khulna","Barishal","Chattogram"};
                 double[][] pts={{23.81,90.41},{23.54,90.53},{25.74,89.24},
-                    {24.37,88.60},{24.90,91.87},{22.82,89.55},{22.36,91.78}};
+                    {24.37,88.60},{24.75,90.42},{24.90,91.87},{22.82,89.55},
+                    {22.70,90.36},{22.36,91.78}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
                 lp.setColor(0xFFE6ECF2);
-                lp.setTextSize(dpf(zoomForRings==7?12.5f:11.5f));
+                lp.setTextSize(dpf(zoomForRings==7?12f:11f));
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 Paint halo=new Paint(lp);
                 halo.setStyle(Paint.Style.STROKE);
                 halo.setStrokeWidth(dpf(2.5f));
                 halo.setStrokeJoin(Paint.Join.ROUND);
-                halo.setColor(Color.argb(230,10,14,20));
+                halo.setColor(Color.argb(235,8,12,18));
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ldot.setColor(0xFFE6ECF2);
                 float[][] rects=new float[names.length+3][4]; int dn=0;
@@ -3240,8 +3245,8 @@ public class MainActivity extends Activity{
                 if(zoomForRings==7){
                     float r50=(float)(50/kmppB*fB), r100=(float)(100/kmppB*fB);
                     rects[dn++]=new float[]{px-r50-dp(34),py-dp(7),px-r50,py+dp(5)};
-                    rects[dn++]=new float[]{px+r100*0.25f-dp(2),py-r100*0.97f-dp(10),
-                        px+r100*0.25f+dp(36),py-r100*0.97f+dp(2)};
+                    rects[dn++]=new float[]{px-r100*0.71f-dp(36),py-r100*0.71f-dp(10),
+                        px-r100*0.71f,py-r100*0.71f+dp(2)};
                 }
                 for(int i=0;i<names.length;i++){
                     if(zoomForRings==5&&i==1) continue; // Munshiganj hidden z5
@@ -3250,48 +3255,29 @@ public class MainActivity extends Activity{
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
                     if(lx<dp(4)||lx>w-dp(4)||ly<dp(30)||ly>h-dp(24)) continue;
                     float tw=lp.measureText(names[i]);
-                    float th=dpf(zoomForRings==7?12.5f:11.5f);
+                    float th=dpf(zoomForRings==7?12f:11f);
                     // spec direction first per city
                     float[][] cand;
                     switch(i){
                         case 0: cand=new float[][]{{lx-tw/2f,ly-dp(6)},
                             {lx-tw/2f,ly-dp(16)},{lx+dp(6),ly-dp(6)}}; break;
-                        case 1: cand=new float[][]{{lx-tw/2f-dp(6),ly+dp(16)},
-                            {lx-tw/2f-dp(10),ly+dp(26)},{lx+dp(8),ly+dp(14)}}; break;
-                        case 2: cand=new float[][]{{lx-tw/2f+dp(4),ly+dp(15)},
-                            {lx+dp(5),ly+dp(13)},{lx-tw/2f,ly+dp(24)}}; break;
+                        case 1: cand=new float[][]{{lx-tw/2f-dp(6),ly+dp(18)},
+                            {lx-tw/2f-dp(10),ly+dp(28)},{lx+dp(8),ly+dp(16)}}; break;
+                        case 2: cand=new float[][]{{lx-tw/2f,ly+dp(15)},
+                            {lx-tw/2f+dp(6),ly+dp(15)},{lx+dp(5),ly+dp(13)}}; break;
                         case 3: cand=new float[][]{{lx+dp(5),ly+dp(4)},
-                            {lx+dp(5),ly+dp(15)},{lx-tw/2f+dp(8),ly-dp(6)}}; break;
-                        case 4: cand=new float[][]{{lx-tw-dp(2),ly+dp(15)},
+                            {lx+dp(5),ly+dp(15)},{lx+dp(8),ly-dp(6)}}; break;
+                        case 4: cand=new float[][]{{lx-tw/2f,ly-dp(7)},
+                            {lx-tw/2f-dp(10),ly-dp(7)},{lx-tw/2f,ly+dp(16)}}; break;
+                        case 5: cand=new float[][]{{lx-tw-dp(2),ly+dp(15)},
                             {lx-tw/2f-dp(6),ly+dp(16)},{lx-tw-dp(5),ly+dp(4)}}; break;
-                        case 5: cand=new float[][]{{lx-tw/2f-dp(4),ly-dp(6)},
-                            {lx-tw-dp(5),ly-dp(4)},{lx-tw/2f,ly-dp(16)}}; break;
-                        default: cand=new float[][]{{lx-tw-dp(5),ly+dp(4)},
-                            {lx-tw-dp(14),ly+dp(4)},{lx-tw-dp(5),ly-dp(8)},
-                            {lx-tw-dp(20),ly-dp(10)},{lx-tw/2f-dp(16),ly+dp(18)}}; break;
-                    }
-                    if(zoomForRings==6){
-                        switch(i){
-                            case 1: cand=new float[][]{{lx+dp(10),ly+dp(18)}}; break;
-                            case 2: cand=new float[][]{{lx-tw/2f,ly-dp(10)}}; break;
-                            case 3: cand=new float[][]{{lx-tw-dp(6),ly+dp(4)}}; break;
-                            case 4: cand=new float[][]{{lx+dp(6),ly-dp(6)}}; break;
-                            case 5: cand=new float[][]{{lx-tw-dp(6),ly+dp(6)}}; break;
-                            case 6: cand=new float[][]{{lx-tw-dp(8),ly+dp(22)}}; break;
-                            default: break;
-                        }
-                    }
-                    if(zoomForRings==5){
-                        // atlas style: labels outside the small
-                        // country shape, near their own dot
-                        switch(i){
-                            case 0: cand=new float[][]{{lx+dp(8),ly-dp(10)}}; break;
-                            case 2: cand=new float[][]{{lx-tw/2f,ly-dp(8)}}; break;
-                            case 3: cand=new float[][]{{lx-tw-dp(6),ly+dp(4)}}; break;
-                            case 4: cand=new float[][]{{lx+dp(8),ly+dp(4)}}; break;
-                            case 5: cand=new float[][]{{lx-tw-dp(6),ly+dp(12)}}; break;
-                            default: cand=new float[][]{{lx-dp(4),ly+dp(16)}}; break;
-                        }
+                        case 6: cand=new float[][]{{lx-tw/2f-dp(6),ly-dp(6)},
+                            {lx-tw-dp(5),ly-dp(4)},{lx-tw/2f-dp(6),ly-dp(16)}}; break;
+                        case 7: cand=new float[][]{{lx+dp(5),ly-dp(6)},
+                            {lx-tw/2f+dp(8),ly-dp(7)},{lx+dp(5),ly+dp(15)}}; break;
+                        default: cand=new float[][]{{lx+dp(8),ly+dp(16)},
+                            {lx-tw/2f,ly+dp(30)},{lx+dp(8),ly+dp(4)},
+                            {lx-tw-dp(8),ly+dp(26)}}; break;
                     }
                     float bx=0,by=0; boolean placed=false;
                     // spec candidates first, then a search grid
@@ -3309,7 +3295,7 @@ public class MainActivity extends Activity{
                             float db=(b[0]-sx0)*(b[0]-sx0)+(b[1]-sy0)*(b[1]-sy0);
                             return Float.compare(da,db); }});
                     for(float[] c:all){
-                        if(Math.hypot(c[0]-sx0,c[1]-sy0)>dp(42)) continue;
+                        if(Math.hypot(c[0]-sx0,c[1]-sy0)>dp(58)) continue;
                         float tx=c[0], ty=c[1];
                         if(tx<dp(3)||tx+tw>w-dp(3)||ty-th<dp(26)||ty>h-dp(20)) continue;
                         boolean hit=false;
@@ -3331,8 +3317,11 @@ public class MainActivity extends Activity{
                         }
                         if(!hit){ bx=tx; by=ty; placed=true; break; }
                     }
-                    if(!placed){ // fallback: spec spot with halo,
-                        // never hide a required label or misplace it
+                    if(!placed){
+                        // Zoom 5: hide low-priority Mymensingh/
+                        // Barishal rather than collide; the six
+                        // divisions always stay (halo fallback).
+                        if(zoomForRings==5&&(i==4||i==7)) continue;
                         bx=Math.max(dp(3),Math.min(w-tw-dp(3),cand[0][0]));
                         by=cand[0][1];
                     }
@@ -3553,7 +3542,7 @@ public class MainActivity extends Activity{
         // Recenter / Satellite / Fullscreen.
         LinearLayout row2=new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        TextView recenterPill=modePill("Recenter"); recenterPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); recenterPill.setTextSize(13);
+        TextView recenterPill=modePill("Recenter"); recenterPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); recenterPill.setTextSize(13); recenterPill.setBackground(pillBg(false)); recenterPill.setTextColor(Color.WHITE);
         recenterPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 if(radarView!=null){ radarView.viewScale=1f;
@@ -3615,7 +3604,7 @@ public class MainActivity extends Activity{
         LinearLayout ctlRow=new LinearLayout(this);
         ctlRow.setGravity(Gravity.CENTER_VERTICAL);
         ctlRow.setOrientation(LinearLayout.HORIZONTAL);
-        radarPlayPill=tv("\u275A\u275A",13,Color.BLACK,3);
+        radarPlayPill=tv("",13,Color.BLACK,3);
         radarPlayPill.setGravity(Gravity.CENTER);
         GradientDrawable playBg=new GradientDrawable();
         playBg.setShape(GradientDrawable.OVAL); playBg.setColor(Color.WHITE);
@@ -3798,7 +3787,34 @@ public class MainActivity extends Activity{
         radarSatPill.setTextColor(radarSatellite?Color.WHITE:SUB);
     }
     void refreshRadarPlayPill(){
-        if(radarPlayPill!=null) radarPlayPill.setText(radarPlaying?"\u275A\u275A":"\u25B6");
+        if(radarPlayPill==null) return;
+        // v4.33 black vector Play triangle / Pause bars, no emoji.
+        final boolean playing=radarPlaying;
+        android.graphics.drawable.Drawable icon=
+            new android.graphics.drawable.Drawable(){
+            public void draw(Canvas cv){
+                Paint ip=new Paint(Paint.ANTI_ALIAS_FLAG);
+                ip.setColor(Color.BLACK);
+                Rect b=getBounds();
+                float cx=b.centerX(), cy=b.centerY(), u=dp(1);
+                if(playing){
+                    cv.drawRect(cx-7*u,cy-8*u,cx-2*u,cy+8*u,ip);
+                    cv.drawRect(cx+2*u,cy-8*u,cx+7*u,cy+8*u,ip);
+                }else{
+                    Path tri=new Path();
+                    tri.moveTo(cx-5*u,cy-9*u);
+                    tri.lineTo(cx-5*u,cy+9*u);
+                    tri.lineTo(cx+9*u,cy);
+                    tri.close();
+                    cv.drawPath(tri,ip);
+                }
+            }
+            public void setAlpha(int a){}
+            public void setColorFilter(ColorFilter cf){}
+            public int getOpacity(){ return PixelFormat.TRANSLUCENT; }
+        };
+        radarPlayPill.setText("");
+        radarPlayPill.setForeground(icon);
     }
     void refreshRadarSpeedPills(){
         for(int i=0;i<3;i++){
