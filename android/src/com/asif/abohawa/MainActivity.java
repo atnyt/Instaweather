@@ -3343,7 +3343,7 @@ public class MainActivity extends Activity{
                     {22.70,90.36},{22.36,91.78}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
                 lp.setColor(0xFFE6ECF2);
-                lp.setTextSize(dpf(zoomForRings==7?12f:11f));
+                lp.setTextSize(dpf(zoomForRings==7?12f:zoomForRings==6?9.5f:11f)); // v4.45 Zoom 6 smaller readable font
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 Paint halo=new Paint(lp);
                 halo.setStyle(Paint.Style.STROKE);
@@ -3367,7 +3367,7 @@ public class MainActivity extends Activity{
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
                     if(lx<dp(4)||lx>w-dp(4)||ly<dp(30)||ly>h-dp(24)) continue;
                     float tw=lp.measureText(names[i]);
-                    float th=dpf(zoomForRings==7?12f:11f);
+                    float th=dpf(zoomForRings==7?12f:zoomForRings==6?9.5f:11f);
                     // spec direction first per city
                     float[][] cand;
                     switch(i){
@@ -3396,8 +3396,8 @@ public class MainActivity extends Activity{
                         switch(i){
                             case 0: cand=new float[][]{{lx-tw-dp(5),ly-dp(6)}}; break;
                             case 2: cand=new float[][]{{lx-tw/2f,ly-dp(7)}}; break;
-                            case 3: cand=new float[][]{{lx-tw-dp(5),ly+dp(4)}}; break;
-                            case 4: cand=new float[][]{{lx-tw-dp(5),ly+dp(15)}}; break; // v4.44 Mymensingh below-left, clear of Sylhet
+                            case 3: cand=new float[][]{{lx-tw/2f,ly-dp(7)}}; break; // v4.45 Rajshahi above dot, clear of Mymensingh
+                            case 4: cand=new float[][]{{lx-tw/2f,ly+dp(15)}}; break; // v4.45 Mymensingh centred below dot, clear of Rajshahi/Dhaka/Sylhet
                             case 5: cand=new float[][]{{lx+dp(5),ly+dp(4)}}; break; // v4.44 Sylhet right of dot
                             case 6: cand=new float[][]{{lx-tw-dp(5),ly+dp(12)}}; break;
                             case 7: cand=new float[][]{{lx+dp(5),ly+dp(15)}}; break;

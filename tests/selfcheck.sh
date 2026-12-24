@@ -913,7 +913,7 @@ grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { ec
 echo "PASS v4.24 radar fixes kept"
 # v4.25 radar theme revert regressions
 grep -qF 'v4.32 spec colours' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 theme revert (superseded v4.27 premium earth)"; exit 1; }
-grep -qF 'zoomForRings==7?12f:11f' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 bold place labels"; exit 1; }
+grep -qF 'zoomForRings==6?9.5f:11f' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 bold place labels"; exit 1; }
 grep -qF 'radarStatusTv=tv("Loading radar...",13,Color.WHITE,3)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 bold status"; exit 1; }
 grep -qF 'Only 9 labels' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 label offsets kept"; exit 1; }
 grep -qF 'nearKm>=0&&nearKm<=300' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 trend gate kept"; exit 1; }
@@ -934,7 +934,7 @@ grep -qF 'zero collision' android/src/com/asif/abohawa/MainActivity.java || { ec
 echo "PASS v4.29 radar border fix"
 # v4.30 Gemini-pic match regressions
 grep -qF 'zero collision' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.30 centred labels"; exit 1; }
-grep -qF 'zoomForRings==7?12f:11f' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.30 label size"; exit 1; }
+grep -qF 'zoomForRings==6?9.5f:11f' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.30 label size"; exit 1; }
 grep -qF 'py0-r*0.71f' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.30 100km clear of border"; exit 1; }
 grep -qF '0.107f,0.017f,-0.073f,0,25' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.30 desaturated slate"; exit 1; }
 echo "PASS v4.30 radar Gemini-pic match"
@@ -1083,10 +1083,16 @@ done
 echo "PASS v4.43 zoom6 fixed labels present"
 
 # Zoom6 Mymensingh/Sylhet v4.44
-for pat in 'v4.44 Mymensingh below-left' 'case 4: cand=new float[][]{{lx-tw-dp(5),ly+dp(15)}}' 'v4.44 Sylhet right of dot'; do
+for pat in 'v4.45 Rajshahi above dot' 'v4.45 Mymensingh centred below dot' 'v4.44 Sylhet right of dot'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.44 zoom6: $pat"; exit 1; }
 done
 echo "PASS v4.44 zoom6 Mymensingh Sylhet present"
+
+# Zoom6 smaller font v4.45
+for pat in 'v4.45 Zoom 6 smaller readable font' 'v4.45 Rajshahi above dot' 'zoomForRings==6?9.5f'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.45 zoom6: $pat"; exit 1; }
+done
+echo "PASS v4.45 zoom6 smaller labels present"
 
 echo ALL_SELFCHECKS_OK
 

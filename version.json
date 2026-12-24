@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.44 Zoom 6 Mymensingh/Sylhet label collision fix. Alert/sound same.",
- "versionCode": 164,
- "versionName": "4.44"
+ "notes": "v4.45 Zoom 6 smaller labels, Rajshahi/Mymensingh/Dhaka collision fix. Alert/sound same.",
+ "versionCode": 165,
+ "versionName": "4.45"
 }
