@@ -1083,7 +1083,7 @@ done
 echo "PASS v4.43 zoom6 fixed labels present"
 
 # Zoom6 Mymensingh/Sylhet v4.44
-for pat in 'v4.45 Rajshahi above dot' 'v4.45 Mymensingh centred below dot' 'v4.44 Sylhet right of dot'; do
+for pat in 'v4.45 Rajshahi above dot' 'v4.46 Mymensingh centred above dot' 'v4.44 Sylhet right of dot'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.44 zoom6: $pat"; exit 1; }
 done
 echo "PASS v4.44 zoom6 Mymensingh Sylhet present"
@@ -1093,6 +1093,12 @@ for pat in 'v4.45 Zoom 6 smaller readable font' 'v4.45 Rajshahi above dot' 'zoom
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.45 zoom6: $pat"; exit 1; }
 done
 echo "PASS v4.45 zoom6 smaller labels present"
+
+# Zoom6 Mymensingh above dot v4.46
+for pat in 'v4.46 Mymensingh centred above dot' 'case 4: cand=new float[][]{{lx-tw/2f,ly-dp(7)}}'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.46 zoom6: $pat"; exit 1; }
+done
+echo "PASS v4.46 zoom6 Mymensingh above dot present"
 
 echo ALL_SELFCHECKS_OK
 
