@@ -1039,4 +1039,13 @@ grep -qF 'rainPx>=8' android/src/com/asif/abohawa/MainActivity.java \
   || { echo "FAIL v4.37 tap cluster missing"; exit 1; }
 echo "PASS v4.37 radar false-echo wiring present"
 
+# Daily detail v4.38: tap day -> full day from hourlyAll.
+for pat in 'openDayDetail' 'DayGraphView' 'Tap a day for full-day detail'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v4.38 daily detail: $pat"; exit 1; }
+done
+grep -qF 'ui.put("hourlyAll",ua)' android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL v4.38 hourlyAll missing"; exit 1; }
+echo "PASS v4.38 daily detail wiring present"
+
 echo ALL_SELFCHECKS_OK

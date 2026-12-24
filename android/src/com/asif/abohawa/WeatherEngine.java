@@ -2984,6 +2984,34 @@ public class WeatherEngine {
                 uh.put(o);
             }
             ui.put("hourly",uh);
+            // v4.38 daily detail: full 7-day hourly (real Open-Meteo
+            // fields already fetched) so any day click shows its
+            // whole day, not only the next 24 hours.
+            JSONArray hWind=hourly.optJSONArray("wind_speed_10m");
+            JSONArray hWdir=hourly.optJSONArray("wind_direction_10m");
+            JSONArray hFeels=hourly.optJSONArray("apparent_temperature");
+            JSONArray ua=new JSONArray();
+            for(int i=0;i<hTime.length();i++){
+                JSONObject o=new JSONObject();
+                o.put("time",hTime.optString(i,""));
+                if(i<hTemp.length()&&!hTemp.isNull(i))o.put("temp",hTemp.optDouble(i));
+                if(i<hProb.length()&&!hProb.isNull(i))o.put("prob",hProb.optInt(i));
+                if(i<hPrec.length()&&!hPrec.isNull(i))o.put("prec",hPrec.optDouble(i));
+                int hc=(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,3):3;
+                JSONArray hCl=hourly.optJSONArray("cloud_cover");
+                if(hCl!=null&&i<hCl.length()&&!hCl.isNull(i))hc=cloudCode(hc,hCl.optDouble(i,-1));
+                o.put("code",hc);
+                if(hHum!=null&&i<hHum.length()&&!hHum.isNull(i))o.put("hum",hHum.optDouble(i));
+                if(hWind!=null&&i<hWind.length()&&!hWind.isNull(i))o.put("wind",hWind.optDouble(i));
+                if(hWdir!=null&&i<hWdir.length()&&!hWdir.isNull(i))o.put("wdir",hWdir.optDouble(i));
+                if(i<hGust.length()&&!hGust.isNull(i))o.put("gust",hGust.optDouble(i));
+                if(hUv!=null&&i<hUv.length()&&!hUv.isNull(i))o.put("uv",hUv.optDouble(i));
+                if(hFeels!=null&&i<hFeels.length()&&!hFeels.isNull(i))o.put("feels",hFeels.optDouble(i));
+                int ad=hDay!=null&&i<hDay.length()&&!hDay.isNull(i)?hDay.optInt(i,1):1;
+                o.put("isDay",effectiveIsDay(parseIsoMs(hTime.optString(i,""))+30*60*1000L,ad,ddTime,ddSun,ddSet));
+                ua.put(o);
+            }
+            ui.put("hourlyAll",ua);
             if(hUv!=null&&idx<hUv.length()&&!hUv.isNull(idx)) ui.put("uv",hUv.optDouble(idx,-1));
             if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)) ui.put("visibility",hVis.optDouble(idx,-1));
             if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.optDouble(idx,0));
@@ -2998,6 +3026,7 @@ public class WeatherEngine {
             JSONArray dUv=daily.optJSONArray("uv_index_max");
             JSONArray dRain=daily.optJSONArray("precipitation_sum");
             JSONArray dProb=daily.optJSONArray("precipitation_probability_max");
+            JSONArray dGust=daily.optJSONArray("wind_gusts_10m_max");
             for(int i=0;i<dTime.length();i++){
                 JSONObject o=new JSONObject();
                 o.put("date",dTime.optString(i,""));
@@ -3008,6 +3037,7 @@ public class WeatherEngine {
                 if(dUv!=null&&i<dUv.length()&&!dUv.isNull(i))o.put("uvMax",dUv.optDouble(i,0));
                 if(dRain!=null&&i<dRain.length()&&!dRain.isNull(i))o.put("rainSum",dRain.optDouble(i,0));
                 if(dProb!=null&&i<dProb.length()&&!dProb.isNull(i))o.put("probMax",dProb.optInt(i,0));
+                if(dGust!=null&&i<dGust.length()&&!dGust.isNull(i))o.put("gustMax",dGust.optDouble(i,0));
                 ud.put(o);
             }
             ui.put("daily",ud);

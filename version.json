@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.37 radar false-echo fix: tiny clutter echo no longer triggers auto Play or nearest-rain. Alert/sound same.",
- "versionCode": 157,
- "versionName": "4.37"
+ "notes": "v4.38 daily detail: tap any day for full-day hourly graph, rain, wind, humidity, UV, sunrise/sunset. Alert/sound same.",
+ "versionCode": 158,
+ "versionName": "4.38"
 }

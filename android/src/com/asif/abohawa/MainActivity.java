@@ -39,7 +39,8 @@ public class MainActivity extends Activity{
     LinearLayout menuPanel;
     TextView bgInfoTv;
     View menuScrim;
-    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll, soundScroll;
+    ScrollView menuScroll, searchScroll, salatScroll, settingsScroll, testScroll, selfTestScroll, safeScroll, radarScroll, hostScroll, channelScroll, pendingScroll, listenerScroll, soundScroll, dayScroll;
+    LinearLayout dayBody;
     // Back navigation stack: one step at a time to homepage
     // (subpage -> Test -> Settings -> menu -> home), never
     // one click straight home from a deep page.
@@ -391,6 +392,7 @@ public class MainActivity extends Activity{
         setContentView(frame);
         buildMenu();
         buildSearch();
+        buildDayPanel();
 
         refreshUi();
         NetJobService.schedule(this); // arm net-return job if offline
@@ -737,7 +739,7 @@ public class MainActivity extends Activity{
         ScrollView[] all={menuScroll,settingsScroll,testScroll,
             selfTestScroll,safeScroll,hostScroll,channelScroll,
             pendingScroll,listenerScroll,soundScroll,salatScroll,radarScroll,
-            searchScroll};
+            searchScroll,dayScroll};
         for(ScrollView p:all)
             if(p!=null&&p.getVisibility()==View.VISIBLE) return p;
         return null;
@@ -749,7 +751,7 @@ public class MainActivity extends Activity{
         ScrollView[] all={menuScroll,settingsScroll,testScroll,
             selfTestScroll,safeScroll,hostScroll,channelScroll,
             pendingScroll,listenerScroll,soundScroll,salatScroll,radarScroll,
-            searchScroll};
+            searchScroll,dayScroll};
         for(ScrollView p:all) if(p!=null) p.setVisibility(View.GONE);
         if(menuScrim!=null) menuScrim.setVisibility(View.GONE);
         try{
@@ -5125,7 +5127,7 @@ public class MainActivity extends Activity{
         if(hourly!=null&&hourly.length()>0) content.addView(hourlyCard(hourly,daily));
 
         // Multi-day forecast
-        if(daily!=null&&daily.length()>0) content.addView(dailyCard(daily,isDay));
+        if(daily!=null&&daily.length()>0) content.addView(dailyCard(daily,isDay,ui));
 
         // AQI / UV / Wind / Humidity row
         double uv=ui.optDouble("uv",-1);
@@ -5415,9 +5417,11 @@ public class MainActivity extends Activity{
         col.addView(tt);
         return col;
     }
-    View dailyCard(JSONArray daily,int todayIsDay){
+    View dailyCard(final JSONArray daily,int todayIsDay,final JSONObject ui){
         LinearLayout c=card();
         c.addView(tv("Multi-day forecast",20,Color.WHITE,3));
+        TextView tapHint=tv("Tap a day for full-day detail",12,MUTED,1);
+        tapHint.setPadding(0,dp(2),0,0); c.addView(tapHint);
         HorizontalScrollView hs=new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout strip=new LinearLayout(this);
@@ -5477,11 +5481,232 @@ public class MainActivity extends Activity{
             TextView hi=tv("  "+Math.round(o.optDouble("max",0))+"\u00B0",14,Color.WHITE,3);
             loHi.addView(hi);
             col.addView(loHi);
+            final JSONObject dayObj=o; final int dayIdx=i;
+            col.setClickable(true);
+            col.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+                openDayDetail(ui,daily,dayObj,dayIdx);
+            }});
             strip.addView(col);
         }
         hs.addView(strip);
         c.addView(hs);
         return c;
+    }
+
+    // ---- v4.38 daily detail: tap any day -> full day, Google-style
+    // in pure black premium. Real stored hourlyAll data only.
+    void buildDayPanel(){
+        dayScroll=new ScrollView(this);
+        dayScroll.setFillViewport(true);
+        dayScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        dayScroll.setBackgroundColor(BLACK);
+        dayScroll.setVerticalScrollBarEnabled(false);
+        dayBody=new LinearLayout(this);
+        dayBody.setOrientation(LinearLayout.VERTICAL);
+        dayBody.setBackgroundColor(BLACK);
+        dayBody.setPadding(dp(14),statusBarH()+dp(4),dp(14),dp(28));
+        dayScroll.addView(dayBody,new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        dayScroll.setVisibility(View.GONE);
+        frame.addView(dayScroll,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+    String fullDateLabel(String date){
+        try{
+            SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+            return new SimpleDateFormat("EEEE, d MMMM",Locale.ENGLISH).format(in.parse(date));
+        }catch(Exception e){ return date; }
+    }
+    void openDayDetail(JSONObject ui,JSONArray daily,JSONObject day,int dayIdx){
+        if(dayScroll==null) buildDayPanel();
+        dayBody.removeAllViews();
+        String date=day.optString("date","");
+        // header: back + day name
+        LinearLayout head=new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0,dp(10),0,dp(4));
+        TextView back=tv("<  "+dayLabel(date,dayIdx),20,Color.WHITE,3);
+        back.setClickable(true); back.setPadding(0,dp(6),dp(16),dp(6));
+        back.setOnClickListener(new View.OnClickListener(){public void onClick(View v){ backOneStep(); }});
+        head.addView(back);
+        dayBody.addView(head);
+        TextView sub=tv(fullDateLabel(date)+"  \u00B7  "+ui.optString("place",""),13,MUTED,1);
+        dayBody.addView(sub);
+        // hours of this date
+        JSONArray all=ui.optJSONArray("hourlyAll");
+        if(all==null) all=ui.optJSONArray("hourly");
+        java.util.List<JSONObject> hours=new java.util.ArrayList<>();
+        if(all!=null) for(int i=0;i<all.length();i++){
+            JSONObject h=all.optJSONObject(i);
+            if(h!=null&&h.optString("time","").startsWith(date)) hours.add(h);
+        }
+        // summary card
+        LinearLayout sum=card();
+        LinearLayout sumRow=new LinearLayout(this);
+        sumRow.setOrientation(LinearLayout.HORIZONTAL);
+        sumRow.setGravity(Gravity.CENTER_VERTICAL);
+        PremiumViews.IconView iv=new PremiumViews.IconView(this);
+        iv.set(day.optInt("code",1),1);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));
+        sumRow.addView(iv);
+        LinearLayout sumTxt=new LinearLayout(this);
+        sumTxt.setOrientation(LinearLayout.VERTICAL);
+        sumTxt.setPadding(dp(12),0,0,0);
+        sumTxt.addView(tv(shortCond(day.optInt("code",1)),22,Color.WHITE,3));
+        sumTxt.addView(tv("H "+Math.round(day.optDouble("max",0))+"\u00B0   L "
+            +Math.round(day.optDouble("min",0))+"\u00B0",15,MUTED,1));
+        sumRow.addView(sumTxt);
+        sum.addView(sumRow);
+        StringBuilder sb=new StringBuilder();
+        if(day.has("probMax")) sb.append("Rain chance up to ").append(day.optInt("probMax",0)).append("%");
+        if(day.has("rainSum")){ if(sb.length()>0)sb.append("  \u00B7  ");
+            sb.append(String.format(Locale.ENGLISH,"%.1f mm rain",day.optDouble("rainSum",0))); }
+        if(sb.length()>0){ TextView rt=tv(sb.toString(),14,Color.WHITE,2);
+            rt.setPadding(0,dp(10),0,0); sum.addView(rt); }
+        dayBody.addView(sum);
+        if(hours.isEmpty()){
+            TextView none=tv("Hourly detail for this day is not stored yet. Pull down to refresh, then tap the day again.",14,MUTED,1);
+            none.setPadding(dp(4),dp(16),dp(4),dp(16));
+            dayBody.addView(none);
+        }else{
+            // hourly temp + rain graph, morning to night
+            LinearLayout gc=card();
+            gc.addView(tv("Hour by hour",18,Color.WHITE,3));
+            TextView gl=tv("Temperature line \u00B7 rain chance bars",12,MUTED,1);
+            gl.setPadding(0,dp(2),0,dp(6)); gc.addView(gl);
+            DayGraphView graph=new DayGraphView(this,hours);
+            graph.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(170)));
+            gc.addView(graph);
+            dayBody.addView(gc);
+            // hourly rows
+            LinearLayout hc=card();
+            hc.addView(tv("All hours",18,Color.WHITE,3));
+            for(JSONObject h:hours){
+                LinearLayout row=new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0,dp(7),0,dp(7));
+                TextView t1=tv(fmtTime(h.optString("time","")),13,MUTED,2);
+                t1.setLayoutParams(new LinearLayout.LayoutParams(dp(74),ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.addView(t1);
+                PremiumViews.IconView hiv=new PremiumViews.IconView(this);
+                hiv.set(h.optInt("code",1),h.optInt("isDay",1));
+                hiv.setLayoutParams(new LinearLayout.LayoutParams(dp(26),dp(26)));
+                row.addView(hiv);
+                TextView t2=tv(h.has("temp")?Math.round(h.optDouble("temp",0))+"\u00B0":"--",15,Color.WHITE,3);
+                t2.setPadding(dp(8),0,0,0);
+                t2.setLayoutParams(new LinearLayout.LayoutParams(dp(48),ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.addView(t2);
+                String rain=h.has("prob")?h.optInt("prob",0)+"%":"--";
+                if(h.has("prec")&&h.optDouble("prec",0)>0)
+                    rain+=" \u00B7 "+String.format(Locale.ENGLISH,"%.1f mm",h.optDouble("prec",0));
+                TextView t3=tv(rain,13,0xFF9FD8FF,1);
+                t3.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                row.addView(t3);
+                String wh="";
+                if(h.has("wind")) wh+=Math.round(h.optDouble("wind",0))+" km/h";
+                if(h.has("hum")) wh+=(wh.length()>0?"  \u00B7  ":"")+Math.round(h.optDouble("hum",0))+"%";
+                TextView t4=tv(wh,12,SUB,1); t4.setGravity(Gravity.RIGHT);
+                row.addView(t4);
+                hc.addView(row);
+                View div=new View(this);
+                div.setBackgroundColor(Color.argb(22,255,255,255));
+                div.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,dp(1)/2)));
+                hc.addView(div);
+            }
+            dayBody.addView(hc);
+        }
+        // details: wind/gust, humidity range, UV, sunrise/sunset
+        double humMin=999,humMax=-1,windMax=-1;
+        for(JSONObject h:hours){
+            if(h.has("hum")){ humMin=Math.min(humMin,h.optDouble("hum",0)); humMax=Math.max(humMax,h.optDouble("hum",0)); }
+            if(h.has("wind")) windMax=Math.max(windMax,h.optDouble("wind",0));
+        }
+        dayBody.addView(rowOf(
+            detailCard("Wind",windMax>=0?Math.round(windMax)+" km/h":"--",
+                day.has("gustMax")?"Gusts up to "+Math.round(day.optDouble("gustMax",0))+" km/h":"",false),
+            detailCard("Humidity",humMax>=0?Math.round(humMin)+"\u2013"+Math.round(humMax)+"%":"--","Through the day",false)));
+        dayBody.addView(rowOf(
+            detailCard("UV",day.has("uvMax")?String.valueOf(Math.round(day.optDouble("uvMax",0))):"--",
+                day.has("uvMax")?uvLevel(day.optDouble("uvMax",0))+" at peak":"",false),
+            detailCard("Rain",day.has("rainSum")?String.format(Locale.ENGLISH,"%.1f mm",day.optDouble("rainSum",0)):"--",
+                day.has("probMax")?"Chance up to "+day.optInt("probMax",0)+"%":"",false)));
+        LinearLayout sc=card();
+        sc.addView(label("Sun"));
+        LinearLayout sr=new LinearLayout(this);
+        sr.setOrientation(LinearLayout.HORIZONTAL);
+        sr.setPadding(0,dp(8),0,0);
+        TextView rise=tv("Sunrise  "+fmtTime(day.optString("sunrise","")),16,Color.WHITE,2);
+        rise.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        sr.addView(rise);
+        TextView set=tv("Sunset  "+fmtTime(day.optString("sunset","")),16,Color.WHITE,2);
+        set.setGravity(Gravity.RIGHT);
+        set.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        sr.addView(set);
+        sc.addView(sr);
+        dayBody.addView(sc);
+        dayScroll.scrollTo(0,0);
+        showPanel(dayScroll);
+    }
+    class DayGraphView extends View{
+        final java.util.List<JSONObject> hours;
+        DayGraphView(android.content.Context c,java.util.List<JSONObject> h){ super(c); hours=h; }
+        protected void onDraw(Canvas cv){
+            super.onDraw(cv);
+            int w=getWidth(),hgt=getHeight();
+            if(w<=0||hours.isEmpty()) return;
+            float padL=dpf(6),padR=dpf(6),padT=dpf(22),padB=dpf(24);
+            double tMin=999,tMax=-999;
+            for(JSONObject o:hours) if(o.has("temp")){
+                tMin=Math.min(tMin,o.optDouble("temp",0)); tMax=Math.max(tMax,o.optDouble("temp",0)); }
+            if(tMax<=tMin){ tMax=tMin+1; }
+            tMin-=1; tMax+=1;
+            Paint bar=new Paint(Paint.ANTI_ALIAS_FLAG); bar.setColor(0xFF2E6DA8);
+            Paint line=new Paint(Paint.ANTI_ALIAS_FLAG); line.setColor(Color.WHITE);
+            line.setStrokeWidth(dpf(2.2f)); line.setStyle(Paint.Style.STROKE);
+            line.setStrokeJoin(Paint.Join.ROUND); line.setStrokeCap(Paint.Cap.ROUND);
+            Paint dot=new Paint(Paint.ANTI_ALIAS_FLAG); dot.setColor(Color.WHITE);
+            Paint txt=new Paint(Paint.ANTI_ALIAS_FLAG); txt.setColor(MUTED);
+            txt.setTextSize(dpf(10)); txt.setTextAlign(Paint.Align.CENTER);
+            Paint ttxt=new Paint(Paint.ANTI_ALIAS_FLAG); ttxt.setColor(Color.WHITE);
+            ttxt.setTextSize(dpf(10.5f)); ttxt.setTextAlign(Paint.Align.CENTER);
+            ttxt.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            float step=(w-padL-padR)/Math.max(1,hours.size());
+            float base=hgt-padB;
+            Path path=new Path(); boolean started=false;
+            for(int i=0;i<hours.size();i++){
+                JSONObject o=hours.get(i);
+                float x=padL+step*(i+0.5f);
+                if(o.has("prob")){
+                    float bh=(float)(o.optInt("prob",0)/100.0)*(base-padT);
+                    if(bh>dpf(1)) cv.drawRoundRect(x-step*0.30f,base-bh,x+step*0.30f,base,dpf(3),dpf(3),bar);
+                }
+                if(o.has("temp")){
+                    float y=(float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT));
+                    if(!started){ path.moveTo(x,y); started=true; } else path.lineTo(x,y);
+                }
+                String time=o.optString("time","");
+                int hh=time.length()>=13?Integer.parseInt(time.substring(11,13)):-1;
+                if(hh>=0&&hh%3==0){
+                    String lab=hh==0?"12 AM":hh<12?hh+" AM":hh==12?"12 PM":(hh-12)+" PM";
+                    cv.drawText(lab,x,hgt-dpf(6),txt);
+                    if(o.has("temp")){
+                        float y=(float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT));
+                        cv.drawText(Math.round(o.optDouble("temp",0))+"\u00B0",x,y-dpf(8),ttxt);
+                    }
+                }
+            }
+            cv.drawPath(path,line);
+            for(int i=0;i<hours.size();i++){
+                JSONObject o=hours.get(i); if(!o.has("temp")) continue;
+                float x=padL+step*(i+0.5f);
+                float y=(float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT));
+                cv.drawCircle(x,y,dpf(2.2f),dot);
+            }
+        }
     }
     int todayIndex(JSONArray daily){
         if(daily==null) return -1;
