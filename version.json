@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.38 daily detail: tap any day for full-day hourly graph, rain, wind, humidity, UV, sunrise/sunset. Alert/sound same.",
- "versionCode": 158,
- "versionName": "4.38"
+ "notes": "v4.39 daily detail: hours in 4 rows Night/Morning/Afternoon/Evening side by side. Alert/sound same.",
+ "versionCode": 159,
+ "versionName": "4.39"
 }

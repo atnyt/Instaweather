@@ -5580,37 +5580,60 @@ public class MainActivity extends Activity{
                 ViewGroup.LayoutParams.MATCH_PARENT,dp(170)));
             gc.addView(graph);
             dayBody.addView(gc);
-            // hourly rows
+            // v4.39: hours in 4 rows by time of day, side by side
             LinearLayout hc=card();
             hc.addView(tv("All hours",18,Color.WHITE,3));
-            for(JSONObject h:hours){
-                LinearLayout row=new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0,dp(7),0,dp(7));
-                TextView t1=tv(fmtTime(h.optString("time","")),13,MUTED,2);
-                t1.setLayoutParams(new LinearLayout.LayoutParams(dp(74),ViewGroup.LayoutParams.WRAP_CONTENT));
-                row.addView(t1);
-                PremiumViews.IconView hiv=new PremiumViews.IconView(this);
-                hiv.set(h.optInt("code",1),h.optInt("isDay",1));
-                hiv.setLayoutParams(new LinearLayout.LayoutParams(dp(26),dp(26)));
-                row.addView(hiv);
-                TextView t2=tv(h.has("temp")?Math.round(h.optDouble("temp",0))+"\u00B0":"--",15,Color.WHITE,3);
-                t2.setPadding(dp(8),0,0,0);
-                t2.setLayoutParams(new LinearLayout.LayoutParams(dp(48),ViewGroup.LayoutParams.WRAP_CONTENT));
-                row.addView(t2);
-                String rain=h.has("prob")?h.optInt("prob",0)+"%":"--";
-                if(h.has("prec")&&h.optDouble("prec",0)>0)
-                    rain+=" \u00B7 "+String.format(Locale.ENGLISH,"%.1f mm",h.optDouble("prec",0));
-                TextView t3=tv(rain,13,0xFF9FD8FF,1);
-                t3.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-                row.addView(t3);
-                String wh="";
-                if(h.has("wind")) wh+=Math.round(h.optDouble("wind",0))+" km/h";
-                if(h.has("hum")) wh+=(wh.length()>0?"  \u00B7  ":"")+Math.round(h.optDouble("hum",0))+"%";
-                TextView t4=tv(wh,12,SUB,1); t4.setGravity(Gravity.RIGHT);
-                row.addView(t4);
-                hc.addView(row);
+            String[][] parts={{"Night","12 AM \u2013 6 AM","0","5"},
+                {"Morning","6 AM \u2013 12 PM","6","11"},
+                {"Afternoon","12 PM \u2013 6 PM","12","17"},
+                {"Evening","6 PM \u2013 12 AM","18","23"}};
+            for(String[] part:parts){
+                int h0=Integer.parseInt(part[2]),h1=Integer.parseInt(part[3]);
+                java.util.List<JSONObject> ph=new java.util.ArrayList<>();
+                for(JSONObject h:hours){
+                    String tm=h.optString("time","");
+                    int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):-1;
+                    if(hh>=h0&&hh<=h1) ph.add(h);
+                }
+                if(ph.isEmpty()) continue;
+                LinearLayout prow=new LinearLayout(this);
+                prow.setOrientation(LinearLayout.HORIZONTAL);
+                prow.setGravity(Gravity.CENTER_VERTICAL);
+                prow.setPadding(0,dp(12),0,dp(4));
+                TextView pt=tv(part[0],15,Color.WHITE,3);
+                pt.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                prow.addView(pt);
+                prow.addView(tv(part[1],11,MUTED,1));
+                hc.addView(prow);
+                LinearLayout cells=new LinearLayout(this);
+                cells.setOrientation(LinearLayout.HORIZONTAL);
+                for(JSONObject h:ph){
+                    LinearLayout cell=new LinearLayout(this);
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                    cell.setPadding(dp(1),dp(4),dp(1),dp(4));
+                    cell.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                    String tm=h.optString("time","");
+                    int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):0;
+                    String hl=hh==0?"12 AM":hh<12?hh+" AM":hh==12?"12 PM":(hh-12)+" PM";
+                    TextView ct=tv(hl,10,MUTED,2); ct.setGravity(Gravity.CENTER); cell.addView(ct);
+                    PremiumViews.IconView hiv=new PremiumViews.IconView(this);
+                    hiv.set(h.optInt("code",1),h.optInt("isDay",1));
+                    LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(dp(24),dp(24));
+                    ilp.setMargins(0,dp(3),0,dp(2)); hiv.setLayoutParams(ilp);
+                    cell.addView(hiv);
+                    TextView ctemp=tv(h.has("temp")?Math.round(h.optDouble("temp",0))+"\u00B0":"--",14,Color.WHITE,3);
+                    ctemp.setGravity(Gravity.CENTER); cell.addView(ctemp);
+                    String rain=h.has("prob")?h.optInt("prob",0)+"%":"--";
+                    TextView crain=tv(rain,10,0xFF9FD8FF,1); crain.setGravity(Gravity.CENTER); cell.addView(crain);
+                    String wh="";
+                    if(h.has("wind")) wh+=Math.round(h.optDouble("wind",0))+" km/h";
+                    TextView cwind=tv(wh,9,SUB,1); cwind.setGravity(Gravity.CENTER); cwind.setSingleLine(true); cell.addView(cwind);
+                    String hum=h.has("hum")?Math.round(h.optDouble("hum",0))+"%":"";
+                    TextView chum=tv(hum,9,SUB,1); chum.setGravity(Gravity.CENTER); cell.addView(chum);
+                    cells.addView(cell);
+                }
+                hc.addView(cells);
                 View div=new View(this);
                 div.setBackgroundColor(Color.argb(22,255,255,255));
                 div.setLayoutParams(new LinearLayout.LayoutParams(

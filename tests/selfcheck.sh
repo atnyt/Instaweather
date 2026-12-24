@@ -1048,4 +1048,11 @@ grep -qF 'ui.put("hourlyAll",ua)' android/src/com/asif/abohawa/WeatherEngine.jav
   || { echo "FAIL v4.38 hourlyAll missing"; exit 1; }
 echo "PASS v4.38 daily detail wiring present"
 
+# Daily detail v4.39: 4 rows by time of day.
+for pat in '"Night","12 AM' '"Morning","6 AM' '"Afternoon","12 PM' '"Evening","6 PM'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v4.39 day rows: $pat"; exit 1; }
+done
+echo "PASS v4.39 daily detail 4 rows present"
+
 echo ALL_SELFCHECKS_OK
