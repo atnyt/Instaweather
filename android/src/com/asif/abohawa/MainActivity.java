@@ -303,6 +303,30 @@ public class MainActivity extends Activity{
         if(code>=95)return "Thunderstorm";
         return "Changing";
     }
+    // v4.40: summary from actual daytime hours (7 AM-3 PM), so a
+    // sunny day never summarises as solid Cloudy.
+    int[] daySummaryCode(java.util.List<JSONObject> hours,int fallback){
+        int clear=0,partly=0,cloudy=0,precip=0,n=0,precipCode=fallback;
+        for(JSONObject h:hours){
+            String tm=h.optString("time","");
+            int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):-1;
+            if(hh<7||hh>15) continue;
+            int c=h.optInt("code",1); n++;
+            if(c<=1)clear++; else if(c==2)partly++; else if(c==3||c==45||c==48)cloudy++;
+            else { precip++; if(c>precipCode||precip==1)precipCode=c; }
+        }
+        if(n==0) return new int[]{fallback,0};
+        if(precip>=3) return new int[]{precipCode,0};
+        if(clear>=partly&&clear>=cloudy&&clear*2>=n) return new int[]{1,1}; // Mostly sunny
+        if(cloudy>clear+partly) return new int[]{3,0};
+        if(partly>=clear) return new int[]{2,0};
+        return new int[]{clear>=cloudy?1:2,clear>=cloudy?1:0};
+    }
+    int minuteOfDay(String iso){
+        try{ return Integer.parseInt(iso.substring(11,13))*60
+            +Integer.parseInt(iso.substring(14,16)); }
+        catch(Exception e){ return -1; }
+    }
     String windDir(double deg){
         String[] d={"N","NE","E","SE","S","SW","W","NW"};
         return d[(int)Math.round(((deg%360)+360)%360/45.0)%8];
@@ -5547,13 +5571,14 @@ public class MainActivity extends Activity{
         sumRow.setOrientation(LinearLayout.HORIZONTAL);
         sumRow.setGravity(Gravity.CENTER_VERTICAL);
         PremiumViews.IconView iv=new PremiumViews.IconView(this);
-        iv.set(day.optInt("code",1),1);
+        int[] sumCode=daySummaryCode(hours,day.optInt("code",1));
+        iv.set(sumCode[0],1);
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(54)));
         sumRow.addView(iv);
         LinearLayout sumTxt=new LinearLayout(this);
         sumTxt.setOrientation(LinearLayout.VERTICAL);
         sumTxt.setPadding(dp(12),0,0,0);
-        sumTxt.addView(tv(shortCond(day.optInt("code",1)),22,Color.WHITE,3));
+        sumTxt.addView(tv(sumCode[1]==1?"Mostly sunny":shortCond(sumCode[0]),22,Color.WHITE,3));
         sumTxt.addView(tv("H "+Math.round(day.optDouble("max",0))+"\u00B0   L "
             +Math.round(day.optDouble("min",0))+"\u00B0",15,MUTED,1));
         sumRow.addView(sumTxt);
@@ -5618,19 +5643,32 @@ public class MainActivity extends Activity{
                     String hl=hh==0?"12 AM":hh<12?hh+" AM":hh==12?"12 PM":(hh-12)+" PM";
                     TextView ct=tv(hl,10,MUTED,2); ct.setGravity(Gravity.CENTER); cell.addView(ct);
                     PremiumViews.IconView hiv=new PremiumViews.IconView(this);
-                    hiv.set(h.optInt("code",1),h.optInt("isDay",1));
+                    // v4.40 sunset-aware: exact sunrise/sunset decide
+                    // day/night; 6 PM after a 5:18 PM sunset is night.
+                    int riseMin=minuteOfDay(day.optString("sunrise",""));
+                    int setMin=minuteOfDay(day.optString("sunset",""));
+                    int hourMin=hh*60;
+                    int cellIsDay=(riseMin>=0&&setMin>riseMin)
+                        ?((hourMin>=riseMin&&hourMin<setMin)?1:0)
+                        :h.optInt("isDay",1);
+                    int cellCode=h.optInt("code",1);
+                    if(cellIsDay==0&&cellCode==3) cellCode=2; // moon + cloud, never bright cloud
+                    hiv.set(cellCode,cellIsDay);
                     LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(dp(24),dp(24));
                     ilp.setMargins(0,dp(3),0,dp(2)); hiv.setLayoutParams(ilp);
                     cell.addView(hiv);
                     TextView ctemp=tv(h.has("temp")?Math.round(h.optDouble("temp",0))+"\u00B0":"--",14,Color.WHITE,3);
                     ctemp.setGravity(Gravity.CENTER); cell.addView(ctemp);
-                    String rain=h.has("prob")?h.optInt("prob",0)+"%":"--";
-                    TextView crain=tv(rain,10,0xFF9FD8FF,1); crain.setGravity(Gravity.CENTER); cell.addView(crain);
+                    int prob=h.has("prob")?h.optInt("prob",0):-1;
+                    String rain=prob>=0?prob+"%":"--";
+                    // v4.40 hierarchy: 0/<10% muted grey, >=20% blue.
+                    int rainColor=prob>=20?0xFF7FD4FF:(prob>=10?0xFF8FA8B8:0xFF8A8A8A);
+                    TextView crain=tv(rain,10,rainColor,prob>=20?2:1); crain.setGravity(Gravity.CENTER); cell.addView(crain);
                     String wh="";
                     if(h.has("wind")) wh+=Math.round(h.optDouble("wind",0))+" km/h";
-                    TextView cwind=tv(wh,9,SUB,1); cwind.setGravity(Gravity.CENTER); cwind.setSingleLine(true); cell.addView(cwind);
+                    TextView cwind=tv(wh,10,0xFFC8C8C8,2); cwind.setGravity(Gravity.CENTER); cwind.setSingleLine(true); cell.addView(cwind);
                     String hum=h.has("hum")?Math.round(h.optDouble("hum",0))+"%":"";
-                    TextView chum=tv(hum,9,SUB,1); chum.setGravity(Gravity.CENTER); cell.addView(chum);
+                    TextView chum=tv(hum,10,0xFFC8C8C8,2); chum.setGravity(Gravity.CENTER); cell.addView(chum);
                     cells.addView(cell);
                 }
                 hc.addView(cells);
@@ -5699,17 +5737,29 @@ public class MainActivity extends Activity{
             ttxt.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
             float step=(w-padL-padR)/Math.max(1,hours.size());
             float base=hgt-padB;
-            Path path=new Path(); boolean started=false;
+            // v4.40 smooth cubic spline through the temperature points
+            java.util.List<float[]> pts=new java.util.ArrayList<>();
+            for(int i=0;i<hours.size();i++){
+                JSONObject o=hours.get(i); if(!o.has("temp")) continue;
+                pts.add(new float[]{padL+step*(i+0.5f),
+                    (float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT))});
+            }
+            Path path=new Path();
+            if(pts.size()>0){
+                path.moveTo(pts.get(0)[0],pts.get(0)[1]);
+                for(int i=0;i<pts.size()-1;i++){
+                    float[] p0=pts.get(Math.max(0,i-1)),p1=pts.get(i),
+                        p2=pts.get(i+1),p3=pts.get(Math.min(pts.size()-1,i+2));
+                    path.cubicTo(p1[0]+(p2[0]-p0[0])/6f,p1[1]+(p2[1]-p0[1])/6f,
+                        p2[0]-(p3[0]-p1[0])/6f,p2[1]-(p3[1]-p1[1])/6f,p2[0],p2[1]);
+                }
+            }
             for(int i=0;i<hours.size();i++){
                 JSONObject o=hours.get(i);
                 float x=padL+step*(i+0.5f);
                 if(o.has("prob")){
                     float bh=(float)(o.optInt("prob",0)/100.0)*(base-padT);
                     if(bh>dpf(1)) cv.drawRoundRect(x-step*0.30f,base-bh,x+step*0.30f,base,dpf(3),dpf(3),bar);
-                }
-                if(o.has("temp")){
-                    float y=(float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT));
-                    if(!started){ path.moveTo(x,y); started=true; } else path.lineTo(x,y);
                 }
                 String time=o.optString("time","");
                 int hh=time.length()>=13?Integer.parseInt(time.substring(11,13)):-1;

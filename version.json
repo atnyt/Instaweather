@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.39 daily detail: hours in 4 rows Night/Morning/Afternoon/Evening side by side. Alert/sound same.",
- "versionCode": 159,
- "versionName": "4.39"
+ "notes": "v4.40 Tomorrow polish: daytime summary, sunset-aware icons, muted 0% rain, smooth graph. Alert/sound same.",
+ "versionCode": 160,
+ "versionName": "4.40"
 }

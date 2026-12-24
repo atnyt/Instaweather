@@ -1055,4 +1055,11 @@ for pat in '"Night","12 AM' '"Morning","6 AM' '"Afternoon","12 PM' '"Evening","6
 done
 echo "PASS v4.39 daily detail 4 rows present"
 
+# Tomorrow polish v4.40.
+for pat in 'daySummaryCode' 'Mostly sunny' 'minuteOfDay' 'cellIsDay==0&&cellCode==3' 'prob>=20?0xFF7FD4FF' '0xFF8A8A8A' '0xFFC8C8C8' 'path.cubicTo'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v4.40 tomorrow polish: $pat"; exit 1; }
+done
+echo "PASS v4.40 tomorrow polish present"
+
 echo ALL_SELFCHECKS_OK
