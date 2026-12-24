@@ -3191,8 +3191,42 @@ public class MainActivity extends Activity{
             veilPath.addPath(bdPath);
             cv.drawPath(veilPath,veil);
             Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
-            bdFill.setColor(Color.argb(28,38,45,56)); // v4.33 low-opacity #262D38 fill, rivers stay visible
+            bdFill.setColor(Color.argb(84,43,51,64)); // v4.34 brighter slate #2B3340 fill vs surrounding #181C22
             cv.drawPath(bdPath,bdFill);
+            // v4.34 major rivers steel-blue #355C85 above fill,
+            // below rain: Padma, Jamuna, Meghna polylines
+            // (tile rivers were hidden under the dark matrix).
+            {
+                Paint riverP=new Paint(Paint.ANTI_ALIAS_FLAG);
+                riverP.setStyle(Paint.Style.STROKE);
+                riverP.setStrokeWidth(dpf(1.3f));
+                riverP.setStrokeJoin(Paint.Join.ROUND);
+                riverP.setStrokeCap(Paint.Cap.ROUND);
+                riverP.setColor(0xFF355C85);
+                double[][][] rivers={
+                    // Jamuna: north entry -> Aricha confluence
+                    {{25.85,89.65},{25.45,89.72},{25.12,89.78},{24.75,89.72},
+                     {24.45,89.70},{24.10,89.78},{23.82,89.78}},
+                    // Padma: Rajshahi -> Goalanda -> Chandpur
+                    {{24.40,88.35},{24.37,88.60},{24.20,88.95},{24.05,89.30},
+                     {23.90,89.55},{23.75,89.78},{23.55,90.05},{23.40,90.35},
+                     {23.23,90.67}},
+                    // Meghna: Bhairab -> Chandpur -> sea
+                    {{24.35,91.05},{24.05,90.98},{23.80,90.85},{23.55,90.78},
+                     {23.23,90.67},{22.95,90.80},{22.70,90.95},{22.45,91.05}}
+                };
+                for(double[][] river:rivers){
+                    Path rp2=new Path(); boolean pen2=false;
+                    for(double[] pt:river){
+                        float rx=px0+(float)((pt[1]-centreLon)*111.32
+                            *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
+                        float ry=py0-(float)((pt[0]-centreLat)*110.57/kmppB*fB);
+                        if(!pen2){ rp2.moveTo(rx,ry); pen2=true; }
+                        else rp2.lineTo(rx,ry);
+                    }
+                    cv.drawPath(rp2,riverP);
+                }
+            }
             // Crossfade only while playing; a paused/scrubbed frame
             // is drawn at fade=1, i.e. the true frame colours.
             if(rainPrev!=null&&fade<1f){
@@ -3279,6 +3313,10 @@ public class MainActivity extends Activity{
                             {lx-tw/2f,ly+dp(30)},{lx+dp(8),ly+dp(4)},
                             {lx-tw-dp(8),ly+dp(26)}}; break;
                     }
+                    // v4.34 label padding: Khulna/Chattogram
+                    // right 4dp, Rangpur left 4dp from border.
+                    float padX=(i==6||i==8)?dp(4):(i==2?-dp(4):0);
+                    if(padX!=0) for(float[] c:cand) c[0]+=padX;
                     float bx=0,by=0; boolean placed=false;
                     // spec candidates first, then a search grid
                     // around the dot for a zero-collision spot
@@ -3558,7 +3596,7 @@ public class MainActivity extends Activity{
                 refreshRadarSatPill(); loadRadar();
             }});
         row2.addView(radarSatPill);
-        radarFullPill=modePill("Fullscreen"); radarFullPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarFullPill.setTextSize(13);
+        radarFullPill=modePill("Fullscreen"); radarFullPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarFullPill.setTextSize(13); radarFullPill.setBackground(pillBg(false)); radarFullPill.setTextColor(Color.WHITE); // v4.34 Fullscreen pill same as Recenter/Satellite
         radarFullPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;

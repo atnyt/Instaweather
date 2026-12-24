@@ -923,7 +923,7 @@ echo "PASS v4.25 radar theme revert"
 grep -qF 'v4.32 spec colours' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 slate basemap"; exit 1; }
 grep -qF -- '0.107f,0.017f,-0.073f,0,25' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 slate matrix"; exit 1; }
 grep -qF 'bdLine.setStrokeWidth(dpf(1.2f))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 white BD border"; exit 1; }
-grep -qF 'bdFill.setColor(Color.argb(28,38,45,56))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.32 slate fill"; exit 1; }
+grep -qF 'bdFill.setColor(Color.argb(84,43,51,64))' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.32 slate fill"; exit 1; }
 grep -qF 'lp.setColor(0xFFE6ECF2)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 white labels"; exit 1; }
 grep -qF 'Only 9 labels' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 label offsets kept"; exit 1; }
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.28 pinch off kept"; exit 1; }
@@ -953,4 +953,9 @@ for pat in '"Mymensingh"' '"Barishal"' 'Color.argb(64,0,0,0)' 'recenterPill.setB
 done
 echo "PASS v4.33 radar 4 fixes"
 echo "PASS v4.32 radar spec"
+# v4.34 radar 3 small fixes regressions
+for pat in 'radarFullPill.setBackground(pillBg(false))' '0xFF355C85' 'Padma, Jamuna, Meghna polylines' 'label padding: Khulna/Chattogram' 'brighter slate #2B3340'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.34 radar: $pat"; exit 1; }
+done
+echo "PASS v4.34 radar 3 fixes"
 echo ALL_SELFCHECKS_OK

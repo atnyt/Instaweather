@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.33 radar: visible basemap/rivers, 9 labels zero-collision, Play icon + Recenter pill. Alert/sound same.",
- "versionCode": 153,
- "versionName": "4.33"
+ "notes": "v4.34 radar: Fullscreen pill, brighter BD land + visible rivers, label padding. Alert/sound same.",
+ "versionCode": 154,
+ "versionName": "4.34"
 }
