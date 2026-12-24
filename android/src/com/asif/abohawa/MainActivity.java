@@ -3069,20 +3069,12 @@ public class MainActivity extends Activity{
         Bitmap[][] rainPrev=null; float fade=1f; // crossfade while playing
         double cxFrac=0.5, cyFrac=0.5; // saved place inside centre tile
         String frameLabel=""; int frameIdx=-1, frameCount=0;
-        float viewScale=1f, viewOx=0f, viewOy=0f; // pinch/pan
+        float viewScale=1f, viewOx=0f, viewOy=0f; // pan only; pinch zoom OFF (v4.22)
         double tapGx=-1, tapGy=-1; // tapped point, tile-grid coords
         double nearKm=-1, nearBearing=0; boolean approaching=false;
         double latForRings=23.56; int zoomForRings=7;
         float lastTx=0,lastTy=0,downTx=0,downTy=0; long downAt=0; boolean touchMoved=false;
-        ScaleGestureDetector scaleDet;
-        RadarView(Context c){ super(c);
-            scaleDet=new ScaleGestureDetector(c,
-                new ScaleGestureDetector.SimpleOnScaleGestureListener(){
-                public boolean onScale(ScaleGestureDetector d){
-                    viewScale=Math.max(1f,Math.min(3.5f,viewScale*d.getScaleFactor()));
-                    radarManualZoom=true; clampPan(); invalidate(); return true;
-                }});
-        }
+        RadarView(Context c){ super(c); } // pinch zoom OFF: Zoom 5/6/7 buttons only
         void clampPan(){
             float mx=(viewScale-1f)*getWidth()/2f, my=(viewScale-1f)*getHeight()/2f;
             viewOx=Math.max(-mx,Math.min(mx,viewOx));
@@ -3090,13 +3082,11 @@ public class MainActivity extends Activity{
         }
         public boolean onTouchEvent(MotionEvent e){
             if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
-            scaleDet.onTouchEvent(e);
             int act=e.getActionMasked();
             if(act==MotionEvent.ACTION_DOWN){
                 lastTx=downTx=e.getX(); lastTy=downTy=e.getY();
                 downAt=System.currentTimeMillis(); touchMoved=false;
-            }else if(act==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1
-                    &&!scaleDet.isInProgress()){
+            }else if(act==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){
                 float dx=e.getX()-lastTx, dy=e.getY()-lastTy;
                 if(Math.abs(e.getX()-downTx)>dp(8)||Math.abs(e.getY()-downTy)>dp(8))
                     touchMoved=true;
@@ -3117,21 +3107,22 @@ public class MainActivity extends Activity{
             cv.drawColor(0xFF04100F);
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // Dark basemap: desaturate, then invert luminance so the
-            // map goes near-black while road/place labels turn light
-            // and stay readable (halo effect on raster tiles).
+            // v4.22 dark teal-black basemap (reference look): invert
+            // luminance with a teal tint. Place labels (dark on the
+            // raw tile) become near-white at full contrast so they
+            // stay clear; land/water go deep teal-black.
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
             ColorMatrix inv=new ColorMatrix(new float[]{
-                -0.78f,0,0,0,198, 0,-0.78f,0,0,198, 0,0,-0.78f,0,198, 0,0,0,1,0});
+                -0.92f,0,0,0,238, 0,-0.90f,0,0,248, 0,0,-0.89f,0,245, 0,0,0,1,0});
             cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
             Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
             ColorMatrix rm=new ColorMatrix();
-            rm.setSaturation(1.35f);
+            rm.setSaturation(1.5f);
             ColorMatrix bright=new ColorMatrix(new float[]{
-                1.12f,0,0,0,0, 0,1.12f,0,0,0, 0,0,1.12f,0,0, 0,0,0,1,0});
+                1.18f,0,0,0,6, 0,1.18f,0,0,6, 0,0,1.18f,0,6, 0,0,0,1,0});
             rm.postConcat(bright);
             rp.setColorFilter(new ColorMatrixColorFilter(rm));
             RectF dst=new RectF();
@@ -3143,6 +3134,16 @@ public class MainActivity extends Activity{
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
+            // Faint gold grid (reference look), very low alpha so
+            // labels and rain stay the clearest things on the map.
+            {
+                Paint grid=new Paint(Paint.ANTI_ALIAS_FLAG);
+                grid.setColor(Color.argb(26,212,175,55));
+                grid.setStrokeWidth(hairline());
+                float step=dp(56);
+                for(float gx=step;gx<w;gx+=step) cv.drawLine(gx,0,gx,w,grid);
+                for(float gy=step;gy<w;gy+=step) cv.drawLine(0,gy,w,gy,grid);
+            }
             // Faint gold distance rings (25/50/100 km), subtle so
             // rain colours never clash with them.
             {
@@ -3151,9 +3152,10 @@ public class MainActivity extends Activity{
                 float factor=(tile/256f);
                 Paint gold=new Paint(Paint.ANTI_ALIAS_FLAG);
                 gold.setStyle(Paint.Style.STROKE); gold.setStrokeWidth(hairline());
-                gold.setColor(Color.argb(64,212,175,55));
+                gold.setColor(Color.argb(90,212,175,55));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(150,212,175,55)); gl.setTextSize(dp(9));
+                gl.setColor(Color.argb(215,232,197,90)); gl.setTextSize(dp(10));
+                gl.setShadowLayer(dp(2),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
                 for(int rk:ringKm){
                     float r=(float)(rk/kmpp*factor);
@@ -3343,7 +3345,7 @@ public class MainActivity extends Activity{
         String[] legTxt={"\u25CF Light","\u25CF Moderate","\u25CF Heavy"};
         int[] legCol={0xFF4CAF50,0xFFFFEB3B,0xFFF44336};
         for(int i=0;i<3;i++){
-            TextView lt=tv(legTxt[i],11,legCol[i],1);
+            TextView lt=tv(legTxt[i],12,legCol[i],1);
             lt.setPadding(dp(8),dp(2),dp(8),dp(2));
             radarLegendRow.addView(lt);
         }
@@ -3428,7 +3430,7 @@ public class MainActivity extends Activity{
         }
         page.addView(ctlRow);
         refreshRadarSpeedPills();
-        radarStatusTv=tv("Loading radar...",12,SUB,1);
+        radarStatusTv=tv("Loading radar...",13,Color.WHITE,1);
         page.addView(radarStatusTv);
         TextView attr=tv("\u00A9 OpenStreetMap \u00B7 RainViewer",11,SUB,1);
         attr.setPadding(0,dp(2),0,0);

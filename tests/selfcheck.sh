@@ -883,7 +883,7 @@ grep -qF 'approx. rain ETA' android/src/com/asif/abohawa/MainActivity.java || { 
 if grep -qF '"No rain near"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.20 stale no-rain wording"; exit 1; fi
 echo "PASS v4.20 radar premium"
 # v4.21 radar batch 2 regressions
-grep -qF 'ScaleGestureDetector' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 pinch zoom"; exit 1; }
+# pinch zoom superseded OFF in v4.22 (checked below)
 grep -qF 'onRadarTap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 tap rain state"; exit 1; }
 grep -qF 'radarManualZoom' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 manual override"; exit 1; }
 grep -qF 'Satellite cloud layer' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 satellite toggle"; exit 1; }
@@ -891,4 +891,11 @@ grep -qF 'int[] ringKm={25,50,100}' android/src/com/asif/abohawa/MainActivity.ja
 grep -qF 'radarLegendRow' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 legend"; exit 1; }
 grep -qF '11*60000L' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 auto refresh"; exit 1; }
 echo "PASS v4.21 radar batch 2"
+# v4.22 radar design regressions
+if grep -qF 'ScaleGestureDetector' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.22 pinch zoom still on"; exit 1; fi
+grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 pinch off marker"; exit 1; }
+grep -qF 'dark teal-black basemap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 teal basemap"; exit 1; }
+grep -qF 'Faint gold grid' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 gold grid"; exit 1; }
+grep -qF '"Zoom "+z' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.22 zoom buttons"; exit 1; }
+echo "PASS v4.22 radar design"
 echo ALL_SELFCHECKS_OK

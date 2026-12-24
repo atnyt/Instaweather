@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.21 radar batch 2: auto setup, pinch/pan, recenter, legend, tap rain state, satellite, fullscreen, gold rings, direction arrow. Alert/sound/design same.",
- "versionCode": 141,
- "versionName": "4.21"
+ "notes": "v4.22 radar design: dark teal-gold map, clearer labels, pinch zoom off (Zoom buttons stay). Alert/sound same.",
+ "versionCode": 142,
+ "versionName": "4.22"
 }
