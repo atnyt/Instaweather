@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.43 Zoom 6 fixed city labels, Munshiganj text Zoom 7 only. Alert/sound same.",
- "versionCode": 163,
- "versionName": "4.43"
+ "notes": "v4.44 Zoom 6 Mymensingh/Sylhet label collision fix. Alert/sound same.",
+ "versionCode": 164,
+ "versionName": "4.44"
 }

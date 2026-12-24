@@ -3397,8 +3397,8 @@ public class MainActivity extends Activity{
                             case 0: cand=new float[][]{{lx-tw-dp(5),ly-dp(6)}}; break;
                             case 2: cand=new float[][]{{lx-tw/2f,ly-dp(7)}}; break;
                             case 3: cand=new float[][]{{lx-tw-dp(5),ly+dp(4)}}; break;
-                            case 4: cand=new float[][]{{lx+dp(5),ly-dp(6)}}; break;
-                            case 5: cand=new float[][]{{lx+dp(5),ly-dp(6)}}; break;
+                            case 4: cand=new float[][]{{lx-tw-dp(5),ly+dp(15)}}; break; // v4.44 Mymensingh below-left, clear of Sylhet
+                            case 5: cand=new float[][]{{lx+dp(5),ly+dp(4)}}; break; // v4.44 Sylhet right of dot
                             case 6: cand=new float[][]{{lx-tw-dp(5),ly+dp(12)}}; break;
                             case 7: cand=new float[][]{{lx+dp(5),ly+dp(15)}}; break;
                             default: cand=new float[][]{{lx+dp(8),ly+dp(4)}}; break;

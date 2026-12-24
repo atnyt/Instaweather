@@ -1082,5 +1082,11 @@ for pat in 'v4.43 Zoom 6 fixed anchored' 'zoomForRings!=7&&i==1' 'if(zoomForRing
 done
 echo "PASS v4.43 zoom6 fixed labels present"
 
+# Zoom6 Mymensingh/Sylhet v4.44
+for pat in 'v4.44 Mymensingh below-left' 'case 4: cand=new float[][]{{lx-tw-dp(5),ly+dp(15)}}' 'v4.44 Sylhet right of dot'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.44 zoom6: $pat"; exit 1; }
+done
+echo "PASS v4.44 zoom6 Mymensingh Sylhet present"
+
 echo ALL_SELFCHECKS_OK
 
