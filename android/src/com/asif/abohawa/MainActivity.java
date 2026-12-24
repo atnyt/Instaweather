@@ -3105,17 +3105,17 @@ public class MainActivity extends Activity{
         }
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight();
-            cv.drawColor(0xFF04100F);
+            cv.drawColor(0xFF050D1F); // v4.24 deep navy
             float tile=w/3f;
             Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            // v4.22 dark teal-black basemap (reference look): invert
-            // luminance with a teal tint. Place labels (dark on the
-            // raw tile) become near-white at full contrast so they
-            // stay clear; land/water go deep teal-black.
+            // v4.24 dark blue premium basemap: invert luminance
+            // with a deep navy tint. Place labels (dark on the raw
+            // tile) become pale blue-white at full contrast so they
+            // stay clear; land/water go deep navy.
             ColorMatrix cm=new ColorMatrix();
             cm.setSaturation(0);
             ColorMatrix inv=new ColorMatrix(new float[]{
-                -0.98f,0,0,0,244, 0,-0.96f,0,0,254, 0,0,-0.95f,0,251, 0,0,0,1,0});
+                -0.95f,0,0,0,250, 0,-0.92f,0,0,252, 0,0,-0.80f,0,255, 0,0,0,1,0});
             cm.postConcat(inv);
             bp.setColorFilter(new ColorMatrixColorFilter(cm));
             // Rain colours brighter/more saturated than raw tiles.
@@ -3135,34 +3135,37 @@ public class MainActivity extends Activity{
                 dst.set(x*tile,y*tile,(x+1)*tile,(y+1)*tile);
                 if(base!=null&&base[y][x]!=null) cv.drawBitmap(base[y][x],null,dst,bp);
             }
-            // Faint gold grid (reference look), very low alpha so
-            // labels and rain stay the clearest things on the map.
+            // Faint blue-white grid, very low alpha so labels and
+            // rain stay the clearest things on the map.
             {
                 Paint grid=new Paint(Paint.ANTI_ALIAS_FLAG);
-                grid.setColor(Color.argb(26,212,175,55));
+                grid.setColor(Color.argb(20,140,180,255));
                 grid.setStrokeWidth(hairline());
                 float step=dp(56);
                 for(float gx=step;gx<w;gx+=step) cv.drawLine(gx,0,gx,w,grid);
                 for(float gy=step;gy<w;gy+=step) cv.drawLine(0,gy,w,gy,grid);
             }
-            // Faint gold distance rings (25/50/100 km), subtle so
+            // Subtle blue-white distance rings (25/50/100 km), so
             // rain colours never clash with them.
             {
                 float px0=(float)((1+cxFrac)*tile), py0=(float)((1+cyFrac)*tile);
                 double kmpp=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
                 float factor=(tile/256f);
-                Paint gold=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gold.setStyle(Paint.Style.STROKE); gold.setStrokeWidth(hairline());
-                gold.setColor(Color.argb(90,212,175,55));
+                Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
+                ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(hairline());
+                ringP.setColor(Color.argb(85,150,190,255));
                 Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
-                gl.setColor(Color.argb(215,232,197,90)); gl.setTextSize(dp(10));
+                gl.setColor(Color.argb(225,190,220,255)); gl.setTextSize(dp(10));
                 gl.setShadowLayer(dp(2),0,0,Color.BLACK);
                 int[] ringKm={25,50,100};
                 for(int rk:ringKm){
                     float r=(float)(rk/kmpp*factor);
                     if(r>dp(14)&&r<w){
-                        cv.drawCircle(px0,py0,r,gold);
-                        if(rk>=50) cv.drawText(rk+" km",px0+r*0.72f,py0-r*0.72f,gl);
+                        cv.drawCircle(px0,py0,r,ringP);
+                        // km labels at split angles so they never
+                        // collide with the marker or place labels.
+                        if(rk==100) cv.drawText("100 km",px0+r*0.72f,py0-r*0.72f,gl);
+                        if(rk==50) cv.drawText("50 km",px0-r-dp(34),py0+dp(14),gl);
                     }
                 }
             }
@@ -3182,20 +3185,22 @@ public class MainActivity extends Activity{
             }
             rp.setAlpha(255);
             float px=(float)((1+cxFrac)*tile), py=(float)((1+cyFrac)*tile);
-            // v4.23 Bangladesh clarity: thick gold BD boundary +
-            // large overlay place labels, drawn over the rain so
-            // the country shape reads at a glance. Simplified
-            // embedded outline (lon,lat pairs, ~35 points).
+            // v4.24 dark blue redesign: thin light-blue BD boundary
+            // (no thick gold) + large overlay place labels with
+            // per-label offsets so nothing overlaps the marker.
+            // Embedded outline (lon,lat pairs), south-east coast
+            // and hill-tracts border given extra points.
             {
                 double[][] bd={{88.08,25.95},{88.45,26.35},{88.63,26.63},
                 {89.15,26.35},{89.65,26.10},{90.15,25.95},{90.55,25.75},
-                {91.00,25.35},{91.85,25.20},{92.35,25.05},{92.68,24.45},
-                {92.35,24.00},{92.30,23.55},{92.15,22.95},{91.95,22.55},
-                {92.30,22.20},{92.55,21.95},{92.35,21.45},{92.30,20.85},
-                {91.95,21.45},{91.75,21.85},{91.40,22.25},{91.00,22.15},
-                {90.65,21.95},{90.10,21.85},{89.65,21.75},{89.10,21.65},
-                {88.85,22.15},{88.95,22.75},{88.75,23.25},{88.55,23.75},
-                {88.35,24.35},{88.15,24.85},{88.05,25.35}};
+                {91.00,25.35},{91.85,25.20},{92.35,25.05},{92.65,24.60},
+                {92.40,24.10},{92.65,23.60},{92.60,23.00},{92.35,22.60},
+                {92.30,22.20},{92.55,21.95},{92.40,21.60},{92.32,21.10},
+                {92.30,20.80},{92.05,21.30},{91.85,21.70},{91.55,22.05},
+                {91.10,22.25},{90.70,22.05},{90.20,21.90},{89.70,21.75},
+                {89.10,21.65},{88.90,21.95},{88.95,22.45},{88.80,22.90},
+                {88.70,23.40},{88.55,23.90},{88.40,24.40},{88.18,24.90},
+                {88.05,25.40}};
                 double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
                 float fB=tile/256f;
                 Path bdPath=new Path();
@@ -3207,19 +3212,22 @@ public class MainActivity extends Activity{
                 }
                 bdPath.close();
                 Paint halo=new Paint(Paint.ANTI_ALIAS_FLAG);
-                halo.setStyle(Paint.Style.STROKE); halo.setStrokeWidth(dp(5));
+                halo.setStyle(Paint.Style.STROKE); halo.setStrokeWidth(dp(3));
                 halo.setStrokeJoin(Paint.Join.ROUND);
-                halo.setColor(Color.argb(140,0,0,0));
+                halo.setColor(Color.argb(110,2,8,24));
                 cv.drawPath(bdPath,halo);
-                Paint goldB=new Paint(Paint.ANTI_ALIAS_FLAG);
-                goldB.setStyle(Paint.Style.STROKE); goldB.setStrokeWidth(dp(3));
-                goldB.setStrokeJoin(Paint.Join.ROUND);
-                goldB.setColor(Color.argb(235,232,197,90));
-                cv.drawPath(bdPath,goldB);
+                Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
+                bdLine.setStyle(Paint.Style.STROKE); bdLine.setStrokeWidth(dp(3)/2f);
+                bdLine.setStrokeJoin(Paint.Join.ROUND);
+                bdLine.setColor(Color.argb(205,160,200,255));
+                cv.drawPath(bdPath,bdLine);
                 // Large clear place labels (tile labels are small).
-                String[] names={"Dhaka","Munshiganj","Chattogram","Khulna",
+                // Munshiganj + Dhaka first (never hidden), with
+                // offsets: Dhaka text left of its dot, Munshiganj
+                // below-right of the marker, so neither overlaps it.
+                String[] names={"Munshiganj","Dhaka","Chattogram","Khulna",
                     "Rajshahi","Sylhet","Barisal","Rangpur","Cumilla","Mymensingh"};
-                double[][] pts={{23.81,90.41},{23.54,90.53},{22.36,91.78},
+                double[][] pts={{23.54,90.53},{23.81,90.41},{22.36,91.78},
                     {22.82,89.55},{24.37,88.60},{24.90,91.87},{22.70,90.37},
                     {25.74,89.24},{23.46,91.18},{24.75,90.41}};
                 Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3227,7 +3235,7 @@ public class MainActivity extends Activity{
                 lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                 lp.setShadowLayer(dp(3),0,0,Color.BLACK);
                 Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ldot.setColor(Color.argb(230,232,197,90));
+                ldot.setColor(Color.argb(230,170,210,255));
                 float[][] drawn=new float[names.length][2]; int dn=0;
                 for(int i=0;i<names.length;i++){
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
@@ -3242,12 +3250,16 @@ public class MainActivity extends Activity{
                     drawn[dn][0]=lx; drawn[dn][1]=ly; dn++;
                     cv.drawCircle(lx,ly,dp(3),ldot);
                     float tw=lp.measureText(names[i]);
-                    float tx=Math.max(dp(4),Math.min(w-tw-dp(4),lx+dp(6)));
-                    cv.drawText(names[i],tx,ly+dp(4),lp);
+                    float tx,ty=ly+dp(4);
+                    if(i==0){ tx=lx+dp(12); ty=ly+dp(20); } // Munshiganj below marker
+                    else if(i==1){ tx=lx-tw-dp(8); ty=ly+dp(2); } // Dhaka left of dot
+                    else tx=lx+dp(6);
+                    tx=Math.max(dp(4),Math.min(w-tw-dp(4),tx));
+                    cv.drawText(names[i],tx,ty,lp);
                 }
                 if(zoomForRings<=6){
                     Paint cp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                    cp.setColor(Color.argb(200,232,197,90));
+                    cp.setColor(Color.argb(190,170,210,255));
                     cp.setTextSize(dp(15));
                     cp.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
                     cp.setLetterSpacing(0.35f);
@@ -3269,7 +3281,7 @@ public class MainActivity extends Activity{
                 float sx=px+(float)(Math.sin(br)*dist), sy=py-(float)(Math.cos(br)*dist);
                 float ex=px+(float)(Math.sin(br)*dp(26)), ey=py-(float)(Math.cos(br)*dp(26));
                 Paint ar=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ar.setColor(Color.argb(210,212,175,55)); ar.setStrokeWidth(dp(2));
+                ar.setColor(Color.argb(220,170,215,255)); ar.setStrokeWidth(dp(2));
                 ar.setStrokeCap(Paint.Cap.ROUND);
                 cv.drawLine(sx,sy,ex,ey,ar);
                 double ang=Math.atan2(ey-sy,ex-sx);
@@ -3282,7 +3294,7 @@ public class MainActivity extends Activity{
             if(tapGx>=0){
                 Paint tm=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tm.setStyle(Paint.Style.STROKE); tm.setStrokeWidth(dp(2));
-                tm.setColor(Color.argb(230,212,175,55));
+                tm.setColor(Color.argb(230,170,215,255));
                 cv.drawCircle((float)(tapGx*tile),(float)(tapGy*tile),dp(8),tm);
             }
             // Pulse ring around the saved place (page visible only).
@@ -3301,21 +3313,21 @@ public class MainActivity extends Activity{
             dot.setColor(Color.WHITE);
             cv.drawCircle(px,py,dp(3),dot);
             cv.restore();
-            // Frame time pill, top-left: the exact time of the rain
-            // being shown, so an old frame never looks like "now".
+            // Frame time pill, bottom-left (clear of the map's key
+            // northern area): exact frame time, never looks like now.
             if(frameLabel.length()>0){
                 Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tp.setColor(Color.WHITE); tp.setTextSize(dp(13));
                 tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 float tw=tp.measureText(frameLabel);
-                RectF pill=new RectF(dp(10),dp(10),dp(10)+tw+dp(22),dp(10)+dp(30));
+                RectF pill=new RectF(dp(10),h-dp(52),dp(10)+tw+dp(22),h-dp(22));
                 Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
-                pp.setColor(Color.argb(205,0,0,0));
+                pp.setColor(Color.argb(215,5,16,38));
                 cv.drawRoundRect(pill,dp(13),dp(13),pp);
                 pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
                 pp.setColor(Color.argb(80,255,255,255));
                 cv.drawRoundRect(pill,dp(13),dp(13),pp);
-                cv.drawText(frameLabel,dp(21),dp(10)+dp(20),tp);
+                cv.drawText(frameLabel,dp(21),h-dp(32),tp);
             }
             // Animation progress segments along the bottom edge.
             if(frameCount>1&&frameIdx>=0){
@@ -3968,8 +3980,12 @@ public class MainActivity extends Activity{
                     // must never label growing/shrinking.
                     String trendLabel="";
                     try{
+                        // v4.24: trend only when rain is actually
+                        // detected near (<=300 km); "rain area
+                        // growing" beside "not detected" confused.
                         if(kept.size()>=2&&!satelliteLayer
-                                &&latestMissing==0){
+                                &&latestMissing==0
+                                &&nearKm>=0&&nearKm<=300){
                             Bitmap[][] oldF=kept.get(0);
                             Bitmap[][] newF=kept.get(kept.size()-1);
                             int oldPx=countRainPx(oldF);
