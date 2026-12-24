@@ -3531,11 +3531,16 @@ public class MainActivity extends Activity{
             Bitmap b=fr!=null?fr[ty][tx]:null;
             if(b!=null){
                 int bx=(int)((gx-tx)*b.getWidth()), by=(int)((gy-ty)*b.getHeight());
-                for(int dy=-3;dy<=3&&!rain;dy++)for(int dx=-3;dx<=3;dx++){
+                // v4.37: one stray clutter pixel at the tap point
+                // is not rain; require a small cluster of rain
+                // pixels around the tap (real light rain has many).
+                int rainPx=0;
+                for(int dy=-7;dy<=7;dy++)for(int dx=-7;dx<=7;dx++){
                     int xx=bx+dx, yy=by+dy;
                     if(xx>=0&&yy>=0&&xx<b.getWidth()&&yy<b.getHeight()
-                            &&WeatherEngine.isRainPixel(b.getPixel(xx,yy))) rain=true;
+                            &&WeatherEngine.isRainPixel(b.getPixel(xx,yy))) rainPx++;
                 }
+                rain=rainPx>=8;
             }
         }catch(Exception ignored){}
         radarStatusTv.setText((rain?"Rain detected at tapped point"

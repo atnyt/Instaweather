@@ -252,21 +252,62 @@ public class WeatherEngine {
         double b=bearingDeg%360; if(b<0) b+=360;
         return names[(int)Math.floor((b+22.5)/45.0)%8];
     }
+    // v4.37 false-echo guard: a connected rain cluster must cover
+    // at least this ground area to count as real rain for the
+    // nearest-rain status / auto Play. Verified 2026-12-24: a tiny
+    // RainViewer clutter echo 74 km NE of Munshiganj was 8 sampled
+    // grid pixels at zoom 7 (~40 km2) with no real rain, yet it
+    // triggered auto Play. 60 km2 ignores that speck while a real
+    // light-rain cell (~9 km across, ~64 km2) still counts. The
+    // threshold is a physical area, so it scales with zoom: at
+    // zoom 7 a grid pixel is ~2.24 km (needs 12 px), zoom 6
+    // ~4.48 km (3 px), zoom 5 ~8.96 km (1 px, neighbour rule
+    // below still applies).
+    static final double MIN_RAIN_CLUSTER_KM2=60.0;
     // Nearest real rain in a sampled pixel grid. rain[] is row-major
     // w*h, (userX,userY) the saved place in grid pixels, kmPerPx the
     // ground size of one grid pixel. A lone pixel with fewer than 2
-    // rainy neighbours is treated as noise, not rain. Returns
-    // {distanceKm, bearingDeg} or null when no rain is in the grid.
+    // rainy neighbours, and any connected cluster smaller than
+    // MIN_RAIN_CLUSTER_KM2, is treated as false echo, not rain.
+    // Returns {distanceKm, bearingDeg} or null when no real rain
+    // cluster is in the grid.
     static double[] nearestRain(boolean[] rain,int w,int h,
                                 double userX,double userY,double kmPerPx){
+        if(rain==null||w<=0||h<=0||kmPerPx<=0) return null;
+        // Label connected clusters (8-connectivity) and keep only
+        // clusters covering at least MIN_RAIN_CLUSTER_KM2.
+        int minPx=Math.max(1,(int)Math.ceil(
+            MIN_RAIN_CLUSTER_KM2/(kmPerPx*kmPerPx)));
+        boolean[] real=new boolean[w*h];
+        boolean[] seen=new boolean[w*h];
+        int[] stack=new int[w*h];
+        int[] cluster=new int[w*h];
+        for(int sy=0;sy<h;sy++)for(int sx=0;sx<w;sx++){
+            int s=sy*w+sx;
+            if(!rain[s]||seen[s]) continue;
+            int sp=0, cn=0;
+            stack[sp++]=s; seen[s]=true;
+            while(sp>0){
+                int c=stack[--sp];
+                cluster[cn++]=c;
+                int cx=c%w, cy=c/w;
+                for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                    int nx=cx+dx, ny=cy+dy;
+                    if(nx<0||nx>=w||ny<0||ny>=h) continue;
+                    int n=ny*w+nx;
+                    if(rain[n]&&!seen[n]){ seen[n]=true; stack[sp++]=n; }
+                }
+            }
+            if(cn>=minPx) for(int i=0;i<cn;i++) real[cluster[i]]=true;
+        }
         double bestKm=-1,bestBearing=0;
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-            if(!rain[y*w+x]) continue;
+            if(!real[y*w+x]) continue;
             int nb=0;
             for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
                 if(dx==0&&dy==0) continue;
                 int nx=x+dx, ny=y+dy;
-                if(nx>=0&&nx<w&&ny>=0&&ny<h&&rain[ny*w+nx]) nb++;
+                if(nx>=0&&nx<w&&ny>=0&&ny<h&&real[ny*w+nx]) nb++;
             }
             if(nb<2) continue;
             double eastKm=(x-userX)*kmPerPx;

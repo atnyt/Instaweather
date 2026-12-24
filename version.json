@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.36 deep bug fix. Alert/sound same.",
- "versionCode": 156,
- "versionName": "4.36"
+ "notes": "v4.37 radar false-echo fix: tiny clutter echo no longer triggers auto Play or nearest-rain. Alert/sound same.",
+ "versionCode": 157,
+ "versionName": "4.37"
 }

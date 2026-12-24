@@ -225,7 +225,7 @@ public class SelfCheck{
             boolean[].class,int.class,int.class,double.class,double.class,double.class);
         nr.setAccessible(true);
         boolean[] grid=new boolean[100*100];
-        for(int y=38;y<=40;y++)for(int x=60;x<=62;x++) grid[y*100+x]=true;
+        for(int y=33;y<=40;y++)for(int x=60;x<=67;x++) grid[y*100+x]=true;
         double[] near=(double[])nr.invoke(null,grid,100,100,50.0,50.0,1.0);
         // Closest block pixel (60,40): 10 km east, 10 km north.
         ok(near!=null&&Math.abs(near[0]-Math.hypot(10,10))<1e-9,
@@ -234,8 +234,8 @@ public class SelfCheck{
            "nearest rain bearing NE");
         // Rain due south, nearer block wins over a farther one.
         boolean[] grid2=new boolean[100*100];
-        for(int y=58;y<=60;y++)for(int x=49;x<=51;x++) grid2[y*100+x]=true;
-        for(int y=10;y<=12;y++)for(int x=49;x<=51;x++) grid2[y*100+x]=true;
+        for(int y=58;y<=65;y++)for(int x=46;x<=53;x++) grid2[y*100+x]=true;
+        for(int y=5;y<=12;y++)for(int x=46;x<=53;x++) grid2[y*100+x]=true;
         double[] near2=(double[])nr.invoke(null,grid2,100,100,50.0,50.0,2.0);
         ok(near2!=null&&Math.abs(near2[0]-16.0)<1e-9
            &&"S".equals(dn.invoke(null,near2[1])),
@@ -248,9 +248,30 @@ public class SelfCheck{
            "nearest rain lone noise pixel ignored");
         // Rain on the user pixel itself -> 0 km.
         boolean[] here=new boolean[100*100];
-        for(int y=49;y<=51;y++)for(int x=49;x<=51;x++) here[y*100+x]=true;
+        for(int y=47;y<=54;y++)for(int x=47;x<=54;x++) here[y*100+x]=true;
         double[] near3=(double[])nr.invoke(null,here,100,100,50.0,50.0,1.0);
         ok(near3!=null&&near3[0]==0,"nearest rain at user is 0 km");
+        // v4.37 false echo: the verified 2026-12-24 clutter speck
+        // (8 sampled px at zoom 7, ~2.24 km/px, ~40 km2) must be
+        // ignored, while a real light-rain cell (5x5 px, ~125 km2)
+        // at the same scale still counts.
+        boolean[] speck=new boolean[100*100];
+        for(int y=20;y<=22;y++)for(int x=20;x<=22;x++) speck[y*100+x]=true;
+        speck[20*100+20]=false; // 8 px, like the real speck
+        ok(nr.invoke(null,speck,100,100,50.0,50.0,2.24)==null,
+           "tiny false echo cluster ignored v4.37");
+        boolean[] cell=new boolean[100*100];
+        for(int y=18;y<=22;y++)for(int x=18;x<=22;x++) cell[y*100+x]=true;
+        ok(nr.invoke(null,cell,100,100,50.0,50.0,2.24)!=null,
+           "real light rain cell still detected v4.37");
+        // A tiny speck nearer than a real cell must not win.
+        boolean[] mix=new boolean[100*100];
+        for(int y=44;y<=46;y++)for(int x=44;x<=46;x++) mix[y*100+x]=true;
+        mix[44*100+44]=false;
+        for(int y=18;y<=22;y++)for(int x=18;x<=22;x++) mix[y*100+x]=true;
+        double[] nearMix=(double[])nr.invoke(null,mix,100,100,50.0,50.0,2.24);
+        ok(nearMix!=null&&nearMix[0]>50,
+           "near speck skipped, farther real rain reported v4.37");
 
         // Tile cache TTL freshness.
         Method cf=we.getDeclaredMethod("cacheFresh",long.class,long.class,long.class);

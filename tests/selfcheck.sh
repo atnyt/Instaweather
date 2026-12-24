@@ -1032,4 +1032,11 @@ grep -qF 'NOT saved - secure storage failed' \
   || { echo "FAIL secret save failure popup missing"; exit 1; }
 echo "PASS deep-audit batch wiring present"
 
+# Radar false-echo v4.37: cluster-area threshold + tap cluster.
+grep -qF 'MIN_RAIN_CLUSTER_KM2=60.0' android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL v4.37 cluster threshold missing"; exit 1; }
+grep -qF 'rainPx>=8' android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL v4.37 tap cluster missing"; exit 1; }
+echo "PASS v4.37 radar false-echo wiring present"
+
 echo ALL_SELFCHECKS_OK
