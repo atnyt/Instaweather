@@ -908,7 +908,7 @@ echo "PASS v4.23 radar clarity"
 if grep -qF 'deep navy' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.25 navy still present"; exit 1; fi
 grep -qF 'Only 9 labels' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.24 label offsets"; exit 1; }
 grep -qF 'nearKm>=0&&nearKm<=300' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.24 trend gate"; exit 1; }
-grep -qF 'bdLine.setColor(0xFFE6ECF2)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 faint gold rings missing"; exit 1; }
+grep -qF 'bdLine.setColor(0xFFC9D2DC)' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.25 faint gold rings missing"; exit 1; }
 grep -qF 'pinch zoom OFF' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.24 pinch off kept"; exit 1; }
 echo "PASS v4.24 radar fixes kept"
 # v4.25 radar theme revert regressions
@@ -948,13 +948,13 @@ for pat in 'BdBorder.PTS' '0xFFE6ECF2' '/512/' '/2/1_0.png' 's2cloudless' 'zoomF
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.32 radar: $pat"; exit 1; }
 done
 if grep -qE '"Cumilla"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.33 Cumilla label"; exit 1; fi
-for pat in '"Mymensingh"' '"Barishal"' 'Color.argb(64,0,0,0)' 'recenterPill.setBackground(pillBg(false))' 'black vector Play triangle'; do
+for pat in '"Mymensingh"' '"Barishal"' 'Color.argb(64,0,0,0)' 'recenterPill.setBackground(radarPillBg(false))' 'black vector Play triangle'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.33 radar: $pat"; exit 1; }
 done
 echo "PASS v4.33 radar 4 fixes"
 echo "PASS v4.32 radar spec"
 # v4.34 radar 3 small fixes regressions
-for pat in 'radarFullPill.setBackground(pillBg(false))' '0xFF355C85' 'Padma, Jamuna, Meghna polylines' 'label padding: Khulna/Chattogram' 'brighter slate #2B3340'; do
+for pat in 'radarFullPill.setBackground(radarPillBg(false))' '0xFF355C85' 'Padma, Jamuna, Meghna polylines' 'label padding: Khulna/Chattogram' 'brighter slate #2B3340'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.34 radar: $pat"; exit 1; }
 done
 echo "PASS v4.34 radar 3 fixes"
@@ -1061,5 +1061,12 @@ for pat in 'daySummaryCode' 'Mostly sunny' 'minuteOfDay' 'cellIsDay==0&&cellCode
     || { echo "FAIL v4.40 tomorrow polish: $pat"; exit 1; }
 done
 echo "PASS v4.40 tomorrow polish present"
+
+# Radar monochrome v4.41.
+for pat in 'radarPillBg' '0xFF16191D' '0xFF111315' 'setProgressTintList' 'single small soft-glowing white dot' '0xFFC9D2DC'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL v4.41 radar monochrome: $pat"; exit 1; }
+done
+echo "PASS v4.41 radar monochrome present"
 
 echo ALL_SELFCHECKS_OK

@@ -3328,7 +3328,7 @@ public class MainActivity extends Activity{
                 bdLine.setStrokeWidth(dpf(1.2f));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
                 bdLine.setStrokeCap(Paint.Cap.ROUND);
-                bdLine.setColor(0xFFE6ECF2);
+                bdLine.setColor(0xFFC9D2DC); // v4.41 muted silver-grey border
                 cv.drawPath(bdPath,bdLine);
                 // Only 9 labels (8 divisions + Munshiganj, no Cumilla).
                 // Zoom 5: divisions, Munshiganj hidden. Zoom 6/7: all 9. Spec directions first,
@@ -3471,18 +3471,13 @@ public class MainActivity extends Activity{
                 tm.setColor(Color.argb(230,255,255,255));
                 cv.drawCircle(ox+(float)(tapGx*tile),oy+(float)(tapGy*tile),dp(8),tm);
             }
-            // v4.32 small glowing cyan-white pin, no thick ring.
+            // v4.41 single small soft-glowing white dot pin.
             Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
-            glow.setColor(Color.argb(70,160,230,255));
+            glow.setColor(Color.argb(55,255,255,255));
             cv.drawCircle(px,py,dp(7),glow);
             Paint pin=new Paint(Paint.ANTI_ALIAS_FLAG);
-            pin.setColor(0xFFE8FBFF);
+            pin.setColor(0xFFF2F5F8);
             cv.drawCircle(px,py,dp(3),pin);
-            Paint pinEdge=new Paint(Paint.ANTI_ALIAS_FLAG);
-            pinEdge.setStyle(Paint.Style.STROKE);
-            pinEdge.setStrokeWidth(dpf(1.5f));
-            pinEdge.setColor(Color.WHITE);
-            cv.drawCircle(px,py,dp(3),pinEdge);
             cv.restore();
             // v4.32 frosted time pill top-centre, green live dot.
             if(frameLabel.length()>0){
@@ -3576,15 +3571,8 @@ public class MainActivity extends Activity{
         for(int i=0;i<3;i++){
             if(radarZoomPills[i]==null) continue;
             boolean sel=(5+i)==radarZoom;
-            if(sel){
-                GradientDrawable wg=new GradientDrawable();
-                wg.setColor(Color.WHITE); wg.setCornerRadius(dp(18));
-                radarZoomPills[i].setBackground(wg);
-                radarZoomPills[i].setTextColor(Color.BLACK);
-            }else{
-                radarZoomPills[i].setBackground(pillBg(false));
-                radarZoomPills[i].setTextColor(SUB);
-            }
+            radarZoomPills[i].setBackground(radarPillBg(sel));
+            radarZoomPills[i].setTextColor(sel?0xFFF2F5F8:SUB);
         }
     }
     void buildRadarPage(){
@@ -3661,7 +3649,7 @@ public class MainActivity extends Activity{
         // Recenter / Satellite / Fullscreen.
         LinearLayout row2=new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        TextView recenterPill=modePill("Recenter"); recenterPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); recenterPill.setTextSize(13); recenterPill.setBackground(pillBg(false)); recenterPill.setTextColor(Color.WHITE);
+        TextView recenterPill=modePill("Recenter"); recenterPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); recenterPill.setTextSize(13); recenterPill.setBackground(radarPillBg(false)); recenterPill.setTextColor(SUB);
         recenterPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 if(radarView!=null){ radarView.viewScale=1f;
@@ -3677,7 +3665,7 @@ public class MainActivity extends Activity{
                 refreshRadarSatPill(); loadRadar();
             }});
         row2.addView(radarSatPill);
-        radarFullPill=modePill("Fullscreen"); radarFullPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarFullPill.setTextSize(13); radarFullPill.setBackground(pillBg(false)); radarFullPill.setTextColor(Color.WHITE); // v4.34 Fullscreen pill same as Recenter/Satellite
+        radarFullPill=modePill("Fullscreen"); radarFullPill.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD)); radarFullPill.setTextSize(13); radarFullPill.setBackground(radarPillBg(false)); radarFullPill.setTextColor(SUB); // v4.41 equal inactive action pills
         radarFullPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;
@@ -3691,8 +3679,8 @@ public class MainActivity extends Activity{
                 radarView.setLayoutParams(lp);
                 if(radarZoomRow!=null)
                     radarZoomRow.setVisibility(radarFullscreen?View.GONE:View.VISIBLE);
-                radarFullPill.setBackground(pillBg(radarFullscreen));
-                radarFullPill.setTextColor(Color.WHITE);
+                radarFullPill.setBackground(radarPillBg(false));
+                radarFullPill.setTextColor(SUB);
             }});
         row2.addView(radarFullPill);
         page.addView(row2);
@@ -3700,6 +3688,10 @@ public class MainActivity extends Activity{
         // Timeline scrub (last ~2h) + play/pause + speed.
         radarSeek=new SeekBar(this);
         radarSeek.setMax(0); radarSeek.setProgress(0);
+        // v4.41 monochrome scrubber: silver-white, no teal.
+        radarSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFC9D2DC));
+        radarSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFFF2F5F8));
+        radarSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF3A4048));
         radarSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar sb,int prog,boolean fromUser){
                 if(!fromUser||radarSeekSync) return;
@@ -3723,10 +3715,11 @@ public class MainActivity extends Activity{
         LinearLayout ctlRow=new LinearLayout(this);
         ctlRow.setGravity(Gravity.CENTER_VERTICAL);
         ctlRow.setOrientation(LinearLayout.HORIZONTAL);
-        radarPlayPill=tv("",13,Color.BLACK,3);
+        radarPlayPill=tv("",13,0xFFF2F5F8,3);
         radarPlayPill.setGravity(Gravity.CENTER);
         GradientDrawable playBg=new GradientDrawable();
-        playBg.setShape(GradientDrawable.OVAL); playBg.setColor(Color.WHITE);
+        playBg.setShape(GradientDrawable.OVAL); playBg.setColor(0xFF16191D);
+        playBg.setStroke(Math.max(1,dp(1)),0xFFC9D2DC);
         radarPlayPill.setBackground(playBg);
         radarPlayPill.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
         radarPlayPill.setOnClickListener(new View.OnClickListener(){
@@ -3919,8 +3912,8 @@ public class MainActivity extends Activity{
     // ---- animation ----
     void refreshRadarSatPill(){
         if(radarSatPill==null) return;
-        radarSatPill.setBackground(pillBg(radarSatellite));
-        radarSatPill.setTextColor(radarSatellite?Color.WHITE:SUB);
+        radarSatPill.setBackground(radarPillBg(radarSatellite));
+        radarSatPill.setTextColor(radarSatellite?0xFFF2F5F8:SUB);
     }
     void refreshRadarPlayPill(){
         if(radarPlayPill==null) return;
@@ -3930,7 +3923,7 @@ public class MainActivity extends Activity{
             new android.graphics.drawable.Drawable(){
             public void draw(Canvas cv){
                 Paint ip=new Paint(Paint.ANTI_ALIAS_FLAG);
-                ip.setColor(Color.BLACK);
+                ip.setColor(0xFFF2F5F8); // v4.41 soft-white icon
                 Rect b=getBounds();
                 float cx=b.centerX(), cy=b.centerY(), u=dp(1);
                 if(playing){
@@ -3956,15 +3949,8 @@ public class MainActivity extends Activity{
         for(int i=0;i<3;i++){
             if(radarSpeedPills[i]==null) continue;
             boolean sel=i==radarSpeedIdx;
-            if(sel){
-                GradientDrawable wg=new GradientDrawable();
-                wg.setColor(Color.WHITE); wg.setCornerRadius(dp(18));
-                radarSpeedPills[i].setBackground(wg);
-                radarSpeedPills[i].setTextColor(Color.BLACK);
-            }else{
-                radarSpeedPills[i].setBackground(pillBg(false));
-                radarSpeedPills[i].setTextColor(SUB);
-            }
+            radarSpeedPills[i].setBackground(radarPillBg(sel));
+            radarSpeedPills[i].setTextColor(sel?0xFFF2F5F8:SUB);
         }
     }
     void stopRadarAnim(){
@@ -4380,6 +4366,16 @@ public class MainActivity extends Activity{
             return new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
                 .format(new SimpleDateFormat("HH:mm",Locale.ENGLISH).parse(hm));
         }catch(Exception e){ return hm; }
+    }
+    // v4.41 Radar monochrome pills: dark charcoal interior,
+    // silver-white outline when active, hairline grey inactive.
+    GradientDrawable radarPillBg(boolean selected){
+        GradientDrawable g=new GradientDrawable();
+        g.setColor(selected?0xFF16191D:0xFF111315);
+        g.setCornerRadius(dp(18));
+        g.setStroke(Math.max(1,dp(1)),
+            selected?0xFFC9D2DC:0xFF3A4048);
+        return g;
     }
     GradientDrawable pillBg(boolean selected){
         GradientDrawable g=new GradientDrawable(

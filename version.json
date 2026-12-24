@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.40 Tomorrow polish: daytime summary, sunset-aware icons, muted 0% rain, smooth graph. Alert/sound same.",
- "versionCode": 160,
- "versionName": "4.40"
+ "notes": "v4.41 Radar monochrome: charcoal outline controls, no teal, equal action pills. Alert/sound same.",
+ "versionCode": 161,
+ "versionName": "4.41"
 }
