@@ -329,6 +329,14 @@ public class DirectSound {
                     catch(Exception ignored){}
                 mp.setDataSource(toneFile(app).getAbsolutePath());
                 mp.setLooping(sev>=3); mp.setVolume(1.0f,1.0f);
+                final MediaPlayer fbRef=mp;
+                mp.setOnCompletionListener(new MediaPlayer
+                    .OnCompletionListener(){
+                    public void onCompletion(MediaPlayer m){
+                        synchronized(DirectSound.class){
+                            if(player==fbRef) stopLocked();
+                        }
+                    }});
                 mp.prepare(); mp.start(); source="bundled";
             }
             player=mp; playingSev=sev; paused=false;

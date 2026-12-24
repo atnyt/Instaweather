@@ -179,9 +179,13 @@ public class ServerWatch {
                 BufferedReader r = new BufferedReader(
                     new InputStreamReader(con.getInputStream(), "UTF-8"));
                 StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = r.readLine()) != null && sb.length() < 20000)
-                    sb.append(line);
+                char[] buf = new char[4096];
+                int n;
+                long deadline = System.currentTimeMillis() + 15000;
+                while ((n = r.read(buf)) > 0 && sb.length() < 20000) {
+                    sb.append(buf, 0, Math.min(n, 20000 - sb.length()));
+                    if (System.currentTimeMillis() > deadline) break;
+                }
                 r.close();
                 String s = sb.toString();
                 long hb = jsonLong(s, "heartbeatAgeSec");
@@ -348,9 +352,11 @@ public class ServerWatch {
                 && now - pr.getLong("serverCheckAt", 0) < THROTTLE_MS)
             return;
         if (!CHECKING.compareAndSet(false, true)) return;
-        new Thread(new Runnable() { public void run() {
-          try { evaluate(app, "app-open"); }
-          finally { CHECKING.set(false); }
-        }}).start();
+        try {
+            new Thread(new Runnable() { public void run() {
+              try { evaluate(app, "app-open"); }
+              finally { CHECKING.set(false); }
+            }}).start();
+        } catch (Throwable t) { CHECKING.set(false); }
     }
 }

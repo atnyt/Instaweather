@@ -584,16 +584,20 @@ public class Outage {
                 throw new Exception("http " + con.getResponseCode());
             BufferedReader r = new BufferedReader(
                 new InputStreamReader(con.getInputStream(), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            char[] buf = new char[4096];
-            int n;
-            while ((n = r.read(buf)) > 0) {
-                sb.append(buf, 0, n);
-                if (sb.length() > maxBytes)
-                    throw new Exception("too large");
-            }
-            r.close();
-            return sb.toString();
+            try {
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[4096];
+                int n;
+                long deadline = System.currentTimeMillis() + 20000;
+                while ((n = r.read(buf)) > 0) {
+                    sb.append(buf, 0, n);
+                    if (sb.length() > maxBytes)
+                        throw new Exception("too large");
+                    if (System.currentTimeMillis() > deadline)
+                        throw new Exception("timed out");
+                }
+                return sb.toString();
+            } finally { try { r.close(); } catch (Exception ignored) {} }
         } finally { con.disconnect(); }
     }
 

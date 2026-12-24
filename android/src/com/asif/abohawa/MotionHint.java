@@ -7,6 +7,7 @@ import android.hardware.*;
 // level for cadence. No false alert path.
 public class MotionHint {
     private static boolean armed = false;
+    private static boolean pressureArmed = false;
     // Pure: pressure drop >=3 hPa = weak storm hint (risk only).
     static boolean pressureDropHint(float prev, float now) {
         return prev > 0 && now > 0 && prev - now >= 3.0f;
@@ -36,10 +37,12 @@ public class MotionHint {
             readPressure(app, sm);
         } catch (Throwable ignored) { armed = false; }
     }
-    private static void readPressure(final Context app, SensorManager sm) {
+    private static synchronized void readPressure(final Context app, SensorManager sm) {
         try {
+            if (pressureArmed) return; // one listener only
             Sensor baro = sm.getDefaultSensor(Sensor.TYPE_PRESSURE);
             if (baro == null) return; // weak optional: absent = nothing
+            pressureArmed = true;
             final SensorManager fsm = sm;
             SensorEventListener l = new SensorEventListener() {
                 public void onSensorChanged(SensorEvent e) {
@@ -53,11 +56,13 @@ public class MotionHint {
                             .putBoolean("pressureDropHint",
                                 pressureDropHint(prev, hpa)).apply();
                     } catch (Throwable ignored) {}
+                    synchronized (MotionHint.class) { pressureArmed = false; }
                     try { fsm.unregisterListener(this); } catch (Throwable ignored) {}
                 }
                 public void onAccuracyChanged(Sensor s, int a) {}
             };
-            sm.registerListener(l, baro, SensorManager.SENSOR_DELAY_NORMAL);
-        } catch (Throwable ignored) {}
+            if (!sm.registerListener(l, baro, SensorManager.SENSOR_DELAY_NORMAL))
+                pressureArmed = false;
+        } catch (Throwable ignored) { pressureArmed = false; }
     }
 }

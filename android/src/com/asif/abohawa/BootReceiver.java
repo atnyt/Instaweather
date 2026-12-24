@@ -11,6 +11,11 @@ public class BootReceiver extends BroadcastReceiver{
         final PendingResult pr=goAsync();
         final Context app=ctx.getApplicationContext();
         try{ UpdateManager.clearStalePending(app); }catch(Exception e){}
+        // Alarms do not survive boot/update: force the
+        // watchdog repeating alarm to re-arm in schedule().
+        try{ app.getSharedPreferences(WeatherEngine.PREFS,
+            Context.MODE_PRIVATE).edit()
+            .putLong("watchdogArmedAt",0).apply(); }catch(Exception e){}
         try{ Scheduler.schedule(app); }catch(Exception e){}
         try{ NetJobService.schedule(app); }catch(Exception e){}
         // Restore Always-on after reboot/update if it was needed;

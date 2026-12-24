@@ -63,6 +63,7 @@ public class MainActivity extends Activity{
     // v4.21 radar batch 2: auto setup + manual override.
     boolean radarManualZoom=false, radarManualPlay=false;
     boolean radarSatellite=false, radarFullscreen=false, radarAutoZoomDone=false;
+    boolean radarSatelliteLayer=false; // actual layer shown (incl. fallback)
     LinearLayout radarLegendRow, radarZoomRow;
     TextView radarSatPill, radarFullPill;
     Runnable radarRefresh=null;
@@ -84,7 +85,8 @@ public class MainActivity extends Activity{
     ConnectivityManager.NetworkCallback netCb=null;
     BroadcastReceiver locReceiver=null;
     final Handler netHandler=new Handler(Looper.getMainLooper());
-    boolean autoRefreshing=false;
+    volatile boolean autoRefreshing=false;
+    Handler locFinishHandler=null; Runnable locFinish=null;
     int searchGen=0; final Object searchLock=new Object(); int lastUiHash=0;
     boolean routeMode=true; String googleSession=null; TextView modeRouteTv, modeSearchTv, departPill;
     LinearLayout recentBox; final Handler searchHandler=new Handler(Looper.getMainLooper());
@@ -441,14 +443,15 @@ public class MainActivity extends Activity{
                 };
                 cm.registerDefaultNetworkCallback(netCb);
             }
-        }catch(Exception e){}
+        }catch(Exception e){ netCb=null; }
         try{
             if(locReceiver==null){
                 locReceiver=new BroadcastReceiver(){
                     public void onReceive(Context c,Intent i){
                         netHandler.postDelayed(new Runnable(){public void run(){
                             // Location just turned on: update place + data.
-                            autoRefreshing=false;
+                            // (Never clear autoRefreshing here: a
+                            // running auto-refresh owns that flag.)
                             new Thread(new Runnable(){public void run(){
                                 try{WeatherEngine.check(MainActivity.this);}catch(Exception e){}
                                 runOnUiThread(new Runnable(){public void run(){refreshUi();}});
@@ -458,14 +461,16 @@ public class MainActivity extends Activity{
                 };
                 registerReceiver(locReceiver,new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION));
             }
-        }catch(Exception e){}
+        }catch(Exception e){ locReceiver=null; }
     }
     void unregisterAutoRefresh(){
         try{
             ConnectivityManager cm=(ConnectivityManager)getSystemService(Context.CONNECTIVITY_SERVICE);
-            if(cm!=null&&netCb!=null){ cm.unregisterNetworkCallback(netCb); netCb=null; }
+            if(cm!=null&&netCb!=null) cm.unregisterNetworkCallback(netCb);
         }catch(Exception e){}
-        try{ if(locReceiver!=null){ unregisterReceiver(locReceiver); locReceiver=null; } }catch(Exception e){}
+        netCb=null;
+        try{ if(locReceiver!=null) unregisterReceiver(locReceiver); }catch(Exception e){}
+        locReceiver=null;
     }
     protected void onResume(){
         super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
@@ -517,6 +522,16 @@ public class MainActivity extends Activity{
             listener=null;
         }
         if(pullSpinner!=null) pullSpinner.stopSpin();
+        radarGen++; // in-flight radar load must not touch a dead UI
+        if(radarRefresh!=null) radarHandler.removeCallbacks(radarRefresh);
+        radarRefresh=null;
+        stopVolumeSync();
+        if(popupHide!=null) popupHandler.removeCallbacks(popupHide);
+        if(liveRunnable!=null) searchHandler.removeCallbacks(liveRunnable);
+        netHandler.removeCallbacksAndMessages(null);
+        if(locFinishHandler!=null&&locFinish!=null)
+            locFinishHandler.removeCallbacks(locFinish);
+        locating=false;
         stopRadarAnim();
         if(moonView!=null) moonView.stopBreathing();
         super.onDestroy();
@@ -729,6 +744,7 @@ public class MainActivity extends Activity{
     }
     void hidePanels(){
         stopRadarAnim();
+        stopVolumeSync();
         if(moonView!=null) moonView.stopBreathing();
         ScrollView[] all={menuScroll,settingsScroll,testScroll,
             selfTestScroll,safeScroll,hostScroll,channelScroll,
@@ -761,7 +777,7 @@ public class MainActivity extends Activity{
         else if(prev==channelScroll) refreshChannelStatus();
         else if(prev==pendingScroll) refreshPendingStatus();
         else if(prev==listenerScroll) refreshListenerStatus();
-        else if(prev==soundScroll) refreshSoundStatus();
+        else if(prev==soundScroll){ refreshSoundStatus(); startVolumeSync(); }
         else if(prev==radarScroll) startRadarAnim();
         else if(prev==salatScroll&&moonView!=null) moonView.startBreathing();
     }
@@ -3405,8 +3421,6 @@ public class MainActivity extends Activity{
             pinEdge.setStrokeWidth(dpf(1.5f));
             pinEdge.setColor(Color.WHITE);
             cv.drawCircle(px,py,dp(3),pinEdge);
-            if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE&&resumed)
-                postInvalidateDelayed(400);
             cv.restore();
             // v4.32 frosted time pill top-centre, green live dot.
             if(frameLabel.length()>0){
@@ -3429,7 +3443,7 @@ public class MainActivity extends Activity{
             }
             // v4.32 frosted Light-Heavy legend bottom-right,
             // Universal Blue gradient matching rendered rain.
-            if(!radarSatellite){
+            if(!radarSatellite&&!radarSatelliteLayer){
                 float lw=dp(118), lh=dp(34);
                 RectF lg=new RectF(w-lw-dp(10),h-lh-dp(18),w-dp(10),h-dp(18));
                 Paint lp2=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3469,7 +3483,7 @@ public class MainActivity extends Activity{
         radarView.tapGx=gx; radarView.tapGy=gy; radarView.invalidate();
         if(radarStatusTv==null) return;
         String when=radarView.frameLabel.length()>0?" \u00B7 "+radarView.frameLabel:"";
-        if(radarSatellite){
+        if(radarSatellite||radarSatelliteLayer){
             radarStatusTv.setText("Satellite imagery at tapped point");
             return;
         }
@@ -3606,12 +3620,12 @@ public class MainActivity extends Activity{
                     ?(int)(getResources().getDisplayMetrics().heightPixels*0.74f)
                     :(int)(getResources().getDisplayMetrics().heightPixels*0.58f);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(side2,hgt);
-                lp.setMargins(0,dp(10),0,dp(8));
+                lp.setMargins(0,dp(8),0,dp(6));
                 radarView.setLayoutParams(lp);
                 if(radarZoomRow!=null)
                     radarZoomRow.setVisibility(radarFullscreen?View.GONE:View.VISIBLE);
                 radarFullPill.setBackground(pillBg(radarFullscreen));
-                radarFullPill.setTextColor(radarFullscreen?Color.WHITE:SUB);
+                radarFullPill.setTextColor(Color.WHITE);
             }});
         row2.addView(radarFullPill);
         page.addView(row2);
@@ -3700,12 +3714,15 @@ public class MainActivity extends Activity{
         }catch(Exception e){ return null; }
     }
     void tileMemPut(String url,Bitmap bmp){
+        tileMemPut(url,bmp,System.currentTimeMillis());
+    }
+    void tileMemPut(String url,Bitmap bmp,long atMs){
         if(bmp==null) return;
         synchronized(TILE_MEM){
             Bitmap old=TILE_MEM.remove(url);
             if(old!=null) tileMemBytes-=old.getByteCount();
             TILE_MEM.put(url,bmp);
-            TILE_MEM_AT.put(url,System.currentTimeMillis());
+            TILE_MEM_AT.put(url,atMs);
             tileMemBytes+=bmp.getByteCount();
             while(tileMemBytes>TILE_MEM_CAP&&TILE_MEM.size()>1){
                 java.util.Iterator<java.util.Map.Entry<String,Bitmap>> it=
@@ -3718,18 +3735,20 @@ public class MainActivity extends Activity{
         }
     }
     Bitmap fetchTile(String url,long ttlMs,String kind,boolean staleFallback){
+        Bitmap staleHit=null;
         synchronized(TILE_MEM){
             Bitmap hit=TILE_MEM.get(url);
             Long at=TILE_MEM_AT.get(url);
             if(hit!=null&&!hit.isRecycled()&&at!=null
                     &&WeatherEngine.cacheFresh(at,System.currentTimeMillis(),ttlMs))
                 return hit;
+            if(hit!=null&&!hit.isRecycled()) staleHit=hit;
         }
         java.io.File f=tileDiskFile(url,kind);
         if(f!=null&&f.exists()
            &&WeatherEngine.cacheFresh(f.lastModified(),System.currentTimeMillis(),ttlMs)){
             Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath());
-            if(b!=null){ tileMemPut(url,b); return b; }
+            if(b!=null){ tileMemPut(url,b,f.lastModified()); return b; }
             f.delete(); // corrupt cache entry
         }
         byte[] bytes=null;
@@ -3758,7 +3777,8 @@ public class MainActivity extends Activity{
             if(b!=null){
                 if(f!=null){
                     try{
-                        java.io.File tmp=new java.io.File(f.getAbsolutePath()+".tmp");
+                        java.io.File tmp=new java.io.File(f.getAbsolutePath()+".tmp"
+                            +Thread.currentThread().getId()+"-"+System.nanoTime());
                         java.io.FileOutputStream fos=new java.io.FileOutputStream(tmp);
                         fos.write(bytes); fos.close();
                         if(!tmp.renameTo(f)) tmp.delete();
@@ -3772,8 +3792,11 @@ public class MainActivity extends Activity{
         // it may be shown. Old rain is never substituted this way.
         if(staleFallback&&f!=null&&f.exists()){
             Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath());
-            if(b!=null){ tileMemPut(url,b); return b; }
+            // Keep the file's own age: a stale tile must not
+            // become "fresh" in memory and block refetch.
+            if(b!=null){ tileMemPut(url,b,f.lastModified()); return b; }
         }
+        if(staleFallback&&staleHit!=null) return staleHit;
         return null;
     }
     void pruneTileDisk(){
@@ -3786,7 +3809,7 @@ public class MainActivity extends Activity{
             for(java.io.File f:files){
                 String name=f.getName();
                 long ttl=name.startsWith("osm_")?TILE_TTL_OSM:TILE_TTL_RADAR;
-                if(name.endsWith(".tmp")||!WeatherEngine.cacheFresh(f.lastModified(),now,ttl)){
+                if((name.contains(".tmp")&&now-f.lastModified()>3600000L)||(!name.contains(".tmp")&&!WeatherEngine.cacheFresh(f.lastModified(),now,ttl))){
                     f.delete();
                 }else{ keep.add(f); total+=f.length(); }
             }
@@ -3802,20 +3825,28 @@ public class MainActivity extends Activity{
     Bitmap[] fetchTilesParallel(final String[] urls,final long ttlMs,
                                 final String kind,final boolean staleFallback){
         final Bitmap[] out=new Bitmap[urls.length];
+        // Dedupe identical URLs (satellite frames / repeated
+        // tiles): one fetch, no same-file cache write race.
+        final java.util.Map<String,Integer> firstIdx=
+            new java.util.HashMap<>();
+        for(int i=0;i<urls.length;i++)
+            if(!firstIdx.containsKey(urls[i])) firstIdx.put(urls[i],i);
         java.util.concurrent.ExecutorService pool=
             java.util.concurrent.Executors.newFixedThreadPool(6);
         java.util.List<java.util.concurrent.Future<?>> futs=
             new java.util.ArrayList<>();
-        for(int i=0;i<urls.length;i++){
-            final int idx=i;
+        for(final java.util.Map.Entry<String,Integer> e:firstIdx.entrySet()){
+            final int idx=e.getValue();
             futs.add(pool.submit(new Runnable(){public void run(){
-                out[idx]=fetchTile(urls[idx],ttlMs,kind,staleFallback); }}));
+                out[idx]=fetchTile(e.getKey(),ttlMs,kind,staleFallback); }}));
         }
         for(java.util.concurrent.Future<?> fu:futs){
             try{ fu.get(20,java.util.concurrent.TimeUnit.SECONDS); }
             catch(Exception e){ fu.cancel(true); }
         }
         pool.shutdown();
+        for(int i=0;i<urls.length;i++)
+            if(out[i]==null) out[i]=out[firstIdx.get(urls[i])];
         return out;
     }
     // ---- animation ----
@@ -3883,7 +3914,16 @@ public class MainActivity extends Activity{
     }
     void showRadarFrame(int idx){
         if(radarView==null||radarFrames==null||idx<0||idx>=radarFrames.size()) return;
-        if(radarFrames.get(idx)==null) return; // preload not done yet
+        if(radarFrames.get(idx)==null){
+            // Preload not done: keep seek on the frame shown.
+            if(radarSeek!=null&&radarFrameIdx>=0
+                    &&radarFrameIdx<radarFrames.size()){
+                radarSeekSync=true;
+                radarSeek.setProgress(radarFrameIdx);
+                radarSeekSync=false;
+            }
+            return;
+        }
         boolean animate=radarPlaying&&idx!=radarFrameIdx&&radarView.rain!=null;
         if(animate){
             radarView.rainPrev=radarView.rain; radarView.fade=0f;
@@ -3913,13 +3953,17 @@ public class MainActivity extends Activity{
         radarView.frameIdx=idx;
         radarView.frameCount=radarFrames.size();
         long t=radarFrameTimes!=null&&idx<radarFrameTimes.length?radarFrameTimes[idx]:0;
-        radarView.frameLabel=radarTimeLabel(t,idx==radarFrames.size()-1);
+        radarView.frameLabel=radarSatelliteLayer?"Satellite"
+            :radarTimeLabel(t,idx==radarFrames.size()-1);
         radarView.invalidate();
     }
     void startRadarAnim(){
         stopRadarAnim();
         if(radarUserPaused) return;
         if(radarFrames==null||radarFrames.size()<2) return;
+        int ready=0;
+        for(Bitmap[][] fr:radarFrames) if(fr!=null) ready++;
+        if(ready<2) return; // preload pending: completion restarts
         if(radarScroll==null||radarScroll.getVisibility()!=View.VISIBLE||!resumed) return;
         radarPlaying=true;
         if(radarStep==null){
@@ -3928,8 +3972,14 @@ public class MainActivity extends Activity{
                 if(radarScroll==null||radarScroll.getVisibility()!=View.VISIBLE||!resumed){
                     radarPlaying=false; return;
                 }
-                int next=radarFrameIdx+1;
-                if(next>=radarFrames.size()) next=0;
+                int next=radarFrameIdx;
+                for(int k=1;k<=radarFrames.size();k++){
+                    int cand=(radarFrameIdx+k)%radarFrames.size();
+                    if(radarFrames.get(cand)!=null){ next=cand; break; }
+                }
+                if(next==radarFrameIdx){
+                    radarPlaying=false; refreshRadarPlayPill(); return;
+                }
                 showRadarFrame(next);
                 long delay=(long)(((next==radarFrames.size()-1)?1700:480)/radarSpeed());
                 radarHandler.postDelayed(radarStep,delay);
@@ -4087,7 +4137,7 @@ public class MainActivity extends Activity{
                 else if(near[0]<3) nearText="Rain detected at your location";
                 else nearText="Nearest rain detected ~"+Math.round(near[0])+" km "
                     +WeatherEngine.directionName(near[1]);
-                String when=times[count-1]>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
+                String when=!satelliteLayer&&times[count-1]>0?new SimpleDateFormat("hh:mm a",Locale.ENGLISH)
                     .format(new Date(times[count-1])):"";
                 StringBuilder sb=new StringBuilder(nearText);
                 if(when.length()>0) sb.append(" \u00B7 ").append(when);
@@ -4095,13 +4145,27 @@ public class MainActivity extends Activity{
                 if(satelliteLayer&&!satMode) sb.append(" \u00B7 satellite imagery");
                 else if(latestMissing>0) sb.append(" \u00B7 partial data");
                 final String st=sb.toString();
+                // Satellite imagery is one static layer: a
+                // single frame, never 13 identical timeline
+                // frames with different time labels. Same for
+                // the satellite fallback (older rain frames
+                // must not mix into a satellite timeline).
+                final boolean satLayerFinal=satelliteLayer;
                 final java.util.List<Bitmap[][]> frames=
                     new java.util.ArrayList<>();
-                for(int i=0;i<count;i++) frames.add(null);
-                frames.set(count-1,latest);
+                final long[] uiTimes;
+                if(satelliteLayer){
+                    frames.add(latest);
+                    uiTimes=new long[]{times[count-1]};
+                }else{
+                    for(int i=0;i<count;i++) frames.add(null);
+                    frames.set(count-1,latest);
+                    uiTimes=times;
+                }
                 runOnUiThread(new Runnable(){public void run(){
                     if(gen!=radarGen||radarView==null) return;
-                    radarFrames=frames; radarFrameTimes=times;
+                    radarFrames=frames; radarFrameTimes=uiTimes;
+                    radarSatelliteLayer=satLayerFinal;
                     radarView.base=base;
                     radarView.cxFrac=fx; radarView.cyFrac=fy;
                     radarView.nearKm=nearKm; radarView.nearBearing=nearBearing;
@@ -4109,11 +4173,11 @@ public class MainActivity extends Activity{
                     radarView.centreLat=lat; radarView.centreLon=lon;
                     if(radarLegendRow!=null)
                         radarLegendRow.setVisibility(View.GONE); // legend inside map
-                    showRadarFrame(count-1);
+                    showRadarFrame(frames.size()-1);
                     if(radarStatusTv!=null) radarStatusTv.setText(st);
                     // Auto zoom by nearest-rain distance, once per
                     // open, never against a manual zoom.
-                    if(!satMode&&!radarManualZoom&&!radarAutoZoomDone){
+                    if(!satLayerFinal&&!radarManualZoom&&!radarAutoZoomDone){
                         radarAutoZoomDone=true;
                         int target=(nearKm<0||nearKm>300)?7:(nearKm>=100?6:7); // v4.23 favour 7; widen only for far rain 100-300km
                         if(target!=radarZoom){
@@ -4122,7 +4186,7 @@ public class MainActivity extends Activity{
                     }
                 }});
                 // Preload the older frames, then start the loop.
-                if(count>1){
+                if(count>1&&!satelliteLayer){
                     String[] urls=new String[(count-1)*9];
                     int u=0;
                     for(int i=0;i<count-1;i++)
@@ -4760,8 +4824,7 @@ public class MainActivity extends Activity{
             return out;
         }catch(Exception e){ return null; }
     }
-    boolean openMeteoPartial=false;
-    JSONArray openMeteoSearch(final String q){
+    JSONArray openMeteoSearch(final String q,final boolean[] partialOut){
         String enc;
         try{ enc=URLEncoder.encode(q,"UTF-8"); }catch(Exception e){ return null; }
         final String[] urls={
@@ -4780,7 +4843,8 @@ public class MainActivity extends Activity{
             long wait=deadline-System.currentTimeMillis();
             if(wait>0){ try{ ts[i].join(wait); }catch(Exception e){} }
         }
-        openMeteoPartial=(parts[0]==null||parts[1]==null);
+        if(partialOut!=null&&partialOut.length>0)
+            partialOut[0]=(parts[0]==null||parts[1]==null);
         if(parts[0]==null&&parts[1]==null) return null;
         JSONArray out=new JSONArray();
         java.util.HashSet<String> seen=new java.util.HashSet<>();
@@ -4848,13 +4912,16 @@ public class MainActivity extends Activity{
         new Thread(new Runnable(){public void run(){
             JSONArray results=null;
             boolean barikoiAnswered=false, googleAnswered=false;
+            boolean googleEmpty=false;
             if(useGoogle){
                 results=googleFetch(q,gkey);
                 if(results!=null&&results.length()>0) googleAnswered=true;
                 else if(results!=null){
-                    // True no-match: cache empty (24h TTL in cacheGet)
-                    // so typing pauses do not burn Places quota.
-                    searchCachePut("g",q,results);
+                    // True no-match: fall through to Barikoi/
+                    // Open-Meteo. Caching the empty Google
+                    // result here would hide that fallback
+                    // for 24h on every repeat of this query.
+                    googleEmpty=true;
                     results=null;
                 }
             }
@@ -4864,13 +4931,15 @@ public class MainActivity extends Activity{
                 else results=null;
             }
             if(results==null){
-                results=openMeteoSearch(q);
-                if(results!=null&&!openMeteoPartial){
+                boolean[] partial=new boolean[1];
+                results=openMeteoSearch(q,partial);
+                if(results!=null&&!partial[0]){
                     searchCachePut("o",q,results);
                     // Barikoi truly found nothing: remember under its mode
                     // too, so foreign queries do not burn free calls.
                     if(useBarikoi&&"ok".equals(pr.getString("barikoiStatus","")))
                         searchCachePut("b",q,results);
+                    if(googleEmpty) searchCachePut("g",q,results);
                 }
             }else if(googleAnswered){
                 searchCachePut("g",q,results);
@@ -5472,6 +5541,7 @@ public class MainActivity extends Activity{
         final Location[] best=new Location[1];
         final boolean[] done=new boolean[1];
         final Handler handler=new Handler(Looper.getMainLooper());
+        locFinishHandler=handler;
         String[] provs={LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER};
         for(String prov:provs){
             try{
@@ -5509,6 +5579,7 @@ public class MainActivity extends Activity{
                 }});
             }}).start();
         }};
+        locFinish=finish;
         lisBox[0]=new LocationListener(){
             public void onLocationChanged(Location loc){
                 if(loc==null||!loc.hasAccuracy()) return;

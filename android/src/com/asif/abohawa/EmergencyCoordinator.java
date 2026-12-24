@@ -59,7 +59,12 @@ public class EmergencyCoordinator {
             String existing = pr.getString("emergAlertId", "");
             long until = pr.getLong("emergWindowUntil", 0);
             if (!shouldRenew(existing, alertId, until, now)) {
+                // Monitoring window is NOT renewed, but the
+                // sound deadline follows the DirectSound
+                // takeover re-arm, or the heartbeat deadline
+                // check would cut the restarted loop early.
                 pr.edit().putString("emergLastSource", source)
+                    .putLong("emergSoundUntil", now + SOUND_MS)
                     .apply();
                 return;
             }

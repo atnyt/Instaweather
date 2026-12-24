@@ -1,0 +1,1 @@
+{"app":{"buildModeSet":[{"name":"debug"},{"name":"release"}],"products":[{"compatibleSdkVersion":"5.0.0(12)","name":"default","runtimeOS":"HarmonyOS","signingConfig":"default","targetSdkVersion":"5.0.0(12)"}],"signingConfigs":[]},"modules":[{"name":"entry","srcPath":"./entry","targets":[{"applyToProducts":["default"],"name":"default"}]}]}

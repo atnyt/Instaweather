@@ -958,4 +958,39 @@ for pat in 'radarFullPill.setBackground(pillBg(false))' '0xFF355C85' 'Padma, Jam
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.34 radar: $pat"; exit 1; }
 done
 echo "PASS v4.34 radar 3 fixes"
+
+# Bug-fix batch (post-v4.34 audit): satellite single frame,
+# tile dedupe/stale-age, listener companion, staggered fetch,
+# pending-poll rearm, radar lifecycle, search races.
+for pat in 'radarSatelliteLayer' 'satLayerFinal' \
+           'if(count>1&&!satelliteLayer)' 'firstIdx' \
+           'tileMemPut(url,b,f.lastModified())' \
+           'radarHandler.removeCallbacks(radarRefresh)' \
+           'openMeteoSearch(q,partial)' 'googleEmpty' \
+           'locFinishHandler=handler'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL bugfix missing in MainActivity: $pat"; exit 1; }
+done
+if grep -qF 'postInvalidateDelayed(400)' android/src/com/asif/abohawa/MainActivity.java; then
+  echo "FAIL radar continuous redraw is back"; exit 1
+fi
+if grep -qF 'openMeteoPartial' android/src/com/asif/abohawa/MainActivity.java; then
+  echo "FAIL openMeteoPartial race is back"; exit 1
+fi
+grep -qF 'boolean isCompanion' android/src/com/asif/abohawa/ListenerProbeService.java \
+  || { echo "FAIL companion capture missing"; exit 1; }
+grep -qF 'finished[0] >= 2' android/src/com/asif/abohawa/PendingAlerts.java \
+  || { echo "FAIL staggered both-fail wake missing"; exit 1; }
+grep -qF 'c < 0x20' android/src/com/asif/abohawa/PushReceiver.java \
+  || { echo "FAIL jsonEsc control-char escape missing"; exit 1; }
+grep -qF 'trigger=next>now?next:' android/src/com/asif/abohawa/Scheduler.java \
+  || { echo "FAIL pending-poll rearm missing"; exit 1; }
+grep -qF 'watchdogArmedAt",0' android/src/com/asif/abohawa/BootReceiver.java \
+  || { echo "FAIL watchdog rearm on boot/update missing"; exit 1; }
+grep -qF 'ed.remove("localPending")' android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL held-alert place reset missing"; exit 1; }
+grep -qF 'forceCheck=fromInstaller' android/src/com/asif/abohawa/UpdateManager.java \
+  || { echo "FAIL update resume interval missing"; exit 1; }
+echo "PASS post-v4.34 bug-fix batch wiring present"
+
 echo ALL_SELFCHECKS_OK

@@ -261,8 +261,12 @@ public class Scheduler{
         }
         long now=System.currentTimeMillis();
         long next=pr.getLong("pendingPollNextAt",0);
-        if(next>now) return; // already armed, keep cadence
-        long trigger=now+pendingPollAlarmMs(
+        // Re-arm at the stored trigger even when it is ahead:
+        // alarms are cancelled on app update / permission
+        // change while the pref survives (same rule as the
+        // main chain). Same PendingIntent + same trigger
+        // keeps the cadence, never pushes it out.
+        long trigger=next>now?next:now+pendingPollAlarmMs(
             ListenerProbeService.lowBattery(ctx));
         Intent i=new Intent(ctx,AlarmReceiver.class);
         i.setAction("com.asif.abohawa.PENDING_POLL");

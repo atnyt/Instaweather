@@ -566,8 +566,9 @@ public class ListenerProbeService extends NotificationListenerService {
             // v4.13 M9: companion control display confirmed by
             // its tag (=controlId): only now mark it seen, with
             // the stored server ts, never device now.
-            if (tag != null && tag.length() > 0 && tag.equals(
-                    pr.getString("pendingCompanionId", ""))) {
+            boolean isCompanion = tag != null && tag.length() > 0
+                && tag.equals(pr.getString("pendingCompanionId", ""));
+            if (isCompanion) {
                 pr.edit().putString("lastControlId", tag)
                     .putLong("lastControlAt",
                         pr.getLong("pendingCompanionTs",
@@ -591,9 +592,11 @@ public class ListenerProbeService extends NotificationListenerService {
             boolean ownNotif = tag != null
                 && PushReceiver.isOwnNotif(pr, tag, sbn.getId(),
                     System.currentTimeMillis());
+            // isCompanion captured above: the pending id was
+            // just removed, so re-reading the pref here would
+            // wrongly run tray dedupe on the control tag.
             if (!ownNotif && tag != null && tag.length() > 0
-                    && !tag.equals(pr.getString(
-                        "pendingCompanionId", ""))
+                    && !isCompanion
                     && !tag.startsWith("pushtest-")) {
                 long tnow = System.currentTimeMillis();
                 if (PushReceiver.recentAlertSeen(pr, tag, tnow)) {

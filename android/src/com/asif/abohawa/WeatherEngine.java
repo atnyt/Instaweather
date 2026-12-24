@@ -1645,6 +1645,9 @@ public class WeatherEngine {
         for(String k:pr.getAll().keySet())
             if(k.startsWith("alert_")||k.startsWith("alertsev_")
                ||k.startsWith("serverAlert_")) ed.remove(k);
+        // Held alerts belong to the old place: never buzz
+        // them after a far move as if they were here.
+        ed.remove("localPending");
         ed.remove("serverAlertId").remove("serverAlertType")
           .remove("serverAlertAt").remove("serverAlertDelivered")
           .remove("serverAlertIds").remove("serverEventIds")
@@ -1836,9 +1839,14 @@ public class WeatherEngine {
             InputStream in=con.getInputStream();
             ByteArrayOutputStream out=new ByteArrayOutputStream();
             byte[] buf=new byte[8192]; int n;
-            while((n=in.read(buf))>0){ out.write(buf,0,n);
-                if(out.size()>2*1024*1024) throw new Exception("too large"); }
-            in.close(); return out.toString("UTF-8");
+            long deadline=System.currentTimeMillis()+20000;
+            try{
+                while((n=in.read(buf))>0){ out.write(buf,0,n);
+                    if(out.size()>2*1024*1024) throw new Exception("too large");
+                    if(System.currentTimeMillis()>deadline)
+                        throw new Exception("timed out"); }
+            }finally{ try{in.close();}catch(Exception e){} }
+            return out.toString("UTF-8");
         }finally{ try{con.disconnect();}catch(Exception e){} }
     }
     // Rainbow nowcast (1km, 1-min) when an API key is saved; any failure
@@ -2780,7 +2788,12 @@ public class WeatherEngine {
             int riskLvl=lightningRiskLevel(code,thunderNext,nowRaining,
                 rainProbNext,minutelyProbNext,gustNext);
             // Barometer weak hint: cadence risk only, never an alert.
-            if(riskLvl<1&&pr.getBoolean("pressureDropHint",false)) riskLvl=1;
+            // Pressure hint only while fresh (6h): a stale
+            // stored hint must not raise cadence forever.
+            if(riskLvl<1&&pr.getBoolean("pressureDropHint",false)
+                    &&System.currentTimeMillis()
+                        -pr.getLong("pressureAt",0)<6*3600*1000L
+                    &&pr.getLong("pressureAt",0)>0) riskLvl=1;
             if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             pr.edit().putInt("riskLevel",riskLvl)
                 .putLong("riskUntil",riskLvl>0?System.currentTimeMillis()+60*60*1000L:0)

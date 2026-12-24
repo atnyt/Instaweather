@@ -522,7 +522,10 @@ public class PremiumViews {
             rotAnim.start();
         }
         public void stopRotation(){ if(rotAnim!=null){ rotAnim.cancel(); rotAnim=null; } }
-        protected void onDetachedFromWindow(){ stopRotation(); super.onDetachedFromWindow(); }
+        protected void onDetachedFromWindow(){
+            if(anim!=null){ anim.cancel(); anim=null; }
+            stopRotation(); super.onDetachedFromWindow();
+        }
         double intensityAt(int minute){ // mm per 15 min, interpolated between bucket centres
             double pos=(minute+0.5)/15.0-0.5; // bucket index space, centres at 0,1,2,3
             if(pos<=0) return buckets[0];
@@ -827,14 +830,16 @@ public class PremiumViews {
             f=Math.max(0f,Math.min(1f,f));
             if(e.getAction()==android.view.MotionEvent.ACTION_DOWN
                 ||e.getAction()==android.view.MotionEvent.ACTION_MOVE){
-                getParent().requestDisallowInterceptTouchEvent(true);
+                if(getParent()!=null)
+                    getParent().requestDisallowInterceptTouchEvent(true);
                 setFrac(f);
                 if(listener!=null) listener.onVolumeDrag(f);
                 return true;
             }
             if(e.getAction()==android.view.MotionEvent.ACTION_UP
                 ||e.getAction()==android.view.MotionEvent.ACTION_CANCEL){
-                getParent().requestDisallowInterceptTouchEvent(false);
+                if(getParent()!=null)
+                    getParent().requestDisallowInterceptTouchEvent(false);
                 return true;
             }
             return super.onTouchEvent(e);

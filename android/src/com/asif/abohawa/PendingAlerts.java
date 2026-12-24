@@ -308,8 +308,17 @@ public class PendingAlerts {
             BufferedReader br = new BufferedReader(
                 new InputStreamReader(in, "UTF-8"));
             StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
+            char[] buf = new char[4096];
+            int n;
+            long deadline = System.currentTimeMillis() + 20000;
+            while ((n = br.read(buf)) > 0) {
+                sb.append(buf, 0, n);
+                if (sb.length() > 512 * 1024
+                        || System.currentTimeMillis() > deadline) {
+                    br.close();
+                    return null; // oversized/slow: keep pending
+                }
+            }
             br.close();
             return rc >= 200 && rc < 300 ? sb.toString() : null;
         } catch (Exception e) {
@@ -329,7 +338,7 @@ public class PendingAlerts {
         final Context app = ctx.getApplicationContext();
         new Thread(new Runnable() { public void run() {
             String body = "{\"alertId\":\""
-                + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
+                + PushReceiver.jsonEsc(alertId)
                 + "\",\"type\":\"alert\",\"stage\":\"shown\""
                 + ",\"ts\":" + System.currentTimeMillis() + "}";
             postJson(app, PushReceiver.ACK_URL, body);
@@ -343,8 +352,9 @@ public class PendingAlerts {
         final Context app = ctx.getApplicationContext();
         new Thread(new Runnable() { public void run() {
             String body = "{\"alertId\":\""
-                + alertId.replace("\\", "\\\\").replace("\"", "\\\"")
-                + "\",\"type\":\"alert\",\"stage\":\"" + stage + "\""
+                + PushReceiver.jsonEsc(alertId)
+                + "\",\"type\":\"alert\",\"stage\":\""
+                + PushReceiver.jsonEsc(stage) + "\""
                 + ",\"ts\":" + System.currentTimeMillis() + "}";
             postJson(app, PushReceiver.ACK_URL, body);
         }}).start();
@@ -510,22 +520,31 @@ public class PendingAlerts {
     static String fetchPendingStaggered(final Context app) {
         final String[] result = new String[1];
         final boolean[] done = new boolean[1];
+        final int[] finished = new int[1];
         final Object lock = new Object();
         Thread a = new Thread(new Runnable() { public void run() {
             String r = postJson(app, PENDING_URL, "{}", 3000, 5000);
             synchronized (lock) {
                 if (r != null && result[0] == null) result[0] = r;
-                if (r != null) { done[0] = true; lock.notifyAll(); }
+                if (r != null) done[0] = true;
+                // Both attempts finished (even both failed):
+                // wake at once instead of waiting the full 9s.
+                if (++finished[0] >= 2) done[0] = true;
+                lock.notifyAll();
             }
         }});
         a.start();
         Thread b = new Thread(new Runnable() { public void run() {
             try { Thread.sleep(500); } catch (Exception ignored) {}
-            synchronized (lock) { if (done[0]) return; }
+            synchronized (lock) {
+                if (done[0]) { finished[0]++; lock.notifyAll(); return; }
+            }
             String r = postJson(app, PENDING_URL, "{}", 3000, 5000);
             synchronized (lock) {
                 if (r != null && result[0] == null) result[0] = r;
-                if (r != null) { done[0] = true; lock.notifyAll(); }
+                if (r != null) done[0] = true;
+                if (++finished[0] >= 2) done[0] = true;
+                lock.notifyAll();
             }
         }});
         b.start();

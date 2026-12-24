@@ -12,6 +12,7 @@ public class ApkProvider extends ContentProvider {
         if(uri==null||!"/instaweather-update.apk".equals(uri.getPath())
            ||(mode!=null&&!mode.startsWith("r")))
             throw new FileNotFoundException("not found");
+        if(getContext()==null) throw new FileNotFoundException("no context");
         File f=new File(getContext().getCacheDir(),"instaweather-update.apk");
         if(!f.exists()) throw new FileNotFoundException("apk not downloaded");
         return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY);

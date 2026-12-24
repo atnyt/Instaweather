@@ -19,7 +19,7 @@ public class Reconcile {
             if (!shouldRun(now, lastAt, running)) return;
             running = true; lastAt = now;
         }
-        new Thread(new Runnable() { public void run() {
+        Thread reconcileThread = new Thread(new Runnable() { public void run() {
             try {
                 SharedPreferences pr = WeatherEngine.p(app);
                 pr.edit().putLong("reconcileAt", System.currentTimeMillis())
@@ -52,6 +52,10 @@ public class Reconcile {
             } finally {
                 synchronized (LOCK) { running = false; }
             }
-        }}).start();
+        }});
+        try { reconcileThread.start(); }
+        catch (Throwable t) {
+            synchronized (LOCK) { running = false; }
+        }
     }
 }

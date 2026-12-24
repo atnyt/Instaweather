@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=154;
-    static final String SELF_NAME="4.34";
+    static final int SELF_CODE=155;
+    static final String SELF_NAME="4.35";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -223,8 +223,12 @@ public class UpdateManager {
             if(done!=null) done.run();
             return;
         }
+        // Force only when returning from the installer;
+        // ordinary resumes respect the 6h check interval
+        // instead of fetching 4 mirrors every unlock.
+        final boolean forceCheck=fromInstaller;
         new Thread(new Runnable(){public void run(){
-            try{ check(ctx,true); }catch(Exception e){}
+            try{ check(ctx,forceCheck); }catch(Exception e){}
             if(done!=null) done.run();
         }}).start();
     }

@@ -113,7 +113,9 @@ public class NetJobService extends JobService{
                 try{ ServerWatch.maybeProbeAsync(app,"net-return",true); }catch(Exception e){}
                 try{ PendingAlerts.flush(app,"net wake"); }
                 catch(Exception e){}
-                if(System.currentTimeMillis()-fetchedAt>2*60*1000L){
+                if(fetchedAt<=0
+                        ||fetchedAt>System.currentTimeMillis()
+                        ||System.currentTimeMillis()-fetchedAt>2*60*1000L){
                     String r=WeatherEngine.check(app,true);
                     retry="error".equals(r);
                     // Failed even with validated internet (server

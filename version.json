@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.34 radar: Fullscreen pill, brighter BD land + visible rivers, label padding. Alert/sound same.",
- "versionCode": 154,
- "versionName": "4.34"
+ "notes": "v4.35 all bug fix incl radar. Alert/sound same.",
+ "versionCode": 155,
+ "versionName": "4.35"
 }

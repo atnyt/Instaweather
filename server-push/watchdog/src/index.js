@@ -74,6 +74,29 @@ function recoveryReady(healthyCount) {
   return (healthyCount || 0) >= RECOVERY_SAMPLES;
 }
 const RUN_STALE_MS = 12 * 60 * 1000;
+// Pure health decision: returns a down reason or null. Future
+// timestamps (age < -60s) and present-but-unparseable values are
+// corruption = down; they used to read as fresh forever. One
+// signal absent while the other is fresh stays not-down
+// (rollout / single proof of life, mirrors worker + app).
+function healthDownReason(hbAge, runAge) {
+  if (hbAge != null && !Number.isFinite(hbAge)) return "heartbeat invalid";
+  if (runAge != null && !Number.isFinite(runAge)) return "last run invalid";
+  if (hbAge != null && hbAge < -60000) return "heartbeat in future";
+  if (runAge != null && runAge < -60000) return "last run in future";
+  if (hbAge == null && runAge == null) return "no heartbeat, no last run";
+  if (hbAge == null && runAge > RUN_STALE_MS)
+    return "no heartbeat, last run age " + runAge;
+  if (hbAge != null && hbAge > HB_STALE_MS)
+    return "heartbeat age " + Math.round(hbAge / 1000) + "s";
+  if (runAge != null && runAge > RUN_STALE_MS)
+    return "weather check age " + Math.round(runAge / 1000) + "s";
+  return null;
+}
+// App epoch is a small episode counter; clamp out corruption.
+function cleanEpoch(v) {
+  return Number.isSafeInteger(v) && v >= 0 && v <= 10000000 ? v : null;
+}
 // Keep these in sync with worker/src/index.js.
 const CONTROL_TTL = "900s";
 const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
@@ -122,8 +145,13 @@ async function updateControl(env, mutator) {
       row = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?")
         .bind("control-last").first();
     } catch { return { value: null, changed: false }; }
-    const cur = row && !(row.exp && row.exp <= Date.now())
-      ? JSON.parse(row.v) : null;
+    let cur = null;
+    if (row && !(row.exp && row.exp <= Date.now())) {
+      // Corrupt control JSON must not throw every cycle forever:
+      // treat as absent; the conditional UPDATE on row.v below
+      // then replaces it atomically.
+      try { cur = JSON.parse(row.v); } catch { cur = null; }
+    }
     const next = mutator(cur ? { ...cur } : null);
     if (!next) return { value: cur, changed: false };
     const exp = Date.now() + 30 * 24 * 3600 * 1000;
@@ -175,11 +203,12 @@ async function getOrCreateControl(env, down) {
   // Stamp the current handover epoch so the app can ignore a
   // stale control from an older epoch (v3.87).
   const ho = await kvGet(env, "handover").catch(() => null);
-  const epoch = ho && ho.epoch != null ? ho.epoch : null;
+  const epoch = ho ? cleanEpoch(ho.epoch) : null;
   let reused = false;
   const { value } = await updateControl(env, cur => {
     if (cur && cur.type === type && !cur.ackedAt &&
-        now - (cur.ts || 0) <= CONTROL_REUSE_MS) {
+        cur.ts && cur.ts <= now + 5 * 60 * 1000 &&
+        now - cur.ts <= CONTROL_REUSE_MS) {
       reused = true;
       return { ...cur, lastAttemptAt: now };
     }
@@ -339,15 +368,18 @@ async function check(env, simulate) {
       hb = await kvGetStrict(env, "heartbeat");
       last = await kvGetStrict(env, "lastrun");
     } catch { return { ok: false, error: "state read failed, cycle skipped" }; }
-    const hbAge = hb && hb.at ? now - hb.at : null;
-    const runAge = last && last.at ? now - Date.parse(last.at) : null;
-    if (hbAge == null) {
-      // Heartbeat not started yet (main not redeployed): fall back
-      // to weather-run age so we never false-alarm during rollout.
-      if (runAge == null || runAge > RUN_STALE_MS) { down = true; reason = "no heartbeat, last run age " + runAge; }
-    } else if (hbAge > HB_STALE_MS) {
+    // Present-but-invalid timestamps yield NaN ages, which
+    // healthDownReason counts as down; absent yields null.
+    const hbAge = hb && hb.at != null
+      ? (typeof hb.at === "number" ? now - hb.at : NaN) : null;
+    const runAge = last && last.at != null
+      ? now - Date.parse(last.at) : null;
+    const downReason = healthDownReason(hbAge, runAge);
+    if (downReason && hbAge != null && Number.isFinite(hbAge) &&
+        hbAge > HB_STALE_MS) {
       // Pre-alarm direct verify: one /health call; a fresh heartbeat
       // there means D1 read lag, not a dead server -> no false alarm.
+      // A negative (future) age is never "fresh".
       let fresh = false;
       try {
         if (!env.MAIN_URL) throw new Error("MAIN_URL unset, skip verify");
@@ -355,11 +387,12 @@ async function check(env, simulate) {
           headers: { "x-test-secret": env.TEST_SECRET || "" },
           signal: AbortSignal.timeout(5000) });
         const h = await r.json();
-        fresh = h && h.heartbeatAgeSec != null && h.heartbeatAgeSec <= 90;
+        fresh = h && h.heartbeatAgeSec != null &&
+          h.heartbeatAgeSec >= 0 && h.heartbeatAgeSec <= 90 &&
+          h.down !== true;
       } catch {}
-      if (!fresh) { down = true; reason = "heartbeat age " + Math.round(hbAge / 1000) + "s"; }
-    }
-    else if (runAge != null && runAge > RUN_STALE_MS) { down = true; reason = "weather check age " + Math.round(runAge / 1000) + "s"; }
+      if (!fresh) { down = true; reason = downReason; }
+    } else if (downReason) { down = true; reason = downReason; }
   }
   if (simulate) {
     // Test only: ephemeral sim- control, never write real state, so
@@ -518,4 +551,5 @@ export class WatchdogDO {
 
 // Pure helpers exported for node regression checks (no effect
 // on the Worker runtime).
-export { validateSuspect, nextHealthyCount, recoveryReady };
+export { validateSuspect, nextHealthyCount, recoveryReady,
+  healthDownReason, cleanEpoch };

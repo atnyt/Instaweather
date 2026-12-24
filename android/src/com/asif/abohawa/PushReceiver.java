@@ -329,9 +329,16 @@ public class PushReceiver extends BroadcastReceiver {
     }
 
     static String jsonEsc(String v) {
-        return v == null ? "" : v.replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", " ").replace("\r", " ");
+        if (v == null) return "";
+        StringBuilder sb = new StringBuilder(v.length());
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '\\') sb.append("\\\\");
+            else if (c == '"') sb.append("\\\"");
+            else if (c < 0x20) sb.append(' ');
+            else sb.append(c);
+        }
+        return sb.toString();
     }
 
     // v3.87 full /sync payload (backward compatible: old fields
@@ -436,10 +443,13 @@ public class PushReceiver extends BroadcastReceiver {
                 : dual[0] + "," + dual[1] + ","
                     + WeatherEngine.dualTargetName(ctx, lat, lon))
             + "|" + (pr.contains("routeLat")
+                && !WeatherEngine.routeExpired(pr,
+                    System.currentTimeMillis())
                 ? pr.getFloat("routeLat", 0) + ","
                     + pr.getFloat("routeLon", 0) + ","
                     + pr.getString("routeName", "") + ","
-                    + pr.getLong("routeDepartAt", 0)
+                    + pr.getLong("routeDepartAt", 0) + ","
+                    + pr.getLong("routeSetAt", 0)
                 : "-")
             + "|" + pr.getString("place", "")
             + "|" + WeatherEngine.locationOff(ctx);
@@ -716,7 +726,7 @@ public class PushReceiver extends BroadcastReceiver {
             syncRunning = true;
         }
         final boolean f0 = force, l0 = preferLive;
-        new Thread(new Runnable() { public void run() {
+        Thread syncThread = new Thread(new Runnable() { public void run() {
           try {
             boolean f = f0, l = l0;
             while (true) {
@@ -749,7 +759,20 @@ public class PushReceiver extends BroadcastReceiver {
                 try { r.run(); } catch (Exception ignored) {}
             }
           }
-        }}).start();
+        }});
+        try { syncThread.start(); }
+        catch (Throwable t) {
+            // Thread could not start: never wedge single-flight.
+            List<Runnable> done;
+            synchronized (PushReceiver.class) {
+                syncRunning = false; syncPendingForce = false;
+                syncPendingLive = false;
+                done = new ArrayList<>(syncDone); syncDone.clear();
+            }
+            for (Runnable r : done) {
+                try { r.run(); } catch (Exception ignored) {}
+            }
+        }
     }
 
     public static void syncAsync(Context ctx, boolean force,

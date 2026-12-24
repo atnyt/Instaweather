@@ -17,8 +17,9 @@
  *     dedupes by controlId, so it renews its server-down flag without
  *     buzzing again; if the first push never arrived, the reminder is
  *     the one that buzzes).
- *   - First healthy check after an episode = recovery: one
- *     type=server_ok push + one recovery email.
+ *   - 2 consecutive healthy checks after an episode = recovery:
+ *     one type=server_ok push + one recovery email (one healthy
+ *     blip during a flap never sends server_ok).
  *   - Every run pings healthchecks.io (URL from Script Properties) so a
  *     dead Apps Script / dead Google account is itself detected there.
  *     The ping means "this watchdog ran", NOT "the server is healthy":
@@ -86,6 +87,11 @@ var EMAIL_TO = 'asif.rana5c@gmail.com';
 var TIME_ZONE = 'Asia/Dhaka';
 
 var FAILS_TO_ALERT = 2;
+var HEALTHY_TO_RECOVER = 2;            // consecutive healthy checks
+var CHECK_GAP_EXPIRY_MS = 20 * 60 * 1000; // unobserved gap: fail/
+                                       // healthy streaks expire
+var EPISODE_RENEW_MS = 7 * 24 * 60 * 60 * 1000; // reminder budget
+                                       // renews weekly in a long episode
 var REMINDER_MS = 60 * 60 * 1000;      // hourly silent reminder
 var MAX_REMINDERS = 48;                // per episode (~2 days)
 var MAX_PUSH_ATTEMPTS = 36;            // per transition, 5 min apart
@@ -268,6 +274,15 @@ function selfTest() {
   expect('heartbeat missing but run fresh = healthy (mirrors Worker)',
     decideHealth_(200, {ok: true, down: false,
       heartbeatAgeSec: null, lastRunAgeSec: 60}).healthy);
+  expect('negative heartbeat age = down (future timestamp)',
+    !decideHealth_(200, {ok: true, down: false,
+      heartbeatAgeSec: -3600, lastRunAgeSec: 60}).healthy);
+  expect('negative run age = down (future timestamp)',
+    !decideHealth_(200, {ok: true, down: false,
+      heartbeatAgeSec: 10, lastRunAgeSec: -3600}).healthy);
+  expect('small clock skew still healthy',
+    decideHealth_(200, {ok: true, down: false,
+      heartbeatAgeSec: -5, lastRunAgeSec: 60}).healthy);
   expect('http 500 = fail',
     !decideHealth_(500, null).healthy);
   expect('bad json = fail',
@@ -394,6 +409,34 @@ function runCheck_() {
   var state = loadState_();
   var now = Date.now();
   var health = fetchHealth_();
+  // Streak expiry across an unobserved gap (trigger paused /
+  // script dead): fails or healthy checks from before the gap
+  // must not combine with today's sample into a false episode
+  // or a false recovery.
+  if (!state.lastCheckAt ||
+      now - state.lastCheckAt > CHECK_GAP_EXPIRY_MS ||
+      state.lastCheckAt > now + CHECK_GAP_EXPIRY_MS) {
+    if (!state.alertedDown) {
+      state.consecutiveFails = 0;
+      state.firstFailAt = null;
+    }
+    state.consecutiveHealthy = 0;
+  }
+  // Episode expiry/renewal: a corrupt/future episode start is
+  // repaired, and after 7 days the hourly-reminder budget
+  // renews so a very long episode is never permanently silent
+  // (same controlId, no new buzz episode).
+  if (state.alertedDown) {
+    if (!state.episodeStartedAt ||
+        state.episodeStartedAt > now + CHECK_GAP_EXPIRY_MS) {
+      state.episodeStartedAt = now;
+    } else if (now - state.episodeStartedAt >= EPISODE_RENEW_MS) {
+      state.episodeStartedAt = now;
+      state.reminderAttempts = 0;
+      state.reminderCount = 0;
+      state.lastReminderAttemptAt = 0;
+    }
+  }
   state.lastCheckAt = now;
   state.lastHealthOk = health.healthy;
   state.lastReason = health.reason;
@@ -403,7 +446,9 @@ function runCheck_() {
   if (health.healthy) {
     state.consecutiveFails = 0;
     state.firstFailAt = null;
-    if (state.alertedDown && !state.pendingRecovery) {
+    state.consecutiveHealthy = (state.consecutiveHealthy || 0) + 1;
+    if (state.alertedDown && !state.pendingRecovery &&
+        state.consecutiveHealthy >= HEALTHY_TO_RECOVER) {
       state.pendingRecovery = true;
       state.recoveredAt = now;
       state.recoveryControlId = 'ok-' + Utilities.getUuid();
@@ -422,6 +467,7 @@ function runCheck_() {
       saveState_(state);
     }
   } else {
+    state.consecutiveHealthy = 0;
     if (state.pendingRecovery && state.recoveryPushOk) {
       // Phone was told "server back", then it failed again: that
       // episode is over. Require a fresh 2 consecutive fails before
@@ -602,6 +648,7 @@ function attemptRecovery_(state, now) {
 }
 
 function resetEpisode_(state) {
+  state.consecutiveHealthy = 0;
   state.alertedDown = false;
   state.pendingRecovery = false;
   state.controlId = null;
@@ -655,10 +702,10 @@ function fetchHealth_() {
 
 /** Pure decision, unit-tested by selfTest(). */
 function decideHealth_(status, body) {
-  var hb = body && typeof body.heartbeatAgeSec === 'number'
-    ? body.heartbeatAgeSec : null;
-  var run = body && typeof body.lastRunAgeSec === 'number'
-    ? body.lastRunAgeSec : null;
+  var hb = body && typeof body.heartbeatAgeSec === 'number' &&
+      isFinite(body.heartbeatAgeSec) ? body.heartbeatAgeSec : null;
+  var run = body && typeof body.lastRunAgeSec === 'number' &&
+      isFinite(body.lastRunAgeSec) ? body.lastRunAgeSec : null;
   function fail(reason) {
     return {healthy: false, reason: reason,
             heartbeatAgeSec: hb, lastRunAgeSec: run};
@@ -667,6 +714,10 @@ function decideHealth_(status, body) {
   if (!body || typeof body !== 'object') return fail('bad_json');
   if (body.ok !== true) return fail('ok_not_true');
   if (hb === null && run === null) return fail('no_ages');
+  // Negative age = future timestamp on the Worker (corruption):
+  // it must never read as fresh. Small skew (<=60s) is tolerated.
+  if (hb !== null && hb < -60) return fail('heartbeat_future_' + hb + 's');
+  if (run !== null && run < -60) return fail('run_future_' + run + 's');
   if (hb !== null && hb > 90) return fail('heartbeat_stale_' + hb + 's');
   if (run !== null && run > 720) return fail('run_stale_' + run + 's');
   if (body.down === true) return fail('down_flag');
@@ -946,6 +997,9 @@ function loadState_() {
   }
   if (typeof state.consecutiveFails !== 'number') {
     state.consecutiveFails = 0;
+  }
+  if (typeof state.consecutiveHealthy !== 'number') {
+    state.consecutiveHealthy = 0;
   }
   if (typeof state.alertedDown !== 'boolean') state.alertedDown = false;
   if (typeof state.pendingRecovery !== 'boolean') {

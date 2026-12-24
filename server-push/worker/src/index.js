@@ -239,9 +239,14 @@ async function resolveEventId(scope, keys, sev, now) {
   const prev = await cacheGet(recKey).catch(() => null);
   if (prev && prev.eventId && prev.until > now) return prev.eventId;
   const eventId = makeEventId(scope, sorted, sev, now);
+  // Event identity must outlive the pending row it dedupes: a
+  // sev3 pending lives 6h but a 2h bundle window would let the
+  // same bundle re-derive a NEW eventId at +2h and duplicate.
+  const ttlSec = Math.max(bundleWindowSec(sorted),
+    Math.floor(pendingExpiryMs(sev || 1) / 1000));
   await cachePut(recKey,
-    { eventId, at: now, until: now + bundleWindowSec(sorted) * 1000 },
-    bundleWindowSec(sorted)).catch(() => {});
+    { eventId, at: now, until: now + ttlSec * 1000 },
+    ttlSec).catch(() => {});
   return eventId;
 }
 // FCM data fields every alert push carries (all values strings).
@@ -279,7 +284,10 @@ function cleanPlaces(raw) {
 function parseEpoch(v) {
   const n = typeof v === "string" && /^[0-9]+$/.test(v.trim())
     ? Number(v) : v;
-  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  // App epoch is a small episode counter (+1 per outage). A huge
+  // value is corruption/attack: rejecting it stops one bad write
+  // poisoning the stored epoch so every real handover looks stale.
+  return Number.isSafeInteger(n) && n >= 0 && n <= 10000000 ? n : null;
 }
 function cleanState(v) {
   const s = String(v || "").trim().toUpperCase();
@@ -491,13 +499,28 @@ async function health(req, env) {
     ["lastrun", "heartbeat", "bmdcap", "delivery-recent",
      "handover", "sync", "calibration"]).catch(() => ({}));
   const last = rows.lastrun || null, hb = rows.heartbeat || null;
-  const lastRunAgeSec = last && last.at
-    ? Math.max(0, Math.round((Date.now() - Date.parse(last.at)) / 1000)) : null;
-  const heartbeatAgeSec = hb && hb.at
-    ? Math.max(0, Math.round((Date.now() - hb.at) / 1000)) : null;
-  const down = (heartbeatAgeSec == null && lastRunAgeSec == null)
-    || (heartbeatAgeSec != null && heartbeatAgeSec > 90)
-    || (lastRunAgeSec != null && lastRunAgeSec > 720);
+  // Age is truthful, never clamped to 0: a future timestamp gives
+  // a negative age. Present-but-unparseable, or >60s in the
+  // future, is corruption and counts as down (clamping it to 0
+  // masked a dead chain until the future time passed). One
+  // signal absent while the other is fresh stays not-down,
+  // mirroring the app probe (rollout / single proof of life).
+  const ageOf = (rec, parse) => {
+    if (!rec || rec.at == null) return { age: null, invalid: false };
+    const t = parse(rec.at);
+    if (!Number.isFinite(t)) return { age: null, invalid: true };
+    return { age: Math.round((Date.now() - t) / 1000), invalid: false };
+  };
+  const runA = ageOf(last, v => Date.parse(v));
+  const hbA = ageOf(hb, v => typeof v === "number" ? v : NaN);
+  const lastRunAgeSec = runA.age;
+  const heartbeatAgeSec = hbA.age;
+  const down = runA.invalid || hbA.invalid
+    || (heartbeatAgeSec == null && lastRunAgeSec == null)
+    || (heartbeatAgeSec != null &&
+        (heartbeatAgeSec > 90 || heartbeatAgeSec < -60))
+    || (lastRunAgeSec != null &&
+        (lastRunAgeSec > 720 || lastRunAgeSec < -60));
   // Public shape is deliberately minimal: ages only (the app's
   // ServerWatch needs them to tell down from unknown). Everything
   // else — sources, BMD, delivery, quota — is detail behind auth.
@@ -714,16 +737,16 @@ async function alertControl(req, env, down) {
   // Stamp the current handover epoch (watchdog may pass its own)
   // so the app can ignore a stale control from an older epoch.
   const hoEpoch = parseEpoch(body.epoch) ??
-    ((await cacheGet("handover").catch(() => null)) || {}).epoch;
+    parseEpoch(((await cacheGet("handover").catch(() => null)) || {}).epoch);
   let control = null, alreadyAcked = false, alreadySent = false;
   let staleControl = false;
   await updateControl(cur => {
     alreadyAcked = false; alreadySent = false; staleControl = false;
-    // A delayed older control of the opposite type must not
-    // overwrite a newer stored control (stale server_down
-    // arriving after server_ok).
+    // A delayed older control must not overwrite a newer stored
+    // control, whatever its type: same-type stale would also
+    // wipe the newer ack/attempts state. Resending the SAME
+    // controlId (ack-resend / lost-response retry) is exempt.
     if (givenTs && cur && cur.ts && givenTs < cur.ts
-        && cur.type !== type
         && !(givenId && cur.controlId === givenId)) {
       staleControl = true; control = cur; return null;
     }
@@ -831,7 +854,10 @@ async function pendingStore(a) {
   const now = Date.now();
   const keys = cleanKeys(a.keys || a.key || "");
   const row = { ...a, createdAt: a.createdAt || now,
-    expiresAt: (a.createdAt || now) + pendingExpiryMs(a.sev || 1),
+    // Caller expiry (BMD CAP <expires>) can only shorten the
+    // severity window, never extend it.
+    expiresAt: Math.min((a.createdAt || now) + pendingExpiryMs(a.sev || 1),
+      Number.isFinite(a.expiresAt) ? a.expiresAt : Infinity),
     repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null,
     eventId: a.eventId || a.alertId || "", keys: keys.join(","),
     place: a.place || "", placeId: a.placeId || "" };
@@ -1378,7 +1404,7 @@ async function sync(req, env) {
     lat, lon, name, token, route, departure, places, locationOff,
     routeSetAt: route ? (routeSame && prev.routeSetAt ? prev.routeSetAt : Date.now()) : 0,
     at: Date.now(),
-  }, 30 * 24 * 3600);
+  }, 30 * 24 * 3600, true); // strict: never ack an unpersisted sync
   await cachePut("token-dead", null, 1).catch(() => {}); // fresh sync revives
 
   // Optional epoch/state: only a NEWER epoch moves the stored
@@ -1490,6 +1516,10 @@ async function handover(req, env) {
   const alertsIn = Array.isArray(rawAlerts) ? rawAlerts.slice(0, 100) : [];
   const suppressed = [], journal = [];
   let suppressedPending = 0;
+  const ackedIds = new Set(); // one pendingAck per row, however
+  // many journal entries match it
+  let keyOps = 0; // dedupe-key budget: 100 alerts x 12 keys
+  // would blow the per-invocation subrequest cap many times over
   const pending = await pendingRows().catch(() => []);
   for (const a of alertsIn) {
     if (!a || typeof a !== "object") continue;
@@ -1533,12 +1563,23 @@ async function handover(req, env) {
       const remainSec = dedupeWindowSec(key) -
         Math.floor((now - firedAt) / 1000);
       if (remainSec <= 0) continue;
+      if (keyOps >= 24 || !optionalBudgetOk()) break;
+      keyOps++;
       const seenKey = "alert/" + loc + "/" + key;
       const seen = await cacheGet(seenKey).catch(() => null);
-      if (!seen || sev > (seen.sev || 0))
+      // Extend, never shorten: a later handover firing moves the
+      // window end out even at equal/lower severity (keeping the
+      // higher severity), instead of the old record expiring on
+      // its original schedule and letting the server re-fire.
+      const at = Math.max(firedAt, (seen && seen.at) || 0);
+      const ttlSec = dedupeWindowSec(key) -
+        Math.floor((now - at) / 1000);
+      if (ttlSec > 0 && (!seen || sev > (seen.sev || 0) ||
+          firedAt > (seen.at || 0)))
         await cachePut(seenKey,
-          { sev, at: firedAt, via: "handover", eventId },
-          remainSec).catch(() => {});
+          { sev: Math.max(sev, (seen && seen.sev) || 0), at,
+            via: "handover", eventId },
+          ttlSec).catch(() => {});
       suppressed.push(key);
     }
     // Ack matching unacked pending so repush/flush cannot re-fire
@@ -1551,11 +1592,17 @@ async function handover(req, env) {
       // Same key+place ack only for a pending created at or
       // before the journal alert fired (+5 min slack): an old
       // journal entry must not cancel a fresh pending.
+      // Both placeIds must be present and equal: a missing id on
+      // either side used to match ANY place, so one place's
+      // journal could ack another place's pending. Same-event
+      // matching above is unaffected.
       const sameKeyPlace = (row.sev || 1) <= sev &&
         rowKeys.some(k => keys.includes(k)) &&
-        (!row.placeId || !placeId || row.placeId === placeId) &&
+        !!row.placeId && !!placeId && row.placeId === placeId &&
         (row.createdAt || 0) <= firedAt + 5 * 60 * 1000;
       if (!sameEvent && !sameKeyPlace) continue;
+      if (ackedIds.has(row.alertId)) continue;
+      ackedIds.add(row.alertId);
       if (await pendingAck(row.alertId).catch(() => false))
         suppressedPending++;
     }
@@ -1573,7 +1620,9 @@ async function handover(req, env) {
     outageEndedAt: num(body.outageEndedAt ?? body.endedAt) || now,
     alerts: journal.slice(-50), quota,
     suppressedCount: suppressed.length, suppressedPending };
-  await cachePut("handover", record, 30 * 24 * 3600);
+  // Strict: acking an unpersisted handover would let the app
+  // return to NORMAL while the server kept no suppression state.
+  await cachePut("handover", record, 30 * 24 * 3600, true);
   return json({ ok: true, ack: true, type: "handover_ack",
     accepted: true, stale: false, epoch, state,
     serverState: state, lastHandoverAt: now,
@@ -1768,9 +1817,16 @@ async function runCheck(env, fast) {
     }
   }
 
-  const prev = await cacheGet("baseline/" + locKey);
+  const prevRaw = await cacheGet("baseline/" + locKey);
+  // Stale (or future-dated) baseline is NO baseline for crossing
+  // checks: a days-old prev above a threshold used to suppress
+  // today's sev3 heat/wind/aqi crossing forever. prevRaw is kept
+  // only for departAlertFor continuity below.
+  const recent = !!prevRaw && Number.isFinite(prevRaw.at) &&
+    now - prevRaw.at <= 45 * 60 * 1000 &&
+    now - prevRaw.at >= -5 * 60 * 1000;
+  const prev = recent ? prevRaw : null;
   const hasPrev = !!prev;
-  const recent = hasPrev && now - prev.at <= 45 * 60 * 1000;
   const wasRaining = hasPrev && (isRainCode(prev.code) || prev.precip >= 0.1);
   const nowRaining = isRainCode(code) || precip >= 0.1;
   const alerts = [];
@@ -1779,7 +1835,7 @@ async function runCheck(env, fast) {
   if (sync && sync.route && !routeExpired(sync, now) &&
       (!fast || (sync.departure > now &&
         sync.departure - now <= 3 * 3600 * 1000))) {
-    const ra = await routeAlerts(sync, now, prev).catch(() => []);
+    const ra = await routeAlerts(sync, now, prevRaw).catch(() => []);
     alerts.push(...ra);
   }
 
@@ -1838,7 +1894,7 @@ async function runCheck(env, fast) {
     alerts.push({ key: "fog_taf", sev: 2, text: "Dense fog is forecast in the coming hours. Be careful on the road." });
 
   const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 200 && hasPrev && prev.aqi <= 200)
+  if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
     alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
   else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
@@ -1928,7 +1984,7 @@ async function runCheck(env, fast) {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: fresh.some(a => a.key === "route_departure")
         ? (sync ? sync.departure || 0 : 0)
-        : (prev ? prev.departAlertFor || 0 : 0),
+        : (prevRaw ? prevRaw.departAlertFor || 0 : 0),
     }, 7 * 24 * 3600]);
     for (const a of fresh)
       endWrites.push([dedupeKeyOf(a),
@@ -2029,9 +2085,12 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     code = cloudCode(code, main.cloudCover);
   const agg = aggregates(main, now);
   const gustNext = Math.max(agg.gustNext, main.gust);
-  const prev = await cacheGet("baseline/" + loc).catch(() => null);
+  const prevRaw = await cacheGet("baseline/" + loc).catch(() => null);
+  const recent = !!prevRaw && Number.isFinite(prevRaw.at) &&
+    now - prevRaw.at <= 45 * 60 * 1000 &&
+    now - prevRaw.at >= -5 * 60 * 1000;
+  const prev = recent ? prevRaw : null; // stale = absent, as primary
   const hasPrev = !!prev;
-  const recent = hasPrev && now - prev.at <= 45 * 60 * 1000;
   const wasRaining = hasPrev &&
     (isRainCode(prev.code) || prev.precip >= 0.1);
   const nowRaining = isRainCode(code) || precip >= 0.1;
@@ -2072,7 +2131,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   else if (gustNext >= 40 && lastGustNext < 40)
     alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
   const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 200 && hasPrev && prev.aqi <= 200)
+  if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
     alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
   else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
@@ -2123,7 +2182,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
-      departAlertFor: prev ? prev.departAlertFor || 0 : 0,
+      departAlertFor: prevRaw ? prevRaw.departAlertFor || 0 : 0,
     }, 7 * 24 * 3600]];
     for (const a of fresh)
       writes.push(["alert/" + loc + "/" + a.key,
@@ -2285,9 +2344,15 @@ async function routeAlerts(sync, now, prev) {
     else if (prob >= 80) { why = `Rain is very likely on your route to ${rName} in the next 2 hours (${prob}%).`; wsev = 1; }
     if (why && wsev > emergSev) { emerg = `${why} Now ${Math.round(t)}°C, ${condition(c)}.`; emergSev = wsev; }
   }
+  // Internal ds/wsev: 4 thunder, 3 heavy rain, 2 wind, 1 rain
+  // likely. Map to real severity (thunder/heavy = 3, wind = 2,
+  // rain likely = 1) instead of every route alert being sev3
+  // Emergency with dual-track + 6h pending.
   if (departWhy && (!prev || prev.departAlertFor !== departAt))
-    out.push({ key: "route_departure", sev: 3, text: departWhy });
-  if (emerg) out.push({ key: "route_emergency", sev: 3, text: emerg });
+    out.push({ key: "route_departure",
+      sev: Math.min(3, Math.max(1, departSev)), text: departWhy });
+  if (emerg) out.push({ key: "route_emergency",
+    sev: Math.min(3, Math.max(1, emergSev)), text: emerg });
   return out;
 }
 
@@ -3111,7 +3176,13 @@ async function cacheGet(name) {
     return r ? await r.json() : null;
   } catch { return null; }
 }
-async function cachePut(name, value, ttlSec) {
+// strict=true (sync / handover / BMD state): a D1 failure must
+// THROW instead of silently falling back to per-colo Cache,
+// where cacheGet would keep returning the old D1 row and the
+// caller would ack state that was never persisted. Default
+// stays best-effort so existing fire-and-forget callers and
+// the no-D1 Cache-only mode are unchanged.
+async function cachePut(name, value, ttlSec, strict) {
   bumpSubreq();
   if (ENV && ENV.DB) {
     try {
@@ -3123,7 +3194,7 @@ async function cachePut(name, value, ttlSec) {
       bumpSubreq(); // Cache delete is a second op
       try { await caches.default.delete(cacheKey(name)); } catch {}
       return;
-    } catch { /* fall through to Cache */ }
+    } catch (e) { if (strict) throw e; /* fall through to Cache */ }
   }
   await caches.default.put(cacheKey(name), new Response(JSON.stringify(value), {
     headers: { "content-type": "application/json",
@@ -3281,6 +3352,11 @@ async function pollBmdCapLocked(env, maxItems) {
     { seen: [], queue: [], fails: 0, nextPollAt: 0 };
   st.seen = st.seen || [];
   st.queue = st.queue || [];
+  { // Drop duplicate GUIDs already persisted by the old merge.
+    const qSeen = new Set();
+    st.queue = st.queue.filter(q => q && q.guid &&
+      !qSeen.has(q.guid) && qSeen.add(q.guid));
+  }
   const seen = new Set(st.seen);
   const pollDue = !st.nextPollAt || now >= st.nextPollAt;
   if (!pollDue && !st.queue.length) return { skipped: true };
@@ -3290,7 +3366,7 @@ async function pollBmdCapLocked(env, maxItems) {
   const token = (sync && sync.token) || env.DEVICE_TOKEN;
   const save = () => cachePut("bmdcap",
     { ...st, seen: [...seen].slice(-BMD_SEEN_CAP),
-      queue: st.queue.slice(0, BMD_QUEUE_CAP) }, 30 * 24 * 3600);
+      queue: st.queue.slice(0, BMD_QUEUE_CAP) }, 30 * 24 * 3600, true);
   let rssError = null, overflow = false;
   if (pollDue && optionalBudgetOk()) {
     try {
@@ -3312,9 +3388,12 @@ async function pollBmdCapLocked(env, maxItems) {
         for (const chunk of rss.split(/<item>/).slice(1)) {
           const guid = xmlTag(chunk, "guid"), link = xmlTag(chunk, "link");
           const pub = Date.parse(xmlTag(chunk, "pubDate"));
-          if (guid && link && !seen.has(guid) && !queued.has(guid))
+          if (guid && link && !seen.has(guid) && !queued.has(guid)) {
+            queued.add(guid); // same GUID twice in one RSS feed
+            // must queue once, not once per <item>
             items.push({ guid, link, pub: pub || null, attempts: 0,
               nextTryAt: 0 });
+          }
         }
         items.sort((a, b) => (b.pub || 0) - (a.pub || 0)); // newest first
         for (const it of items) {
@@ -3373,7 +3452,10 @@ async function pollBmdCapLocked(env, maxItems) {
     const v = validateBmdCap(xml, lat, lon, now, extraLat, extraLon,
       sync && Array.isArray(sync.places) ? sync.places : []);
     if (!v.ok) { await dropTerminal(); continue; } // terminal reject
-    const alertId = "bmd-" + item.guid.slice(0, 64);
+    // Hash the whole GUID: slice(0,64) collided for GUIDs sharing
+    // a long common prefix (URL-style GUIDs), merging two
+    // different warnings into one pending/ack row.
+    const alertId = "bmd-" + hashStr(item.guid);
     // Deterministic from the CAP GUID: same warning, same event.
     const eventId = "ev-bmd-" + hashStr(item.guid);
     const title = v.sev >= 3 ? "Emergency" : "BMD warning";
@@ -3386,7 +3468,8 @@ async function pollBmdCapLocked(env, maxItems) {
     const enqueued = await pendingStore({ alertId, eventId,
       key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
       placeId: v.placeId || "",
-      title, body, sev: v.sev, createdAt: now, lastPushAt: now })
+      title, body, sev: v.sev, createdAt: now, lastPushAt: now,
+      expiresAt: v.expires }) // never outlive the CAP warning
       .catch(() => false);
     if (!enqueued) { await retryLater(); continue; }
     seen.add(item.guid);
@@ -3399,7 +3482,9 @@ async function pollBmdCapLocked(env, maxItems) {
     let fcmOk = false;
     if (token) {
       const r = await sendPush(env, token, {
-        title, body, ttlSec: pendingExpiryMs(v.sev) / 1000,
+        title, body,
+        ttlSec: Math.max(1, Math.min(pendingExpiryMs(v.sev),
+          v.expires - now) / 1000),
         data: { type: "alert", alertId,
           ...eventData(eventId, ["bmd_cap"], v.place, v.placeId),
           sev: String(v.sev), title, body, ts: String(now) },
@@ -3513,7 +3598,9 @@ async function deliveryStats(req, env) {
 async function sendPush(env, token, msg) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "FCM secrets not set" };
-  let access = await getAccessToken(env);
+  let access;
+  try { access = await getAccessToken(env); }
+  catch { return { ok: false, status: 0, error: "oauth failed" }; }
   // Priority split: HIGH only sev2/sev3 alerts and server_down;
   // NORMAL for loc, pending_wake, sev1, server_ok, test (a NORMAL
   // data push may wait for the next device wake — intended for
@@ -3570,11 +3657,18 @@ async function sendPush(env, token, msg) {
       android: { ...message.android,
         notification: { ...message.android.notification,
           tag: data.alertId } } };
-    const [a, b] = await Promise.all([sendOne(notifMsg), sendOne(dataMsg)]);
+    // allSettled: one track throwing (network/timeout) must not
+    // discard the other track's success or throw to the caller.
+    const settled = await Promise.allSettled(
+      [sendOne(notifMsg), sendOne(dataMsg)]);
+    const pick = r => r.status === "fulfilled" ? r.value
+      : { ok: false, status: 0, body: "" };
+    const a = pick(settled[0]), b = pick(settled[1]);
     return { ok: a.ok || b.ok, status: a.status, dual: true,
       notifOk: a.ok, dataOk: b.ok, body: (a.body||"").slice(0,150) };
   }
-  return sendOne(message);
+  return sendOne(message).catch(() =>
+    ({ ok: false, status: 0, error: "fcm fetch failed" }));
 }
 
 let cachedToken = null, cachedExp = 0;
