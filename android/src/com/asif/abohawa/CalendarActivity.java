@@ -496,8 +496,8 @@ public class CalendarActivity extends Activity{
                             String hol=BdCalendar.holiday(this,day);
                             boolean hasEv=!BdCalendar.eventsOn(this,day).isEmpty();
                             boolean regional=hol!=null&&hol.contains("Hill Districts only");
-                            TextView dn=tv(""+dnum,8,regional?0xFFC98A8A:(hol!=null?CORAL:dayColor(day,hol)),3); // v4.81 regional muted, weekend holiday crisp
-                            dn.setGravity(Gravity.CENTER);
+                            TextView dn=tv(""+dnum,8,regional?0xFFC98A8A:(hol!=null?CORAL:dayColor(day,hol)),3); // v4.84 holiday full #E05B5B no Fri/Sat dim, regional muted distinct, weekend holiday crisp
+                            dn.setGravity(Gravity.CENTER); dn.setAlpha(1f); // v4.84 zero opacity dimming on holidays
                             dn.setIncludeFontPadding(false);
                             dn.setHeight(dp(11)); cell.addView(dn);
                             TextView dt=tv(regional?"\u25cb":(hol!=null?"\u25cf":(hasEv?"\u25cf":" ")),4,
@@ -1068,6 +1068,7 @@ public class CalendarActivity extends Activity{
         final int hourH=56, labelW=58;
         FrameLayout grid=new FrameLayout(this);
         grid.setBackground(flatBg(20)); // v4.79 flat #0A0A0A/#222222 timeline
+        grid.setClipChildren(false); grid.setClipToPadding(false); // v4.84 Now dot never clipped
         LinearLayout.LayoutParams glp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(hourH*24+16));
         glp.topMargin=dp(12); grid.setLayoutParams(glp);
@@ -1183,9 +1184,13 @@ public class CalendarActivity extends Activity{
             fl.leftMargin=dp(labelW); fl.rightMargin=dp(12);
             fl.topMargin=dp(8+mins*hourH/60f);
             grid.addView(line,fl);
-            TextView dot=tv("\u25cf",10,CORAL,1);
-            FrameLayout.LayoutParams dl=new FrameLayout.LayoutParams(dp(14),dp(14));
-            dl.leftMargin=dp(labelW+1); // v4.81 right of hour labels dl.topMargin=dp(8+mins*hourH/60f)-dp(7);
+            View dot=new View(this); // v4.84 Now dot unclipped oval, right of hour labels
+            GradientDrawable nd=new GradientDrawable();
+            nd.setShape(GradientDrawable.OVAL); nd.setColor(CORAL);
+            dot.setBackground(nd);
+            FrameLayout.LayoutParams dl=new FrameLayout.LayoutParams(dp(8),dp(8));
+            dl.leftMargin=dp(labelW-4);
+            dl.topMargin=dp(8+mins*hourH/60f)-dp(4);
             grid.addView(dot,dl);
         }
         return grid;
@@ -1512,7 +1517,7 @@ public class CalendarActivity extends Activity{
             String badge,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(11),dp(4),dp(11));
         View bar=new View(this);
-        bar.setBackgroundColor("Regional".equals(badge)?0xFF9A6A6A:(holiday?CORAL:WHITE)); // v4.80 regional bar softer
+        bar.setBackgroundColor("Regional".equals(badge)?0xFF8A5F5F:(holiday?CORAL:WHITE)); // v4.84 Regional badge, bar softer than nationwide
         bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(36)));
         r.addView(bar);
         LinearLayout c=col(); c.setPadding(dp(12),0,0,0);
@@ -1579,7 +1584,7 @@ public class CalendarActivity extends Activity{
             mw.setLayout(dp(140),ViewGroup.LayoutParams.WRAP_CONTENT);
             mw.setGravity(Gravity.TOP|Gravity.END);
             WindowManager.LayoutParams lp=mw.getAttributes();
-            lp.x=dp(14); lp.y=dp(96); lp.dimAmount=0.35f;
+            lp.x=dp(14); lp.y=dp(106); // v4.84 menu offset +10dp, trigger dots fully visible lp.dimAmount=0.35f;
             mw.setAttributes(lp);
             mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }

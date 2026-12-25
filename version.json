@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.83 Home: pill legend back to old 5 grey-white shades (active highlighted), hero subtitle exact 13sp with 6dp each side so trailing degree fully visible. Updated label stays removed, locked icon untouched.",
- "versionCode": 203,
- "versionName": "4.83"
+ "notes": "v4.84 Calendar finishing: menu offset +10dp so trigger dots visible, Now dot unclipped oval, Year holidays full #E05B5B no Fri/Sat dim with 13 Apr regional distinct, Search Regional badge softer bar. Home locked icon untouched.",
+ "versionCode": 204,
+ "versionName": "4.84"
 }
