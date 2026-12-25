@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.79 Calendar remaining: flat #0A0A0A Day/Week timeline, auto-scroll to now + coral Now line, Week separators/today highlight/all-day holiday row, Month Dec 2026 + Today bar + moon footnote, consistent squircle, Save tick dim empty title, duplicate Day plus removed, Year weekend holiday coral, Year contextual subtitle, Search hidden x + upcoming-first. Home/locked icon untouched.",
- "versionCode": 199,
- "versionName": "4.79"
+ "notes": "v4.80 Calendar final: Day/Week headers pinned above timeline (date/banner, Sun-Sat strip/all-day row), auto-scroll only inner timeline to Now, Week 7-day column separators + today highlight, Month moon footnote below agenda, regional holiday bar softer. Home/locked icon untouched.",
+ "versionCode": 200,
+ "versionName": "4.80"
 }

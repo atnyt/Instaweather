@@ -11,7 +11,9 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-// v4.79 Calendar remaining: flat #0A0A0A timeline + Now +
+// v4.80 pinned Day/Week headers, inner timeline scroll only,
+// Week 7-day grid, Month moon footnote below agenda,
+// regional bar softer. v4.79 Calendar remaining: flat #0A0A0A timeline + Now +
 // auto-scroll, Month Dec 2026 + <Today> bar, consistent
 // squircle, Save tick dim empty, no duplicate Day plus,
 // Year weekend holiday coral, Year subtitle, Search x/upcoming.
@@ -106,6 +108,7 @@ public class CalendarActivity extends Activity{
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
     LinearLayout body; ScrollView bodyScroll;
+    LinearLayout pinned; ScrollView timelineScroll; // v4.80 pinned header
     TextView titleTv, subTv, todayPill;
     TextView[] segPills=new TextView[4];
     View navRow;
@@ -355,6 +358,10 @@ public class CalendarActivity extends Activity{
         nav.addView(circleBtn("\u203a",new View.OnClickListener(){
             public void onClick(View v){ step(1); }}));
         root.addView(nav);
+        // v4.80 pinned Day/Week header: lives OUTSIDE bodyScroll,
+        // so timeline auto-scroll can never hide it
+        pinned=col(); pinned.setVisibility(View.GONE);
+        root.addView(pinned);
         ScrollView sv=new ScrollView(this); bodyScroll=sv;
         sv.setVerticalScrollBarEnabled(false);
         body=col(); sv.addView(body);
@@ -415,6 +422,8 @@ public class CalendarActivity extends Activity{
             +BdCalendar.banglaLabel(Calendar.getInstance()));
         navRow.setVisibility(View.VISIBLE); // v4.79 <Today> bar all views incl Month
         body.removeAllViews();
+        pinned.removeAllViews(); pinned.setVisibility(View.GONE);
+        timelineScroll=null; bodyScroll.scrollTo(0,0); // v4.80 outer never scrolled by timeline
         if(mode==0) renderYear();
         else if(mode==1) renderMonth();
         else if(mode==2) renderWeek();
@@ -681,6 +690,15 @@ public class CalendarActivity extends Activity{
             new Runnable(){public void run(){ step(-1); }});
         body.addView(gridCard);
         body.addView(agendaCard(selected));
+        // v4.80 moon footnote BELOW agenda card whenever a *
+        // lunar holiday is shown there (selected or Next holiday)
+        String selHol=BdCalendar.holiday(this,selected);
+        Object[] nhF=nextHoliday(selected);
+        if((selHol!=null&&BdCalendar.moonDependent(selHol))
+                ||(nhF!=null&&((String)nhF[1]).contains("*"))){
+            TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
+            fn.setPadding(dp(4),dp(8),0,dp(6)); body.addView(fn);
+        }
     }
 
     // next upcoming govt holiday strictly after day (built-in + server)
@@ -751,7 +769,9 @@ public class CalendarActivity extends Activity{
             banner.setBackground(bg(SHEET,BORDER2,14));
             banner.setPadding(dp(12),dp(10),dp(12),dp(10));
             topMargin(banner,12);
-            View bar=new View(this); bar.setBackgroundColor(CORAL);
+            View bar=new View(this);
+            // v4.80 regional bar softer than nationwide coral
+            bar.setBackgroundColor(hol.contains("Hill Districts only")?0xFF9A6A6A:CORAL);
             bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(34)));
             banner.addView(bar);
             TextView ht=tv(hol,14,CORAL,3);
@@ -763,14 +783,7 @@ public class CalendarActivity extends Activity{
             ph.setBackground(bg(BLACK,CORAL,12));
             banner.addView(ph);
             card.addView(banner);
-            if(BdCalendar.moonDependent(hol)){
-                TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-                fn.setPadding(dp(4),dp(6),0,0); card.addView(fn);
-            }
-        } else if(nh!=null&&((String)nh[1]).contains("*")){
-            // v4.79 moon footnote whenever * shown in agenda
-            TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-            fn.setPadding(dp(4),dp(8),0,0); card.addView(fn);
+            // v4.80 moon footnote whenever * shown, moved below agenda card (renderMonth)
         }
         // v4.53: schedule details only when a schedule exists;
         // no "No events scheduled" line, no next-holiday strip here.
@@ -926,7 +939,7 @@ public class CalendarActivity extends Activity{
         }
         swipe(strip,new Runnable(){public void run(){ step(1); }},
             new Runnable(){public void run(){ step(-1); }});
-        body.addView(strip);
+        pinned.setVisibility(View.VISIBLE); pinned.addView(strip); // v4.80 pinned Week strip
         // v4.79 all-day holiday row for this week
         for(int i=0;i<7;i++){
             Calendar wd2=(Calendar)start.clone(); wd2.add(Calendar.DAY_OF_YEAR,i);
@@ -936,11 +949,11 @@ public class CalendarActivity extends Activity{
                 hr.setPadding(dp(12),dp(8),dp(12),dp(8)); topMargin(hr,8);
                 hr.addView(tv("\u25cf ",11,CORAL,1));
                 hr.addView(tv(wh+"  ·  "+fmt(wd2,"EEE d MMM"),13,CORAL,2));
-                body.addView(hr);
+                pinned.addView(hr); // v4.80 pinned all-day holiday row
             }
         }
-        body.addView(allDayPills(selected));
-        View wg=hourGrid(selected); body.addView(wg); autoScrollNow(wg);
+        pinned.addView(allDayPills(selected));
+        addTimeline(hourGrid(selected,start)); // v4.80 inner scroll only, Week grid
     }
     void renderDay(){
         titleTv.setText(fmt(selected,"EEEE"));
@@ -954,13 +967,14 @@ public class CalendarActivity extends Activity{
             +fmt(selected,"EEEE"),12,SECOND,1));
         head.addView(c,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        body.addView(head); // v4.79 duplicate Day plus removed, top-left plus only
+        pinned.setVisibility(View.VISIBLE); pinned.addView(head); // v4.80 pinned Day header, duplicate Day plus removed
         String hol=BdCalendar.holiday(this,selected);
         if(hol!=null){
             LinearLayout banner=row();
             banner.setBackground(bg(SHEET,BORDER2,14));
             banner.setPadding(dp(12),dp(10),dp(12),dp(10));
-            View bar=new View(this); bar.setBackgroundColor(CORAL);
+            View bar=new View(this);
+            bar.setBackgroundColor(hol.contains("Hill Districts only")?0xFF9A6A6A:CORAL); // v4.80 regional bar softer
             bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(34)));
             banner.addView(bar);
             TextView ht=tv(hol,14,CORAL,3);
@@ -970,23 +984,46 @@ public class CalendarActivity extends Activity{
             TextView ph=tv(hol.contains("Hill Districts only")?"Hill Districts only":"Public Holiday",10,CORAL,2);
             ph.setPadding(dp(8),dp(4),dp(8),dp(4));
             ph.setBackground(bg(BLACK,CORAL,12)); banner.addView(ph);
-            body.addView(banner);
+            pinned.addView(banner); // v4.80 pinned holiday banner
             if(BdCalendar.moonDependent(hol)){
                 TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-                fn.setPadding(dp(4),dp(6),0,0); body.addView(fn);
+                fn.setPadding(dp(4),dp(6),0,0); pinned.addView(fn);
             }
         }
-        body.addView(allDayPills(selected));
-        View dg=hourGrid(selected); body.addView(dg); autoScrollNow(dg);
+        pinned.addView(allDayPills(selected));
+        addTimeline(hourGrid(selected,null)); // v4.80 inner scroll only
     }
-    // v4.79 auto-scroll timeline to ~1h before now
-    void autoScrollNow(final View grid){
-        if(bodyScroll==null) return;
-        grid.post(new Runnable(){ public void run(){
+    // v4.80 timeline in its OWN inner ScrollView filling the
+    // space below the pinned header; outer bodyScroll content
+    // is exactly viewport-height, so it never scrolls and the
+    // pinned header/strip/banner always stay visible
+    void addTimeline(View grid){
+        ScrollView ts=new ScrollView(this); timelineScroll=ts;
+        ts.setVerticalScrollBarEnabled(false);
+        ts.setFillViewport(false);
+        LinearLayout wrap=col(); wrap.addView(grid); ts.addView(wrap);
+        body.addView(ts,new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(420)));
+        ts.post(new Runnable(){ public void run(){
+            int h=bodyScroll.getHeight();
+            if(h>dp(120)){
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,h);
+                ts.setLayoutParams(lp);
+            }
+            bodyScroll.scrollTo(0,0);
+            autoScrollNow();
+        }});
+    }
+    // v4.80 auto-scroll ONLY inner timeline to ~1h before now
+    void autoScrollNow(){
+        if(timelineScroll==null) return;
+        final ScrollView ts=timelineScroll;
+        ts.post(new Runnable(){ public void run(){
             Calendar now=Calendar.getInstance();
             int mins=now.get(Calendar.HOUR_OF_DAY)*60+now.get(Calendar.MINUTE);
-            int y=grid.getTop()+dp(8+Math.max(0,mins-60)*56/60f)-dp(60);
-            bodyScroll.scrollTo(0,Math.max(0,y));
+            int y=dp(12+8+Math.max(0,mins-60)*56/60f);
+            ts.scrollTo(0,Math.max(0,y));
         }});
     }
     View allDayPills(final Calendar day){
@@ -1013,7 +1050,7 @@ public class CalendarActivity extends Activity{
         if(!any) box.setVisibility(View.GONE);
         return box;
     }
-    View hourGrid(final Calendar day){
+    View hourGrid(final Calendar day,final Calendar weekStart){ // v4.80 weekStart!=null = Week grid
         final int hourH=56, labelW=58;
         FrameLayout grid=new FrameLayout(this);
         grid.setBackground(flatBg(20)); // v4.79 flat #0A0A0A/#222222 timeline
@@ -1042,6 +1079,32 @@ public class CalendarActivity extends Activity{
             slot.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ editSheet(null,day,hour*60); }});
             grid.addView(slot);
+        }
+        // v4.80 Week 7-day vertical column separators + today
+        // column highlight inside timeline (behind events)
+        if(weekStart!=null){
+            int screenW2=getResources().getDisplayMetrics().widthPixels;
+            int avail2=screenW2-dp(32)-dp(labelW)-dp(12);
+            for(int i=0;i<7;i++){
+                Calendar wd=(Calendar)weekStart.clone();
+                wd.add(Calendar.DAY_OF_YEAR,i);
+                if(isToday(wd)){
+                    View hl=new View(this);
+                    hl.setBackgroundColor(Color.argb(18,255,255,255));
+                    FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(
+                        avail2/7,dp(hourH*24));
+                    hp.leftMargin=dp(labelW)+i*avail2/7;
+                    hp.topMargin=dp(8); grid.addView(hl,hp);
+                }
+                if(i>0){
+                    View sep=new View(this);
+                    sep.setBackgroundColor(0xFF222222);
+                    FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(
+                        Math.max(1,dp(1)),dp(hourH*24));
+                    sp.leftMargin=dp(labelW)+i*avail2/7;
+                    sp.topMargin=dp(8); grid.addView(sep,sp);
+                }
+            }
         }
         // timed events, overlapping side-by-side lanes
         List<JSONObject> timed=new ArrayList<>();
@@ -1416,7 +1479,7 @@ public class CalendarActivity extends Activity{
             String badge,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(11),dp(4),dp(11));
         View bar=new View(this);
-        bar.setBackgroundColor(holiday?CORAL:WHITE);
+        bar.setBackgroundColor("Regional".equals(badge)?0xFF9A6A6A:(holiday?CORAL:WHITE)); // v4.80 regional bar softer
         bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(36)));
         r.addView(bar);
         LinearLayout c=col(); c.setPadding(dp(12),0,0,0);

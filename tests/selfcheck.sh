@@ -1338,4 +1338,10 @@ for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column se
 done
 echo "PASS v4.79 calendar remaining present"
 
+# v4.80 pinned headers, inner timeline scroll, Week grid
+for pat in 'pinned Day header' 'pinned Week strip' 'pinned all-day holiday row' 'pinned holiday banner' 'auto-scroll ONLY inner timeline' 'Week 7-day vertical column separators' 'moon footnote BELOW agenda' 'regional bar softer' 'outer never scrolled by timeline'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.80 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.80 calendar pinned headers present"
+
 echo ALL_SELFCHECKS_OK
