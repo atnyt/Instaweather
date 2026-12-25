@@ -5572,12 +5572,19 @@ public class MainActivity extends Activity{
         measure.setTextSize(15*getResources().getDisplayMetrics().scaledDensity);
         measure.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
         int labelW=(int)measure.measureText(fifth);
-        // icon 60x64dp, right margin 4dp inside header,
-        // top margin 2dp: rings clear of border and Tue
+        // v4.73 icon nudged up 5dp (asset unchanged, no
+        // transparent top padding to trim: rings start at
+        // asset top). Icon 60x64dp, right margin 4dp same,
+        // top margin 2dp -> -3dp: card top padding 14dp
+        // leaves ~11dp visible gap below card top border,
+        // rings never touch it; breathing room above Tue
+        // grows by 5dp. Clip off so raised rings not cut.
+        head.setClipChildren(false);
+        c.setClipChildren(false); c.setClipToPadding(false);
         int headW=dp((int)(screenDpH-60));
         FrameLayout.LayoutParams calLp=new FrameLayout.LayoutParams(dp(60),dp(64));
         calLp.gravity=Gravity.TOP|Gravity.LEFT;
-        calLp.setMargins(Math.max(0,headW-dp(64)),dp(2),0,0);
+        calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0);
         head.addView(calIcon,calLp);
         c.addView(head);
         HorizontalScrollView hs=new HorizontalScrollView(this);

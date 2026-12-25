@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.72 Calendar icon fixed per Gemini: real high-res transparent 3D metallic calendar base image (user image 2, DEC/25/red dot masked out) as PNG drawable, only live dynamic month/day text centred on top, clean right/top margin in Multi-day header rings clear of card border/Tue, click opens Calendar, auto date, red dot govt holiday only, white dot event today, none normal, Calendar still out of 4-dot menu; everything else exact.",
- "versionCode": 192,
- "versionName": "4.72"
+ "notes": "v4.73 Calendar icon nudged up 5dp in Multi-day header (asset unchanged, top margin 2dp to -3dp, ~11dp gap below card top border, rings clear, more breathing room above Tue, right alignment and DEC/day text size untouched); everything else exact.",
+ "versionCode": 193,
+ "versionName": "4.73"
 }

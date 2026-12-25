@@ -1273,4 +1273,11 @@ done
 test -f android/res/drawable-nodpi/calendar_base.png || { echo "FAIL v4.72 calendar_base.png missing"; exit 1; }
 echo "PASS v4.72 real 3d calendar base present"
 
+# v4.73 calendar icon nudged up 5dp, asset unchanged:
+# top margin -3dp, clip off, right/size/text untouched.
+for pat in 'v4.73 icon nudged up 5dp' 'head.setClipChildren(false)' 'c.setClipToPadding(false)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)' 'dp(60),dp(64)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.73 icon nudge: $pat"; exit 1; }
+done
+echo "PASS v4.73 calendar icon nudged up present"
+
 echo ALL_SELFCHECKS_OK
