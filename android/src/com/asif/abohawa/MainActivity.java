@@ -81,12 +81,6 @@ public class MainActivity extends Activity{
     EditText searchInput;
     PremiumViews.MinuteRingView ringView;
     PremiumViews.IconView heroIcon;
-    TextView freshCap; // v4.75 live-ageing freshness caption
-    final Handler freshHandler=new Handler(Looper.getMainLooper());
-    final Runnable freshTick=new Runnable(){public void run(){
-        if(freshCap!=null) freshCap.setText(freshnessText());
-        if(resumed) freshHandler.postDelayed(this,30000L); // v4.76 30s ticker, label only
-    }};
     ObjectAnimator floatAnim;
     boolean firstBuild=true, ringSwept=false, resumed=false;
     ScrollView mainScroll;
@@ -590,26 +584,6 @@ public class MainActivity extends Activity{
         try{ String u=pr.getString("uiData",""); return u.length()>0?new JSONObject(u).optLong("fetchedAt",0):0; }
         catch(Exception e){ return 0; }
     }
-    // v4.76 freshness from persisted lastUpdatedMillis (real
-    // successful API update epoch, written by WeatherEngine
-    // only when new data epoch arrives; never reset on resume
-    // or rebuild). Ticker 30s + onResume recalc, label only,
-    // no API call. <60s just now, Xm, Xh, >=24h Stale Xd/Xh.
-    String freshnessText(){
-        long fa=pr.getLong("lastUpdatedMillis",0);
-        if(fa<=0){ fa=uiFetchedAt(); // migrate old installs once
-            if(fa>0) pr.edit().putLong("lastUpdatedMillis",fa).apply(); }
-        long now=System.currentTimeMillis();
-        if(fa<=0) return "Stale \u00B7 pull down to refresh";
-        if(fa>now+60000L) return "Stale \u00B7 check phone time";
-        long ageMs=Math.max(0,now-fa), ageMin=ageMs/60000L;
-        boolean off=pr.getBoolean("offline",false);
-        if(ageMs<60000L) return off?"Offline":"Updated just now";
-        String age=ageMin<60?ageMin+"m ago":(ageMin/60)+"h ago";
-        if(ageMin>=1440) return "Stale \u00B7 "+(ageMin>=2880?(ageMin/1440)+"d ago":age);
-        if(off) return "Offline \u00B7 "+age;
-        return "Updated "+age;
-    }
     // Auto refresh with retry: net just back can fail first try, so retry
     // after 5s, 15s, 30s until data is fresh. Only when stale (>3 min).
     void autoRefreshIfStale(){
@@ -671,7 +645,7 @@ public class MainActivity extends Activity{
         locReceiver=null;
     }
     protected void onResume(){
-        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); freshHandler.removeCallbacks(freshTick); freshHandler.post(freshTick); if(ringView!=null) ringView.startRotation();
+        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -735,7 +709,7 @@ public class MainActivity extends Activity{
         super.onDestroy();
     }
     protected void onPause(){
-        super.onPause(); unregisterAutoRefresh(); resumed=false; freshHandler.removeCallbacks(freshTick);
+        super.onPause(); unregisterAutoRefresh(); resumed=false;
         stopRadarAnim();
         if(moonView!=null) moonView.stopBreathing();
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
@@ -5312,18 +5286,8 @@ public class MainActivity extends Activity{
         String uiPlace=ui.optString("place",place);
         if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
         addAddress(uiPlace);
-        // v4.75 quiet freshness caption, real elapsed age,
-        // ages live (freshTick), never stuck on just now.
-        {
-            TextView cap=tv(freshnessText(),11,HOME_DIM,2);
-            freshCap=cap;
-            cap.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams clp2=new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp2.gravity=Gravity.CENTER_HORIZONTAL; clp2.setMargins(0,0,0,dp(2));
-            cap.setLayoutParams(clp2);
-            content.addView(cap);
-        }
+        // v4.77 freshness caption removed (user request);
+        // auto-refresh logic unchanged.
         content.addView(ringSection(ui,code,isDay,temp));
 
         // 24-hour forecast
@@ -5437,7 +5401,7 @@ public class MainActivity extends Activity{
         LinearLayout placeRow=new LinearLayout(this);
         placeRow.setOrientation(LinearLayout.HORIZONTAL);
         placeRow.setGravity(Gravity.CENTER);
-        placeRow.setPadding(dp(8),dp(30),dp(8),dp(6));
+        placeRow.setPadding(dp(8),dp(30),dp(8),dp(10)); // v4.77 caption removed, clean gap
         PremiumViews.TopIconView pin=new PremiumViews.TopIconView(this,PremiumViews.TopIconView.PIN);
         LinearLayout.LayoutParams pinLp=new LinearLayout.LayoutParams(dp(20),dp(20));
         pinLp.setMargins(0,0,dp(6),0); // normal white pin 20dp, 6dp gap to text

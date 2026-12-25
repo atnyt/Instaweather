@@ -112,7 +112,7 @@ for pat in 'NET_CAPABILITY_VALIDATED' 'hasValidatedInternet' \
   grep -q "$pat" android/src/com/asif/abohawa/NetJobService.java \
     || { echo "FAIL netjob wiring missing: $pat"; exit 1; }
 done
-for pat in 'NetJobService.schedule(this)' 'lastUpdatedMillis' 'Offline'; do
+for pat in 'NetJobService.schedule(this)' 'autoRefreshIfStale()' 'registerDefaultNetworkCallback'; do # v4.77 caption gone, auto-refresh kept
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL stale/arm wiring missing in MainActivity: $pat"; exit 1; }
 done
@@ -1281,7 +1281,7 @@ done
 echo "PASS v4.73 calendar icon nudged up present"
 
 # v4.74 Home flagship polish (locked calendar icon untouched)
-for pat in 'HOME_PRI=0xFFEDEDED' 'HOME_SEC=0xFF949494' 'HOME_DIM=0xFF6E6E6E' 'HOME_CORAL=0xFFE05B5B' 'setFontFeatureSettings("tnum")' 'Updated just now' 'Feels ' 'fadeRight(hs)' 'P. Cloudy' 'setAutoSizeTextTypeUniformWithConfiguration' 'beaufortShort(windKmh)' 'humidityCue' 'visibilityCue' 'dewCue' 'pressureCue(pressure)' 'aqi>=151?HOME_CORAL' 'NEXT SUNRISE' 'dp(32)' 'setHomeNight(true)' 'setHeroNight(true)' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'HOME_PRI=0xFFEDEDED' 'HOME_SEC=0xFF949494' 'HOME_DIM=0xFF6E6E6E' 'HOME_CORAL=0xFFE05B5B' 'setFontFeatureSettings("tnum")' 'Feels ' 'fadeRight(hs)' 'P. Cloudy' 'setAutoSizeTextTypeUniformWithConfiguration' 'beaufortShort(windKmh)' 'humidityCue' 'visibilityCue' 'dewCue' 'pressureCue(pressure)' 'aqi>=151?HOME_CORAL' 'NEXT SUNRISE' 'dp(32)' 'setHomeNight(true)' 'setHeroNight(true)' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.74 home: $pat"; exit 1; }
 done
 for pat in 'setHeroNight' 'setHomeNight' 'crisp pin dot at exact current hPa'; do
@@ -1292,7 +1292,7 @@ echo "PASS v4.74 home flagship polish present"
 
 
 # v4.75 Home final micro-polish + freshness ageing
-for pat in 'v4.76 freshness from persisted' 'String freshnessText()' 'freshTick' 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.75 home: $pat"; exit 1; }
 done
 for pat in 'moonNight3D' 'cloudNight3D' '0xFFDEDEDE,0xFFD2D2D2' '0xFFABABAB' '0xFF808080' '0xFF545454' 'homeNightStyle' 'solid range segment'; do
@@ -1303,7 +1303,7 @@ echo "PASS v4.75 home micro polish present"
 
 # v4.76 hero subtitle fit, night cloud volume, gusts rounded
 # delta, lastUpdatedMillis freshness (locked icon untouched)
-for pat in 'v4.76 compact H/L' 'detail.setEllipsize(null)' 'gustDiff=Math.round(gustKmh)-Math.round(windKmh)' '"Steady"' 'lastUpdatedMillis' 'v4.76 30s ticker' 'ageMs<60000L' 'ageMin>=1440' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'v4.76 compact H/L' 'detail.setEllipsize(null)' 'gustDiff=Math.round(gustKmh)-Math.round(windKmh)' '"Steady"' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.76 home: $pat"; exit 1; }
 done
 for pat in '0xFFABABAB' '0xFF808080' '0xFF686868' '0xFF545454' '0xFFDEDEDE,0xFFD2D2D2'; do
@@ -1311,5 +1311,16 @@ for pat in '0xFFABABAB' '0xFF808080' '0xFF686868' '0xFF545454' '0xFFDEDEDE,0xFFD
 done
 grep -qF 'lastUpdatedMillis advances only' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.76 weatherengine"; exit 1; }
 echo "PASS v4.76 home four fixes present"
+
+# v4.77 freshness caption removed entirely; auto-refresh kept,
+# locked 3D calendar icon untouched
+for pat in 'Updated just now' 'freshnessText' 'freshCap' 'freshTick' 'Updated '; do
+  if grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.77 caption back: $pat"; exit 1; fi
+done
+for pat in 'autoRefreshIfStale()' 'registerDefaultNetworkCallback' 'v4.77 freshness caption removed' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.77 home: $pat"; exit 1; }
+done
+grep -qF 'lastUpdatedMillis advances only' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.77 lastUpdated internal gone"; exit 1; }
+echo "PASS v4.77 freshness caption removed, auto-refresh kept"
 
 echo ALL_SELFCHECKS_OK

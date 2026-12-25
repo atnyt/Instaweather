@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.76 four fixes: hero subtitle compact autosize zero ellipsis, night clouds silver-grey 3D volume (moons unchanged bright), gusts delta from displayed rounded ints, Updated label from persisted lastUpdatedMillis (never reset on resume, 30s ticker); locked 3D calendar icon untouched.",
- "versionCode": 196,
- "versionName": "4.76"
+ "notes": "v4.77 removed Updated Xm ago freshness caption from Home header (user request); auto-refresh on net return/resume unchanged, layout gap cleaned; locked 3D calendar icon untouched.",
+ "versionCode": 197,
+ "versionName": "4.77"
 }
