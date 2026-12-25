@@ -1378,9 +1378,15 @@ done
 echo "PASS v4.86 calendar menu below dots + 8 AM label present"
 
 # v4.87 Calendar today+holiday titanium ash cell
-for pat in 'brushed dark titanium ash gloss' 'layered white paper border (was red)' 'today+holiday number normal white, normal 23sp size' 'Bangla small normal white' 'exact middle of the box' '0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545'; do
+for pat in 'brushed dark titanium ash gloss' 'layered white paper border (was red)' 'selected/today holiday number normal white, normal 23sp size' 'Bangla small normal white' 'exact middle of the box' '0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.87 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.87 calendar titanium ash today-holiday cell present"
+
+# v4.88 Calendar titanium on ALL selected holiday/off days
+for pat in 'ALL selected holiday/off days (click 16, 25,' 'boolean todayHolCell=(sel||tod)&&hol!=null;' 'titaniumHolidayBg()' 'selected/today holiday titanium' 'selected holiday titanium'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.88 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.88 calendar titanium all selected holidays present"
 
 echo ALL_SELFCHECKS_OK

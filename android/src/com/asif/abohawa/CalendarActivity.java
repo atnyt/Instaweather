@@ -139,6 +139,18 @@ public class CalendarActivity extends Activity{
         if(stroke!=0) g.setStroke(Math.max(1,dp(w)),stroke);
         return g;
     }
+    // v4.88 selected holiday/off day (and today+holiday):
+    // brushed dark titanium ash gloss blur background,
+    // layered white paper border (was red), outside corners
+    // stay black, red dot below preserved
+    GradientDrawable titaniumHolidayBg(){
+        GradientDrawable sq=new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545});
+        sq.setCornerRadius(dp(13));
+        sq.setStroke(Math.max(1,dp(1.5f)),0xFFF2F2F2);
+        return sq;
+    }
     // v4.79 exact flat timeline/card: #0A0A0A fill, 1dp #222222
     GradientDrawable flatBg(float r){
         GradientDrawable g=new GradientDrawable();
@@ -607,18 +619,11 @@ public class CalendarActivity extends Activity{
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
                 // today alone: white glass, black number.
-                boolean todayHolCell=tod&&hol!=null;
-                if(todayHolCell){
-                    // v4.87 today+holiday: brushed dark titanium ash gloss
-                    // blur background, layered white paper border (was red),
-                    // outside corners stay black, red dot below preserved
-                    GradientDrawable sq=new GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        new int[]{0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545});
-                    sq.setCornerRadius(dp(13));
-                    sq.setStroke(Math.max(1,dp(1.5f)),0xFFF2F2F2);
-                    inner.setBackground(sq);
-                }
+                // v4.88 ALL selected holiday/off days (click 16, 25,
+                // any holiday) and today+holiday get the titanium
+                // effect, not only today+holiday
+                boolean todayHolCell=(sel||tod)&&hol!=null;
+                if(todayHolCell) inner.setBackground(titaniumHolidayBg());
                 else if(sel){
                     // v4.79 consistent squircle outline Month=Week: coral
                     // border holiday, white otherwise, Bangla visible
@@ -629,7 +634,7 @@ public class CalendarActivity extends Activity{
                 }
                 else if(tod) inner.setBackground(new GlassCircle(WHITE,0xFFD8D8D8,
                         Color.argb(90,255,255,255),Math.max(1,dp(1)),false));
-                // v4.87 today+holiday number normal white, normal 23sp size
+                // v4.88 selected/today holiday number normal white, normal 23sp size
                 int numColor=todayHolCell?WHITE:(sel?(hol!=null?CORAL:WHITE):(tod?BLACK
                     :(!inMonth?0xFF555555:dayColor(day,hol))));
                 // v4.64 holiday dot overlay: centre block stays
@@ -647,7 +652,7 @@ public class CalendarActivity extends Activity{
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
                 centre.addView(dn);
                 int[] bd=BdCalendar.banglaDate(day);
-                // v4.87 Bangla small normal white; centre block Gravity.CENTER
+                // v4.88 Bangla small normal white; centre block Gravity.CENTER
                 // keeps number+Bangla exact middle of the box
                 int subColor=todayHolCell?WHITE:(sel?0xFFD9D9D9:(tod?0xFF444444
                     :(!inMonth?0xFF444444
@@ -959,15 +964,17 @@ public class CalendarActivity extends Activity{
             String hol=BdCalendar.holiday(this,day);
             LinearLayout cell=col(); cell.setGravity(Gravity.CENTER);
             cell.setPadding(0,dp(5),0,dp(5));
-            if(sel) cell.setBackground(bgW(SEL,hol!=null?CORAL:0xFFF2F2F2,13,1.5f)); // v4.79 consistent squircle
+            boolean holCell=(sel||isToday(day))&&hol!=null; // v4.88 selected/today holiday titanium
+            if(holCell) cell.setBackground(titaniumHolidayBg());
+            else if(sel) cell.setBackground(bgW(SEL,0xFFF2F2F2,13,1.5f)); // v4.79 consistent squircle
             else if(isToday(day)) cell.setBackground(bgW(0xFF141414,DIM,13,1)); // today highlight
             // v4.58 every line full-width centred: selected box
             // can never sit shifted or clipped over the next day
-            TextView[] wl={tv(days[i],10,i>=5?WEEKEND:SECOND,2),
-                tv(""+day.get(Calendar.DAY_OF_MONTH),15,dayColor(day,hol),3),
+            TextView[] wl={tv(days[i],10,holCell?WHITE:(i>=5?WEEKEND:SECOND),2),
+                tv(""+day.get(Calendar.DAY_OF_MONTH),15,holCell?WHITE:dayColor(day,hol),3),
                 null,null};
             int[] bd=BdCalendar.banglaDate(day);
-            wl[2]=tv(""+bd[0],9,isWeekend(day)?WEEKEND_SUB:SECOND,1);
+            wl[2]=tv(""+bd[0],9,holCell?WHITE:(isWeekend(day)?WEEKEND_SUB:SECOND),1);
             int evn=BdCalendar.eventsOn(this,day).size();
             wl[3]=tv(hol!=null?"\u25cf":(evn>0?"\u25cf":" "),6,
                 hol!=null?CORAL:WHITE,1);
@@ -2102,11 +2109,13 @@ public class CalendarActivity extends Activity{
                         dd.set(Calendar.DAY_OF_MONTH,dnum);
                         boolean sel=BdCalendar.sameDay(dd,day);
                         String hol=BdCalendar.holiday(CalendarActivity.this,dd);
-                        TextView dn=tv(""+dnum,14,dayColor(dd,hol),sel?3:2);
+                        boolean holCell=sel&&hol!=null; // v4.88 selected holiday titanium
+                        TextView dn=tv(""+dnum,14,holCell?WHITE:dayColor(dd,hol),sel?3:2);
                         dn.setGravity(Gravity.CENTER);
                         dn.setWidth(dp(36)); dn.setHeight(dp(36));
                         dn.setPadding(0,dp(8),0,0);
-                        if(sel) dn.setBackground(bgW(SEL,hol!=null?CORAL:0xFFF2F2F2,13,1.5f)); // v4.81 squircle rule
+                        if(holCell) dn.setBackground(titaniumHolidayBg());
+                        else if(sel) dn.setBackground(bgW(SEL,0xFFF2F2F2,13,1.5f)); // v4.81 squircle rule
                         cell.addView(dn);
                         cell.setOnClickListener(new View.OnClickListener(){
                             public void onClick(View v){
