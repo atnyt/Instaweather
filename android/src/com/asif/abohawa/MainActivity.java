@@ -5478,13 +5478,13 @@ public class MainActivity extends Activity{
         // zero ellipsis, clear of inner ticks even negative.
         TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0 \u00B7 H"
             +Math.round(ui.optDouble("tmax",temp))+"\u00B0 \u00B7 L"
-            +Math.round(ui.optDouble("tmin",temp))+"\u00B0",15,HOME_SEC,2);
+            +Math.round(ui.optDouble("tmin",temp))+"\u00B0",13,HOME_SEC,2); // v4.83 exact 13sp subtitle
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
         detail.setEllipsize(null);
         detail.setLetterSpacing(-0.02f);
-        detail.setPadding(dp(6),0,dp(6),0); // v4.82 trailing degree never clipped
-        detail.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,
+        detail.setPadding(dp(6),0,dp(6),0); // v4.83 exact 6dp each side, degree full visible
+        detail.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,
             android.util.TypedValue.COMPLEX_UNIT_SP);
         detail.setMaxWidth(dp(ringDp-44)); // v4.82 wider safe margin inside ticks
         center.addView(detail);
@@ -5510,14 +5510,13 @@ public class MainActivity extends Activity{
         pill.setBackground(pillGlassBg(emerg));
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
-        // v4.82 restored semantic rain-intensity legend colours:
-        // grey=no rain, light blue=light, blue=moderate,
-        // amber=heavy, coral=very heavy (next 60 min max bucket).
-        // Active level full colour + taller + white outline;
-        // inactive levels dimmed versions of their own colour.
+        // v4.83 pill legend back to old 5 grey-white shades
+        // (sampled old screenshot): dark grey, grey, light
+        // grey, near white, white = rain intensity rising.
+        // Active level taller + white outline, shade kept.
         int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:maxBucket<2.50?3:4;
-        String[] barCols={"#8A8A8A","#7FB3D5","#4A90D9","#F5A623","#E05B5B"};
-        String[] barDim={"#3A3A3A","#2E4A5C","#23486E","#6E4E14","#6E2E2E"};
+        String[] barCols={"#3E3E3E","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"};
+        String[] barDim=barCols;
         boolean firstBar=true;
         for(int bi=0;bi<5;bi++){
             View p=new View(this);

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.82 Home: restored semantic rain-intensity legend colours beside condition pill (active highlighted), hero subtitle trailing degree clip fixed. Updated label stays removed, locked icon untouched.",
- "versionCode": 202,
- "versionName": "4.82"
+ "notes": "v4.83 Home: pill legend back to old 5 grey-white shades (active highlighted), hero subtitle exact 13sp with 6dp each side so trailing degree fully visible. Updated label stays removed, locked icon untouched.",
+ "versionCode": 203,
+ "versionName": "4.83"
 }

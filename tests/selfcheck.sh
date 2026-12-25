@@ -1351,10 +1351,10 @@ done
 if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.81 material dialog"; exit 1; fi
 echo "PASS v4.81 calendar master pass present"
 
-# v4.82 semantic legend colours + degree clip fix, no Updated label
-for pat in 'restored semantic rain-intensity legend colours' 'barCols' 'trailing degree never clipped' 'wider safe margin inside ticks'; do
-  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.82 home: $pat"; exit 1; }
+# v4.83 grey-white legend shades + exact 13sp/6dp subtitle, no Updated label
+for pat in 'old 5 grey-white shades' '"#3E3E3E","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"' 'exact 13sp subtitle' 'exact 6dp each side, degree full visible' 'setAutoSizeTextTypeUniformWithConfiguration(10,13,1'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.83 home: $pat"; exit 1; }
 done
-echo "PASS v4.82 home legend colours + degree fix present"
+echo "PASS v4.83 home grey-white legend + 13sp subtitle present"
 
 echo ALL_SELFCHECKS_OK
