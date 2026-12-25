@@ -11,6 +11,9 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.69 Calendar event cross/tick 12% smaller: glyph
+// box 18dp -> exact 15.84dp, cross = tick same size.
+// Everything else exact.
 // v4.68 Calendar icon size/search page: event page
 // cross/tick glyph box exact 18dp visual, same size as
 // homepage/calendar plus visual box (cross = tick = plus);
@@ -1522,9 +1525,9 @@ public class CalendarActivity extends Activity{
         box.addView(r); d.show();
     }
 
-    // v4.68 cross/tick glyph box exact 18dp visual, same
-    // size as homepage/calendar plus visual box (18dp), so
-    // plus = cross = tick. v4.67 cross normal, tick as
+    // v4.69 cross/tick glyph box exact 15.84dp visual
+    // (18dp - 12%), cross = tick same size. v4.67 cross
+    // normal, tick as
     // reference, no circle/blur behind either -- plain
     // glyph on black like homepage plus/4-dot. Touch 40dp.
     class GlyphView extends View{
@@ -1534,7 +1537,7 @@ public class CalendarActivity extends Activity{
             this.tick=tick; }
         protected void onDraw(Canvas c){
             float w=getWidth(), h=getHeight();
-            float box=dp(18); // exact 18dp visual, = plus box
+            float box=15.84f*getResources().getDisplayMetrics().density; // exact 15.84dp = 18dp -12%
             float x0=(w-box)/2f, y0=(h-box)/2f;
             paint.reset(); paint.setAntiAlias(true);
             paint.setStyle(Paint.Style.STROKE);

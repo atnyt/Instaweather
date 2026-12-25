@@ -1164,7 +1164,7 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'float box=dp(18);' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
@@ -1231,11 +1231,19 @@ echo "PASS v4.67 calendar normal icons search test present"
 # Calendar icon size/search page v4.68: cross/tick glyph box
 # exact 18dp visual = plus box; Search separate full page,
 # smooth open like homepage plus.
-for pat in 'v4.68 Calendar icon size/search page' 'float box=dp(18);' 'separate full page' 'final Dialog d=sheetDialog(box,true); dlg[0]=d;' 'TextView ht=tv("Search",17,WHITE,3);' 'box.setTranslationY(-dp(10))' 'setDuration(220)'; do
+for pat in 'v4.68 Calendar icon size/search page' 'separate full page' 'final Dialog d=sheetDialog(box,true); dlg[0]=d;' 'TextView ht=tv("Search",17,WHITE,3);' 'box.setTranslationY(-dp(10))' 'setDuration(220)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.68 icon/search page: $pat"; exit 1; }
 done
 if grep -qF 'LinearLayout box=sheetBox("Search")' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.68 search sheet back"; exit 1; fi
 if grep -qF 'Math.min(w,h)*0.42f' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.68 old glyph box back"; exit 1; fi
 echo "PASS v4.68 calendar icon size search page present"
+
+# Calendar event cross/tick 12% smaller v4.69: glyph box
+# exact 15.84dp (18dp - 12%), cross = tick same size.
+for pat in 'v4.69 Calendar event cross/tick 12% smaller' 'float box=15.84f*getResources().getDisplayMetrics().density;' 'exact 15.84dp = 18dp -12%'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.69 cross/tick smaller: $pat"; exit 1; }
+done
+if grep -qF 'float box=dp(18);' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.69 old 18dp glyph box back"; exit 1; fi
+echo "PASS v4.69 calendar cross tick smaller present"
 
 echo ALL_SELFCHECKS_OK
