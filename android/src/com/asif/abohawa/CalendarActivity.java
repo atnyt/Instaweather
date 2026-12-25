@@ -11,6 +11,12 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.68 Calendar icon size/search page: event page
+// cross/tick glyph box exact 18dp visual, same size as
+// homepage/calendar plus visual box (cross = tick = plus);
+// Search click opens a separate full Search page (back +
+// title, like Settings/Test page), opening smooth like
+// homepage plus tap. Everything else exact.
 // v4.67 Calendar normal icons/search/test: plus and cross
 // normal (not bold), no blur/circle behind cross/tick,
 // homepage 4-dot/plus same-to-same, Calendar test 10 sec,
@@ -1164,8 +1170,24 @@ public class CalendarActivity extends Activity{
     }
 
     // ---------- search ----------
+    // v4.68 Search is a separate full page (back + title,
+    // same page system as Settings/Test), not a sheet.
     void searchSheet(){
-        LinearLayout box=sheetBox("Search");
+        LinearLayout box=col(); box.setBackgroundColor(BLACK);
+        box.setPadding(dp(16),dp(34),dp(16),dp(16));
+        final Dialog[] dlg=new Dialog[1];
+        LinearLayout head=row();
+        head.addView(circleBtn("\u2039",new View.OnClickListener(){
+            public void onClick(View v){
+                if(dlg[0]!=null) dlg[0].dismiss(); }}));
+        TextView ht=tv("Search",17,WHITE,3);
+        ht.setGravity(Gravity.CENTER);
+        head.addView(ht,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        View sp=new View(this);
+        sp.setLayoutParams(new LinearLayout.LayoutParams(dp(40),dp(40)));
+        head.addView(sp);
+        box.addView(head);
         final EditText q=input("Search events and holidays","",false);
         // glass search bar, same system as Instaweather search page
         GradientDrawable glass=new GradientDrawable(
@@ -1179,7 +1201,7 @@ public class CalendarActivity extends Activity{
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         TextView clear=tv("\u00d7",20,SECOND,2); clear.setGravity(Gravity.CENTER);
         clear.setPadding(dp(12),dp(8),dp(4),dp(8));
-        qrow.addView(clear); box.addView(qrow);
+        qrow.addView(clear); topMargin(qrow,14); box.addView(qrow);
         final int[] filter={0}; // 0 all 1 events 2 holidays
         LinearLayout chips=row(); topMargin(chips,12);
         final TextView[] chipViews=new TextView[3];
@@ -1201,10 +1223,10 @@ public class CalendarActivity extends Activity{
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(results);
         LinearLayout.LayoutParams svLp=new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(360));
+            ViewGroup.LayoutParams.MATCH_PARENT,0,1);
         svLp.topMargin=dp(10); sv.setLayoutParams(svLp);
         box.addView(sv);
-        final Dialog d=sheetDialog(box,false);
+        final Dialog d=sheetDialog(box,true); dlg[0]=d;
         clear.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ q.setText(""); }});
         runSearch[0]=new Runnable(){ public void run(){
@@ -1258,10 +1280,11 @@ public class CalendarActivity extends Activity{
             public void afterTextChanged(Editable e){}
         });
         runSearch[0].run();
-        // v4.67 Search opens exactly like homepage plus tap
-        // (showPanel): fade in + slide from -10dp, 220ms
-        // decelerate -- smooth, not fast/laggy. Keyboard
-        // after 180ms, same as homepage search.
+        // v4.68 separate Search page opens smooth exactly
+        // like homepage plus tap (showPanel): fade in +
+        // slide from -10dp, 220ms decelerate -- not
+        // fast/laggy. Keyboard after 180ms, same as
+        // homepage search.
         box.setAlpha(0f); box.setTranslationY(-dp(10));
         d.show();
         box.animate().cancel();
@@ -1499,10 +1522,11 @@ public class CalendarActivity extends Activity{
         box.addView(r); d.show();
     }
 
-    // v4.67 cross normal, tick as reference, same glyph box
-    // size for both (right = cross size), no circle/blur
-    // behind either -- plain glyph on black like homepage
-    // plus/4-dot. Touch size unchanged (40dp).
+    // v4.68 cross/tick glyph box exact 18dp visual, same
+    // size as homepage/calendar plus visual box (18dp), so
+    // plus = cross = tick. v4.67 cross normal, tick as
+    // reference, no circle/blur behind either -- plain
+    // glyph on black like homepage plus/4-dot. Touch 40dp.
     class GlyphView extends View{
         final boolean tick;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1510,7 +1534,7 @@ public class CalendarActivity extends Activity{
             this.tick=tick; }
         protected void onDraw(Canvas c){
             float w=getWidth(), h=getHeight();
-            float box=Math.min(w,h)*0.42f;
+            float box=dp(18); // exact 18dp visual, = plus box
             float x0=(w-box)/2f, y0=(h-box)/2f;
             paint.reset(); paint.setAntiAlias(true);
             paint.setStyle(Paint.Style.STROKE);
