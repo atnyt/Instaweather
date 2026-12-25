@@ -1186,4 +1186,11 @@ for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=tod&&hol!=null;
 done
 echo "PASS v4.60 calendar today-holiday present"
 
+# Calendar remove extra oval v4.61: today circle no highlight
+# oval, everything else exact; 16 dot below Bangla unchanged.
+for pat in 'v4.61 Calendar remove extra oval' 'boolean highlight' 'if(highlight){' 'Math.max(1,dp(1)),false)' 'todayHol?8.5f:7'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.61 extra oval: $pat"; exit 1; }
+done
+echo "PASS v4.61 calendar remove extra oval present"
+
 echo ALL_SELFCHECKS_OK

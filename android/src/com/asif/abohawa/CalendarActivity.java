@@ -108,10 +108,16 @@ public class CalendarActivity extends Activity{
     // the cell can never stretch it into an oval
     class GlassCircle extends android.graphics.drawable.Drawable{
         final int top,bottom,stroke; final float strokeW;
+        final boolean highlight;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         GlassCircle(int top,int bottom,int stroke,float strokeW){
+            this(top,bottom,stroke,strokeW,true);
+        }
+        GlassCircle(int top,int bottom,int stroke,float strokeW,
+                boolean highlight){
             this.top=top; this.bottom=bottom;
             this.stroke=stroke; this.strokeW=strokeW;
+            this.highlight=highlight;
         }
         public void draw(Canvas c){
             // v4.56 stable glass: reset paint every draw -- the
@@ -127,10 +133,13 @@ public class CalendarActivity extends Activity{
                 top,bottom,Shader.TileMode.CLAMP));
             c.drawCircle(cx,cy,r-strokeW/2f,paint);
             paint.setShader(null);
-            // glass specular highlight, top-left
-            paint.setColor(Color.argb(64,255,255,255));
-            c.drawOval(new RectF(cx-r*0.58f,cy-r*0.84f,
-                cx+r*0.30f,cy-r*0.38f),paint);
+            // v4.61 Calendar remove extra oval: today circle has
+            // no specular highlight oval; everything else exact.
+            if(highlight){
+                paint.setColor(Color.argb(64,255,255,255));
+                c.drawOval(new RectF(cx-r*0.58f,cy-r*0.84f,
+                    cx+r*0.30f,cy-r*0.38f),paint);
+            }
             if(stroke!=0){
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(strokeW); paint.setColor(stroke);
@@ -483,9 +492,9 @@ public class CalendarActivity extends Activity{
                 // today alone: white glass, black number.
                 if(tod) inner.setBackground(hol!=null
                     ?new GlassCircle(0xFF565656,TODAY_HOL,
-                        Color.argb(90,255,255,255),Math.max(1,dp(1)))
+                        Color.argb(90,255,255,255),Math.max(1,dp(1)),false)
                     :new GlassCircle(WHITE,0xFFD8D8D8,
-                        Color.argb(90,255,255,255),Math.max(1,dp(1))));
+                        Color.argb(90,255,255,255),Math.max(1,dp(1)),false));
                 else if(sel) inner.setBackground(new GlassCircle(
                     0xFF1E1E1E,BLACK,WHITE,Math.max(1,dp(1.5f))));
                 int numColor=tod?(hol!=null?WHITE:BLACK)
