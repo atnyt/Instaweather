@@ -1332,4 +1332,10 @@ for pat in 'CORAL=0xFFE05B5B' 'Subject to moon sighting' 'fixed 6 rows' 'mini we
 done
 echo "PASS v4.78 calendar 10/10 pass present"
 
+# v4.79 Calendar remaining fixes
+for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column separator' 'all-day holiday row' 'Dec 2026' '<Today> bar all views' 'consistent squircle' 'Save tick dim/disabled' 'duplicate Day plus removed' 'weekend holiday crisp coral' 'Year contextual subtitle' 'hidden x when empty' 'upcoming-first when empty' 'moon footnote whenever'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.79 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.79 calendar remaining present"
+
 echo ALL_SELFCHECKS_OK

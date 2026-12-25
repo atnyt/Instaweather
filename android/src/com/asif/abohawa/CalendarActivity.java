@@ -11,6 +11,10 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.79 Calendar remaining: flat #0A0A0A timeline + Now +
+// auto-scroll, Month Dec 2026 + <Today> bar, consistent
+// squircle, Save tick dim empty, no duplicate Day plus,
+// Year weekend holiday coral, Year subtitle, Search x/upcoming.
 // v4.78 Calendar 10/10 pass: gazette holidays (22 Oct 2026
 // Durga Puja extended, Hill Districts only tag, 20 May both),
 // * moon footnote, Year fixed-height + weekday header, coral
@@ -101,7 +105,8 @@ public class CalendarActivity extends Activity{
     int mode=1; // 0 year 1 month 2 week 3 day
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
-    LinearLayout body; TextView titleTv, subTv, todayPill;
+    LinearLayout body; ScrollView bodyScroll;
+    TextView titleTv, subTv, todayPill;
     TextView[] segPills=new TextView[4];
     View navRow;
 
@@ -117,7 +122,7 @@ public class CalendarActivity extends Activity{
     GradientDrawable bg(int fill,int stroke,float r){
         GradientDrawable g=new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{lighten(fill,26),fill});
+            new int[]{fill,fill}); // v4.79 flat matte, no washed gradient
         g.setCornerRadius(dp(r));
         g.setStroke(Math.max(1,dp(1)),
             stroke!=0?stroke:Color.argb(40,255,255,255));
@@ -126,10 +131,16 @@ public class CalendarActivity extends Activity{
     GradientDrawable bgW(int fill,int stroke,float r,float w){
         GradientDrawable g=new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{lighten(fill,26),fill});
+            new int[]{fill,fill}); // v4.79 flat matte
         g.setCornerRadius(dp(r));
         if(stroke!=0) g.setStroke(Math.max(1,dp(w)),stroke);
         return g;
+    }
+    // v4.79 exact flat timeline/card: #0A0A0A fill, 1dp #222222
+    GradientDrawable flatBg(float r){
+        GradientDrawable g=new GradientDrawable();
+        g.setColor(CARD); g.setCornerRadius(dp(r));
+        g.setStroke(Math.max(1,dp(1)),0xFF222222); return g;
     }
     GradientDrawable oval(int fill,int stroke,float w){
         GradientDrawable g=new GradientDrawable();
@@ -344,7 +355,7 @@ public class CalendarActivity extends Activity{
         nav.addView(circleBtn("\u203a",new View.OnClickListener(){
             public void onClick(View v){ step(1); }}));
         root.addView(nav);
-        ScrollView sv=new ScrollView(this);
+        ScrollView sv=new ScrollView(this); bodyScroll=sv;
         sv.setVerticalScrollBarEnabled(false);
         body=col(); sv.addView(body);
         root.addView(sv,new LinearLayout.LayoutParams(
@@ -390,9 +401,19 @@ public class CalendarActivity extends Activity{
             int[] bf=BdCalendar.banglaDate(f), bl=BdCalendar.banglaDate(l);
             subTv.setText("Bangladesh  ·  "+BdCalendar.BANGA_MONTHS[bf[1]]
                 +(bf[1]!=bl[1]?" – "+BdCalendar.BANGA_MONTHS[bl[1]]:"")+" "+bl[2]);
+        } else if(mode==0&&cursor.get(Calendar.YEAR)
+                !=Calendar.getInstance().get(Calendar.YEAR)){
+            // v4.79 Year contextual subtitle (not today's date)
+            Calendar jan=(Calendar)cursor.clone();
+            jan.set(Calendar.MONTH,0); jan.set(Calendar.DAY_OF_MONTH,1);
+            Calendar dec=(Calendar)cursor.clone();
+            dec.set(Calendar.MONTH,11); dec.set(Calendar.DAY_OF_MONTH,31);
+            subTv.setText("Bangladesh  ·  "
+                +BdCalendar.banglaDate(jan)[2]+"\u2013"
+                +BdCalendar.banglaDate(dec)[2]+" Bangla");
         } else subTv.setText("Bangladesh  ·  "
             +BdCalendar.banglaLabel(Calendar.getInstance()));
-        navRow.setVisibility(mode==1?View.GONE:View.VISIBLE);
+        navRow.setVisibility(View.VISIBLE); // v4.79 <Today> bar all views incl Month
         body.removeAllViews();
         if(mode==0) renderYear();
         else if(mode==1) renderMonth();
@@ -455,7 +476,7 @@ public class CalendarActivity extends Activity{
                             day.set(Calendar.DAY_OF_MONTH,dnum);
                             String hol=BdCalendar.holiday(this,day);
                             boolean hasEv=!BdCalendar.eventsOn(this,day).isEmpty();
-                            TextView dn=tv(""+dnum,8,dayColor(day,hol),3);
+                            TextView dn=tv(""+dnum,8,hol!=null?CORAL:dayColor(day,hol),3); // v4.79 weekend holiday crisp coral, no dim
                             dn.setGravity(Gravity.CENTER);
                             dn.setIncludeFontPadding(false);
                             dn.setHeight(dp(11)); cell.addView(dn);
@@ -488,7 +509,7 @@ public class CalendarActivity extends Activity{
 
     // ---------- Month ----------
     void renderMonth(){
-        titleTv.setText(fmt(cursor,"MMM"));
+        titleTv.setText(fmt(cursor,"MMM yyyy")); // v4.79 Dec 2026
         LinearLayout gridCard=col();
         gridCard.setPadding(0,dp(6),0,dp(4));
         // v4.63 holiday dot may sit in the row gap below its cell
@@ -548,20 +569,18 @@ public class CalendarActivity extends Activity{
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
                 // today alone: white glass, black number.
-                if(tod&&hol!=null){
-                    // v4.78 today+holiday: squircle outline (latest
-                    // spec), Bangla date visible, coral number+dot
+                if(sel){
+                    // v4.79 consistent squircle outline Month=Week: coral
+                    // border holiday, white otherwise, Bangla visible
                     GradientDrawable sq=new GradientDrawable();
-                    sq.setColor(0xFF0A0A0A); sq.setCornerRadius(dp(14));
-                    sq.setStroke(Math.max(1,dp(1.5f)),CORAL);
+                    sq.setColor(0xFF141414); sq.setCornerRadius(dp(13));
+                    sq.setStroke(Math.max(1,dp(1.5f)),hol!=null?CORAL:0xFFF2F2F2);
                     inner.setBackground(sq);
                 }
                 else if(tod) inner.setBackground(new GlassCircle(WHITE,0xFFD8D8D8,
                         Color.argb(90,255,255,255),Math.max(1,dp(1)),false));
-                else if(sel) inner.setBackground(new GlassCircle(
-                    0xFF1E1E1E,BLACK,WHITE,Math.max(1,dp(1.5f))));
-                int numColor=tod?(hol!=null?CORAL:BLACK)
-                    :(!inMonth?0xFF555555:dayColor(day,hol));
+                int numColor=sel?(hol!=null?CORAL:WHITE):(tod?BLACK
+                    :(!inMonth?0xFF555555:dayColor(day,hol)));
                 // v4.64 holiday dot overlay: centre block stays
                 // number+Bangla only (aligned with neighbours,
                 // never squeezed); dot overlays below it.
@@ -577,9 +596,9 @@ public class CalendarActivity extends Activity{
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
                 centre.addView(dn);
                 int[] bd=BdCalendar.banglaDate(day);
-                int subColor=tod?(hol!=null?0xFFD9D9D9:0xFF444444)
+                int subColor=sel?0xFFD9D9D9:(tod?0xFF444444
                     :(!inMonth?0xFF444444
-                    :(isWeekend(day)?WEEKEND_SUB:SECOND));
+                    :(isWeekend(day)?WEEKEND_SUB:SECOND)));
                 TextView bt=tv(""+bd[0],10,subColor,3);
                 bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
                 // v4.60 today+holiday: no Bangla date, only the
@@ -748,6 +767,10 @@ public class CalendarActivity extends Activity{
                 TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
                 fn.setPadding(dp(4),dp(6),0,0); card.addView(fn);
             }
+        } else if(nh!=null&&((String)nh[1]).contains("*")){
+            // v4.79 moon footnote whenever * shown in agenda
+            TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
+            fn.setPadding(dp(4),dp(8),0,0); card.addView(fn);
         }
         // v4.53: schedule details only when a schedule exists;
         // no "No events scheduled" line, no next-holiday strip here.
@@ -863,7 +886,7 @@ public class CalendarActivity extends Activity{
         titleTv.setText(start.get(Calendar.MONTH)==end.get(Calendar.MONTH)
             ?fmt(start,"d")+"–"+fmt(end,"d MMM yyyy")
             :fmt(start,"d MMM")+" – "+fmt(end,"d MMM yyyy"));
-        LinearLayout strip=row(); strip.setBackground(bg(CARD,BORDER,20));
+        LinearLayout strip=row(); strip.setBackground(flatBg(20)); // v4.79 flat
         strip.setPadding(dp(8),dp(10),dp(8),dp(8));
         String[] days={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
         for(int i=0;i<7;i++){
@@ -873,8 +896,8 @@ public class CalendarActivity extends Activity{
             String hol=BdCalendar.holiday(this,day);
             LinearLayout cell=col(); cell.setGravity(Gravity.CENTER);
             cell.setPadding(0,dp(5),0,dp(5));
-            if(sel) cell.setBackground(bgW(SEL,WHITE,13,1.5f));
-            else if(isToday(day)) cell.setBackground(bg(CARD,DIM,13));
+            if(sel) cell.setBackground(bgW(SEL,hol!=null?CORAL:0xFFF2F2F2,13,1.5f)); // v4.79 consistent squircle
+            else if(isToday(day)) cell.setBackground(bgW(0xFF141414,DIM,13,1)); // today highlight
             // v4.58 every line full-width centred: selected box
             // can never sit shifted or clipped over the next day
             TextView[] wl={tv(days[i],10,i>=5?WEEKEND:SECOND,2),
@@ -893,13 +916,31 @@ public class CalendarActivity extends Activity{
             cell.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     selected=(Calendar)day.clone(); render(); }});
-            addW(strip,cell,1,i>0?4:0);
+            if(i>0){ View sep=new View(this); // v4.79 column separator
+                sep.setBackgroundColor(0xFF222222);
+                LinearLayout.LayoutParams spl=new LinearLayout.LayoutParams(
+                    Math.max(1,dp(1)),ViewGroup.LayoutParams.MATCH_PARENT);
+                spl.leftMargin=dp(2); spl.rightMargin=dp(2);
+                strip.addView(sep,spl); }
+            addW(strip,cell,1,0);
         }
         swipe(strip,new Runnable(){public void run(){ step(1); }},
             new Runnable(){public void run(){ step(-1); }});
         body.addView(strip);
+        // v4.79 all-day holiday row for this week
+        for(int i=0;i<7;i++){
+            Calendar wd2=(Calendar)start.clone(); wd2.add(Calendar.DAY_OF_YEAR,i);
+            String wh=BdCalendar.holiday(this,wd2);
+            if(wh!=null){
+                LinearLayout hr=row(); hr.setBackground(flatBg(14));
+                hr.setPadding(dp(12),dp(8),dp(12),dp(8)); topMargin(hr,8);
+                hr.addView(tv("\u25cf ",11,CORAL,1));
+                hr.addView(tv(wh+"  ·  "+fmt(wd2,"EEE d MMM"),13,CORAL,2));
+                body.addView(hr);
+            }
+        }
         body.addView(allDayPills(selected));
-        body.addView(hourGrid(selected));
+        View wg=hourGrid(selected); body.addView(wg); autoScrollNow(wg);
     }
     void renderDay(){
         titleTv.setText(fmt(selected,"EEEE"));
@@ -913,10 +954,7 @@ public class CalendarActivity extends Activity{
             +fmt(selected,"EEEE"),12,SECOND,1));
         head.addView(c,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        final Calendar day=(Calendar)selected.clone();
-        head.addView(circleBtn("+",new View.OnClickListener(){
-            public void onClick(View v){ editSheet(null,day,-1); }}));
-        body.addView(head);
+        body.addView(head); // v4.79 duplicate Day plus removed, top-left plus only
         String hol=BdCalendar.holiday(this,selected);
         if(hol!=null){
             LinearLayout banner=row();
@@ -939,7 +977,17 @@ public class CalendarActivity extends Activity{
             }
         }
         body.addView(allDayPills(selected));
-        body.addView(hourGrid(selected));
+        View dg=hourGrid(selected); body.addView(dg); autoScrollNow(dg);
+    }
+    // v4.79 auto-scroll timeline to ~1h before now
+    void autoScrollNow(final View grid){
+        if(bodyScroll==null) return;
+        grid.post(new Runnable(){ public void run(){
+            Calendar now=Calendar.getInstance();
+            int mins=now.get(Calendar.HOUR_OF_DAY)*60+now.get(Calendar.MINUTE);
+            int y=grid.getTop()+dp(8+Math.max(0,mins-60)*56/60f)-dp(60);
+            bodyScroll.scrollTo(0,Math.max(0,y));
+        }});
     }
     View allDayPills(final Calendar day){
         LinearLayout box=col();
@@ -968,7 +1016,7 @@ public class CalendarActivity extends Activity{
     View hourGrid(final Calendar day){
         final int hourH=56, labelW=58;
         FrameLayout grid=new FrameLayout(this);
-        grid.setBackground(bg(CARD,BORDER,20));
+        grid.setBackground(flatBg(20)); // v4.79 flat #0A0A0A/#222222 timeline
         LinearLayout.LayoutParams glp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(hourH*24+16));
         glp.topMargin=dp(12); grid.setLayoutParams(glp);
@@ -1041,13 +1089,13 @@ public class CalendarActivity extends Activity{
         if(isToday(day)){
             Calendar now=Calendar.getInstance();
             int mins=now.get(Calendar.HOUR_OF_DAY)*60+now.get(Calendar.MINUTE);
-            View line=new View(this); line.setBackgroundColor(WHITE);
+            View line=new View(this); line.setBackgroundColor(CORAL); // v4.79 Now line
             FrameLayout.LayoutParams fl=new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,dp(1)));
+                ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,dp(1.5f)));
             fl.leftMargin=dp(labelW); fl.rightMargin=dp(12);
             fl.topMargin=dp(8+mins*hourH/60f);
             grid.addView(line,fl);
-            TextView dot=tv("\u25cf",10,WHITE,1);
+            TextView dot=tv("\u25cf",10,CORAL,1);
             FrameLayout.LayoutParams dl=new FrameLayout.LayoutParams(dp(14),dp(14));
             dl.leftMargin=dp(labelW-7); dl.topMargin=dp(8+mins*hourH/60f)-dp(7);
             grid.addView(dot,dl);
@@ -1231,11 +1279,7 @@ public class CalendarActivity extends Activity{
         box.addView(head);
         final EditText q=input("Search events and holidays","",false);
         // glass search bar, same system as Instaweather search page
-        GradientDrawable glass=new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(46,255,255,255),Color.argb(22,255,255,255)});
-        glass.setCornerRadius(dp(22));
-        glass.setStroke(Math.max(1,dp(1)),Color.argb(70,255,255,255));
+        GradientDrawable glass=flatBg(22); // v4.79 flat AMOLED search bar
         q.setBackground(glass);
         LinearLayout qrow=row();
         qrow.addView(q,new LinearLayout.LayoutParams(0,
@@ -1243,6 +1287,7 @@ public class CalendarActivity extends Activity{
         TextView clear=tv("\u00d7",20,SECOND,2); clear.setGravity(Gravity.CENTER);
         clear.setPadding(dp(12),dp(8),dp(4),dp(8));
         clear.setMinWidth(dp(48)); clear.setMinHeight(dp(48)); // v4.78 touch
+        clear.setVisibility(View.GONE); // v4.79 hidden x when empty
         qrow.addView(clear); topMargin(qrow,14); box.addView(qrow);
         final int[] filter={0}; // 0 all 1 events 2 holidays
         LinearLayout chips=row(); topMargin(chips,12);
@@ -1279,6 +1324,10 @@ public class CalendarActivity extends Activity{
             }
             results.removeAllViews();
             String s=q.getText().toString().trim().toLowerCase(Locale.ENGLISH);
+            clear.setVisibility(s.length()>0?View.VISIBLE:View.GONE);
+            // v4.79 upcoming-first when empty; past findable on query
+            final java.util.List<Object[]> rows=new java.util.ArrayList<>();
+            final long today0=BdCalendar.strip(Calendar.getInstance()).getTimeInMillis();
             // events
             if(filter[0]!=2){
                 JSONArray a=BdCalendar.events(CalendarActivity.this);
@@ -1288,11 +1337,11 @@ public class CalendarActivity extends Activity{
                             .toLowerCase(Locale.ENGLISH).contains(s)) continue;
                     final Calendar day=Calendar.getInstance();
                     day.setTimeInMillis(e.optLong("date"));
-                    results.addView(searchRow(e.optString("title","Event"),
+                    rows.add(new Object[]{day.getTimeInMillis(),searchRow(e.optString("title","Event"),
                         day,false,"Event",new View.OnClickListener(){
                             public void onClick(View v){
                                 d.dismiss(); selected=(Calendar)day.clone();
-                                cursor=(Calendar)day.clone(); mode=3; render(); }})); // v4.78 search tap = exact date Day view
+                                cursor=(Calendar)day.clone(); mode=3; render(); }})}); // v4.78 search tap = exact date Day view
                 }
             }
             // holidays 2026-2027
@@ -1311,12 +1360,19 @@ public class CalendarActivity extends Activity{
                     try{ day.setTime(new SimpleDateFormat("yyyy-MM-dd",
                         Locale.ENGLISH).parse(en.getKey())); }
                     catch(Exception ex){ continue; }
-                    results.addView(searchRow(en.getValue(),
+                    rows.add(new Object[]{day.getTimeInMillis(),searchRow(en.getValue(),
                         day,true,BdCalendar.holidayType(en.getKey(),en.getValue()),new View.OnClickListener(){
                             public void onClick(View v){
                                 d.dismiss(); selected=(Calendar)day.clone();
-                                cursor=(Calendar)day.clone(); mode=3; render(); }})); // v4.78 search tap = exact date Day view
+                                cursor=(Calendar)day.clone(); mode=3; render(); }})}); // v4.78 search tap = exact date Day view
                 }
+            }
+            java.util.Collections.sort(rows,new java.util.Comparator<Object[]>(){
+                public int compare(Object[] a,Object[] b){
+                    return Long.compare((Long)a[0],(Long)b[0]); }});
+            for(Object[] r:rows){
+                if(s.length()==0&&(Long)r[0]<today0) continue;
+                results.addView((View)r[1]);
             }
             if(results.getChildCount()==0)
                 results.addView(tv("No matches",13,SECOND,1));
@@ -1413,13 +1469,7 @@ public class CalendarActivity extends Activity{
         // bar, outside tap dismisses. Only Settings + Search
         // here; extra options live in Calendar Settings.
         LinearLayout box=col();
-        GradientDrawable g=new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xFF171717,0xFF0D0D0D});
-        g.setCornerRadius(dp(20));
-        g.setStroke(Math.max(1,Math.round(
-            getResources().getDisplayMetrics().density*0.8f)),
-            Color.argb(36,255,255,255));
+        GradientDrawable g=flatBg(20); // v4.79 flat AMOLED menu
         box.setBackground(g);
         box.setPadding(dp(12),dp(7),dp(12),dp(8));
         final Dialog d=new FocusDialog();
@@ -1585,7 +1635,7 @@ public class CalendarActivity extends Activity{
     // reference, no circle/blur behind either -- plain
     // glyph on black like homepage plus/4-dot. Touch 40dp.
     class GlyphView extends View{
-        final boolean tick;
+        final boolean tick; int color=WHITE;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         GlyphView(boolean tick){ super(CalendarActivity.this);
             this.tick=tick; }
@@ -1598,8 +1648,7 @@ public class CalendarActivity extends Activity{
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeWidth(box*(tick?0.17f:0.11f)); // v4.70 bold a bit less
-            paint.setColor(WHITE);
-            Path p=new Path();
+            paint.setColor(color); Path p=new Path();
             if(tick){
                 p.moveTo(x0+box*0.06f,y0+box*0.54f);
                 p.lineTo(x0+box*0.38f,y0+box*0.86f);
@@ -1764,7 +1813,11 @@ public class CalendarActivity extends Activity{
                 if(remVals[i]==reminder[0]) rl=remLabels[i];
             remVal.setText(rl+"  \u203a");
             repVal.setText(repLabels[repeat[0]]+"  \u203a");
-            // v4.66 tick/cross glyphs fixed at build, no refresh
+            // v4.79 Save tick dim/disabled while title empty
+            boolean hasTitle=title.getText().toString().trim().length()>0;
+            GlyphView gv=(GlyphView)((FrameLayout)save).getChildAt(0);
+            gv.color=hasTitle?0xFFF2F2F2:0xFF555555; gv.invalidate();
+            save.setEnabled(hasTitle); save.setClickable(hasTitle);
         }};
         title.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence c,int a,int b,int n){}
