@@ -47,6 +47,20 @@ public class BdCalendar{
         int[] b=banglaDate(c);
         return b[0]+" "+BANGA_MONTHS[b[1]]+" "+b[2];
     }
+    // v4.58 Bangla-script label, e.g. ১০ পৌষ ১৪৩৩
+    static final String[] BANGA_MONTHS_BN={"বৈশাখ","জ্যৈষ্ঠ","আষাঢ়","শ্রাবণ",
+        "ভাদ্র","আশ্বিন","কার্তিক","অগ্রহায়ণ","পৌষ","মাঘ","ফাল্গুন","চৈত্র"};
+    static String bnNum(int n){
+        String[] d={"০","১","২","৩","৪","৫","৬","৭","৮","৯"};
+        StringBuilder sb=new StringBuilder();
+        for(char ch:String.valueOf(n).toCharArray())
+            sb.append(d[ch-'0']);
+        return sb.toString();
+    }
+    public static String banglaLabelBn(Calendar c){
+        int[] b=banglaDate(c);
+        return bnNum(b[0])+" "+BANGA_MONTHS_BN[b[1]]+" "+bnNum(b[2]);
+    }
 
     static final HashMap<String,String> HOLIDAYS=new HashMap<>();
     static void h(String d,String n){ HOLIDAYS.put(d,n); }

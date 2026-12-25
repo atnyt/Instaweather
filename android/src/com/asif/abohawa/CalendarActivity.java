@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.58 Calendar fixes: compact menu below four-dot, outside
+// tap dismisses, no footnote, today number centred in circle,
+// Week header one line (four-dot always present), selected box
+// centred, Bangla-script date under Today, tick normal white
+// like cross (no blur), tap elsewhere stops editing everywhere.
 // v4.57 Calendar menu glass premium: four-dot small glass menu
 // (reference style, top-right), search there, plus = new event,
 // glass on every calendar surface, premium tick, clear toggles
@@ -170,6 +175,35 @@ public class CalendarActivity extends Activity{
         if(cl!=null) t.setOnClickListener(cl);
         return t;
     }
+    // v4.58 tap elsewhere stops editing: any tap outside the
+    // focused field clears focus and hides the keyboard, on
+    // this page and in every sheet/dialog (all fields/pages)
+    void stopEditingOutside(MotionEvent e,View focus){
+        if(e.getAction()!=MotionEvent.ACTION_DOWN) return;
+        if(!(focus instanceof EditText)) return;
+        int[] loc=new int[2]; focus.getLocationOnScreen(loc);
+        float x=e.getRawX(), y=e.getRawY();
+        if(x>=loc[0]&&x<loc[0]+focus.getWidth()
+                &&y>=loc[1]&&y<loc[1]+focus.getHeight()) return;
+        focus.clearFocus();
+        android.view.inputmethod.InputMethodManager imm=
+            (android.view.inputmethod.InputMethodManager)
+            getSystemService(INPUT_METHOD_SERVICE);
+        if(imm!=null) imm.hideSoftInputFromWindow(
+            focus.getWindowToken(),0);
+    }
+    public boolean dispatchTouchEvent(MotionEvent e){
+        stopEditingOutside(e,getCurrentFocus());
+        return super.dispatchTouchEvent(e);
+    }
+    class FocusDialog extends Dialog{
+        FocusDialog(){ super(CalendarActivity.this,
+            android.R.style.Theme_Translucent_NoTitleBar); }
+        public boolean dispatchTouchEvent(MotionEvent e){
+            stopEditingOutside(e,getCurrentFocus());
+            return super.dispatchTouchEvent(e);
+        }
+    }
     boolean isToday(Calendar c){ return BdCalendar.sameDay(c,Calendar.getInstance()); }
     boolean isWeekend(Calendar c){ int d=c.get(Calendar.DAY_OF_WEEK);
         return d==Calendar.FRIDAY||d==Calendar.SATURDAY; }
@@ -199,15 +233,17 @@ public class CalendarActivity extends Activity{
             new View.OnClickListener(){
             public void onClick(View v){ editSheet(null,selected,-1); }}));
         LinearLayout titles=col(); titles.setPadding(dp(2),0,0,0);
-        titleTv=tv("",30,WHITE,3); titles.addView(titleTv);
+        titleTv=tv("",30,WHITE,3);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        titles.addView(titleTv);
         subTv=tv("",11,SECOND,1); titles.addView(subTv);
         titles.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 cursor=Calendar.getInstance(); selected=Calendar.getInstance();
                 render(); }});
-        head.addView(titles);
-        View sp=new View(this);
-        head.addView(sp,new LinearLayout.LayoutParams(0,1,1));
+        head.addView(titles,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
         head.addView(topIcon(PremiumViews.TopIconView.DOTS,"Menu",
             new View.OnClickListener(){
             public void onClick(View v){ overflowSheet(); }}));
@@ -276,6 +312,7 @@ public class CalendarActivity extends Activity{
         return isToday(selected);
     }
     void render(){
+        if(mode!=2) titleTv.setTextSize(30);
         for(int i=0;i<4;i++){
             boolean a=mode==i;
             segPills[i].setTextColor(a?WHITE:SECOND);
@@ -425,8 +462,9 @@ public class CalendarActivity extends Activity{
                 LinearLayout cell=col(); cell.setGravity(Gravity.CENTER_HORIZONTAL);
                 cell.setPadding(0,dp(3),0,dp(3));
                 LinearLayout inner=col();
-                inner.setGravity(Gravity.CENTER_HORIZONTAL);
-                inner.setPadding(0,dp(2),0,dp(1));
+                // v4.58 number block exact centre of the circle
+                inner.setGravity(Gravity.CENTER);
+                inner.setPadding(0,0,0,0);
                 // v4.55 pure full circle: GlassCircle diameter is
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
@@ -515,7 +553,7 @@ public class CalendarActivity extends Activity{
         LinearLayout head=row();
         LinearLayout titles=col();
         titles.addView(tv(isToday(day)?"Today":fmt(day,"d MMMM yyyy"),20,WHITE,3));
-        titles.addView(tv(BdCalendar.banglaLabel(day)+"  ·  "+fmt(day,"EEEE"),
+        titles.addView(tv(BdCalendar.banglaLabelBn(day)+"  ·  "+fmt(day,"EEEE"),
             12,SECOND,1));
         head.addView(titles,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
@@ -669,7 +707,10 @@ public class CalendarActivity extends Activity{
         Calendar start=(Calendar)cursor.clone();
         start.add(Calendar.DAY_OF_YEAR,-(start.get(Calendar.DAY_OF_WEEK)-1));
         Calendar end=(Calendar)start.clone(); end.add(Calendar.DAY_OF_YEAR,6);
-        titleTv.setText(fmt(start,"d MMM")+" – "+fmt(end,"d MMM yyyy"));
+        titleTv.setTextSize(21);
+        titleTv.setText(start.get(Calendar.MONTH)==end.get(Calendar.MONTH)
+            ?fmt(start,"d")+"–"+fmt(end,"d MMM yyyy")
+            :fmt(start,"d MMM")+" – "+fmt(end,"d MMM yyyy"));
         LinearLayout strip=row(); strip.setBackground(bg(CARD,BORDER,20));
         strip.setPadding(dp(8),dp(10),dp(8),dp(8));
         String[] days={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
@@ -678,18 +719,25 @@ public class CalendarActivity extends Activity{
             day.add(Calendar.DAY_OF_YEAR,i);
             boolean sel=BdCalendar.sameDay(day,selected);
             String hol=BdCalendar.holiday(this,day);
-            LinearLayout cell=col(); cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout cell=col(); cell.setGravity(Gravity.CENTER);
             cell.setPadding(0,dp(5),0,dp(5));
             if(sel) cell.setBackground(bgW(SEL,WHITE,13,1.5f));
             else if(isToday(day)) cell.setBackground(bg(CARD,DIM,13));
-            cell.addView(tv(days[i],10,i>=5?WEEKEND:SECOND,2));
-            cell.addView(tv(""+day.get(Calendar.DAY_OF_MONTH),15,
-                dayColor(day,hol),3));
+            // v4.58 every line full-width centred: selected box
+            // can never sit shifted or clipped over the next day
+            TextView[] wl={tv(days[i],10,i>=5?WEEKEND:SECOND,2),
+                tv(""+day.get(Calendar.DAY_OF_MONTH),15,dayColor(day,hol),3),
+                null,null};
             int[] bd=BdCalendar.banglaDate(day);
-            cell.addView(tv(""+bd[0],9,isWeekend(day)?WEEKEND_SUB:SECOND,1));
+            wl[2]=tv(""+bd[0],9,isWeekend(day)?WEEKEND_SUB:SECOND,1);
             int evn=BdCalendar.eventsOn(this,day).size();
-            cell.addView(tv(hol!=null?"\u25cf":(evn>0?"\u25cf":" "),6,
-                hol!=null?CORAL:WHITE,1));
+            wl[3]=tv(hol!=null?"\u25cf":(evn>0?"\u25cf":" "),6,
+                hol!=null?CORAL:WHITE,1);
+            for(TextView t:wl){ t.setGravity(Gravity.CENTER);
+                t.setIncludeFontPadding(false);
+                cell.addView(t,new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)); }
             cell.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     selected=(Calendar)day.clone(); render(); }});
@@ -854,7 +902,8 @@ public class CalendarActivity extends Activity{
     // ---------- sheets ----------
     interface SheetPick{ void pick(int i); }
     Dialog sheetDialog(View content,boolean full){
-        Dialog d=new Dialog(this,android.R.style.Theme_Translucent_NoTitleBar);
+        Dialog d=new FocusDialog();
+        d.setCanceledOnTouchOutside(true);
         d.setContentView(content);
         Window w=d.getWindow();
         if(w!=null){
@@ -1130,31 +1179,27 @@ public class CalendarActivity extends Activity{
         LinearLayout box=col();
         box.setBackground(glassBg(22,0xFF2B2B2B,0xFF121212,
             Color.argb(72,255,255,255)));
-        box.setPadding(dp(18),dp(8),dp(18),dp(14));
-        final Dialog d=new Dialog(this,
-            android.R.style.Theme_Translucent_NoTitleBar);
+        box.setPadding(dp(16),dp(4),dp(16),dp(6));
+        final Dialog d=new FocusDialog();
+        d.setCanceledOnTouchOutside(true);
         d.setContentView(box);
         Window mw=d.getWindow();
         if(mw!=null){
             mw.setBackgroundDrawable(
                 new android.graphics.drawable.ColorDrawable(
                     Color.TRANSPARENT));
-            mw.setLayout(dp(292),ViewGroup.LayoutParams.WRAP_CONTENT);
+            // v4.58 compact menu below the four-dot bar
+            mw.setLayout(dp(248),ViewGroup.LayoutParams.WRAP_CONTENT);
             mw.setGravity(Gravity.TOP|Gravity.END);
             WindowManager.LayoutParams lp=mw.getAttributes();
-            lp.x=dp(12); lp.y=dp(86); lp.dimAmount=0.35f;
+            lp.x=dp(12); lp.y=dp(96); lp.dimAmount=0.35f;
             mw.setAttributes(lp);
             mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
-        long lastSync=getSharedPreferences(BdCalendar.PREFS,MODE_PRIVATE)
-            .getLong("lastSyncAt",0);
-        String syncSub=lastSync>0?"Last synced "
-            +new SimpleDateFormat("d MMM, h:mm a",Locale.ENGLISH)
-                .format(new Date(lastSync)):"Not synced yet";
-        box.addView(optionRow("Search","Events and holidays",new View.OnClickListener(){
+        box.addView(optionRow("Search",null,new View.OnClickListener(){
             public void onClick(View v){ d.dismiss(); searchSheet(); }}));
         divider(box);
-        box.addView(optionRow("Sync now",syncSub,new View.OnClickListener(){
+        box.addView(optionRow("Sync now",null,new View.OnClickListener(){
             public void onClick(View v){
                 d.dismiss(); snack("Syncing");
                 BdCalendar.syncAsync(CalendarActivity.this,new Runnable(){
@@ -1163,18 +1208,17 @@ public class CalendarActivity extends Activity{
                             snack("Sync done"); render(); } }}); }});
             }}));
         divider(box);
-        box.addView(optionRow("Backup copy","Copy all events",new View.OnClickListener(){
+        box.addView(optionRow("Backup copy",null,new View.OnClickListener(){
             public void onClick(View v){ d.dismiss(); backup(); }}));
         divider(box);
-        box.addView(optionRow("Restore","Paste a backup",new View.OnClickListener(){
+        box.addView(optionRow("Restore",null,new View.OnClickListener(){
             public void onClick(View v){ d.dismiss(); restoreSheet(); }}));
         divider(box);
         final boolean[] holNotify={getSharedPreferences(BdCalendar.PREFS,
             MODE_PRIVATE).getBoolean("holidayNotify",true)};
-        LinearLayout hr=row(); hr.setPadding(dp(4),dp(13),dp(4),dp(13));
+        LinearLayout hr=row(); hr.setPadding(dp(4),dp(10),dp(4),dp(10));
         LinearLayout hc=col();
-        hc.addView(tv("Holiday notifications",15,WHITE,2));
-        hc.addView(tv("Govt holiday alerts, Instaweather sound",11,SECOND,1));
+        hc.addView(tv("Holiday notifications",14,WHITE,2));
         hr.addView(hc,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         hr.addView(toggle(holNotify,new Runnable(){ public void run(){
@@ -1183,25 +1227,22 @@ public class CalendarActivity extends Activity{
         box.addView(hr);
         divider(box);
         box.addView(optionRow("Test normal reminder (1 min)",
-            "Check sound and popup",new View.OnClickListener(){
+            null,new View.OnClickListener(){
                 public void onClick(View v){ d.dismiss();
                     BdCalendar.testReminder(CalendarActivity.this,false);
                     snack("Test reminder in 1 minute"); }}));
         divider(box);
         box.addView(optionRow("Test Important alarm (1 min)",
-            "Check alarm sound and lock screen",new View.OnClickListener(){
+            null,new View.OnClickListener(){
                 public void onClick(View v){ d.dismiss();
                     BdCalendar.testReminder(CalendarActivity.this,true);
                     snack("Test Important alarm in 1 minute"); }}));
-        TextView foot=tv("* Moon-sighting dates may change by government "
-            +"notice. Weekend: Friday–Saturday.",10,DIM,1);
-        foot.setPadding(dp(4),dp(16),dp(4),0); box.addView(foot);
         d.show();
     }
     View optionRow(String title,String sub,View.OnClickListener cl){
-        LinearLayout r=row(); r.setPadding(dp(4),dp(13),dp(4),dp(13));
+        LinearLayout r=row(); r.setPadding(dp(4),dp(10),dp(4),dp(10));
         LinearLayout c=col();
-        c.addView(tv(title,15,WHITE,2));
+        c.addView(tv(title,14,WHITE,2));
         if(sub!=null) c.addView(tv(sub,11,SECOND,1));
         r.addView(c,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
@@ -1379,17 +1420,13 @@ public class CalendarActivity extends Activity{
                 if(remVals[i]==reminder[0]) rl=remLabels[i];
             remVal.setText(rl+"  \u203a");
             repVal.setText(repLabels[repeat[0]]+"  \u203a");
-            boolean valid=title.getText().toString().trim().length()>0;
-            // v4.57 premium tick: silver-white glass circle,
-            // black bold tick when ready, dim glass when not
-            save.setTextSize(19);
-            save.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
-            save.setTextColor(valid?BLACK:DIM);
-            save.setBackground(valid
-                ?new GlassCircle(WHITE,0xFFCFCFCF,
-                    Color.argb(140,255,255,255),Math.max(1,dp(1)))
-                :new GlassCircle(0xFF2E2E2E,0xFF171717,
-                    Color.argb(56,255,255,255),Math.max(1,dp(1))));
+            // v4.58 tick normal white exactly like the cross:
+            // same circle, same size/weight, no blur highlight
+            save.setTextSize(17);
+            save.setTypeface(Typeface.create("sans-serif-medium",
+                Typeface.NORMAL));
+            save.setTextColor(WHITE);
+            save.setBackground(bg(SHEET,BORDER,20));
         }};
         title.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence c,int a,int b,int n){}

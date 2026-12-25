@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.57 Calendar menu glass premium: four-dot small glass menu, glass everywhere, premium tick, clear toggles.",
- "versionCode": 177,
- "versionName": "4.57"
+ "notes": "v4.58 Calendar fixes: compact menu below four-dot, outside tap dismiss, centred today, Week one line, Bangla date, normal white tick, tap elsewhere stops editing.",
+ "versionCode": 178,
+ "versionName": "4.58"
 }
