@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.80 Calendar final: Day/Week headers pinned above timeline (date/banner, Sun-Sat strip/all-day row), auto-scroll only inner timeline to Now, Week 7-day column separators + today highlight, Month moon footnote below agenda, regional holiday bar softer. Home/locked icon untouched.",
- "versionCode": 200,
- "versionName": "4.80"
+ "notes": "v4.81 Calendar master pass: Now/Today/subtitle state fixes, timeline polish, regional distinction, menu/Settings clarity, matte toggles, picker fixes, Week event columns. Home/locked icon untouched.",
+ "versionCode": 201,
+ "versionName": "4.81"
 }

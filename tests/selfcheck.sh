@@ -1212,7 +1212,7 @@ echo "PASS v4.65 calendar 16 dot clipped fix present"
 
 # Calendar menu/settings/icons v4.66: homepage-size menu,
 # Settings page, Settings>Test, bold tick/cross/plus, clearer toggle.
-for pat in 'v4.66 Calendar menu/settings/icons' 'mw.setLayout(dp(140)' 'menuRowHome("Settings"' 'menuRowHome("Search"' 'void settingsSheet()' 'void testSheet()' 'pageSheet("Test",card)' 'settingsRow("Test"' 'class GlyphView' 'circleGlyph(true,"Save")' 'circleGlyph(false,"Close")' 'v4.66 clearer toggle'; do
+for pat in 'v4.66 Calendar menu/settings/icons' 'mw.setLayout(dp(140)' 'menuRowHome("\u2699  Settings"' 'menuRowHome("\u2315  Search"' 'void settingsSheet()' 'void testSheet()' 'pageSheet("Test",card)' 'settingsRow("Test alarm\nVerify reminder alert sound (10 sec)"' 'class GlyphView' 'circleGlyph(true,"Save")' 'circleGlyph(false,"Close")' 'v4.66 clearer toggle'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.66 menu/settings/icons: $pat"; exit 1; }
 done
 echo "PASS v4.66 calendar menu settings icons present"
@@ -1333,7 +1333,7 @@ done
 echo "PASS v4.78 calendar 10/10 pass present"
 
 # v4.79 Calendar remaining fixes
-for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column separator' 'all-day holiday row' 'Dec 2026' '<Today> bar all views' 'consistent squircle' 'Save tick dim/disabled' 'duplicate Day plus removed' 'weekend holiday crisp coral' 'Year contextual subtitle' 'hidden x when empty' 'upcoming-first when empty' 'moon footnote whenever'; do
+for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column separator' 'all-day holiday row' 'Dec 2026' '<Today> bar all views' 'consistent squircle' 'Save tick dim/disabled' 'duplicate Day plus removed' 'weekend holiday crisp' 'Year contextual subtitle' 'hidden x when empty' 'upcoming-first when empty' 'moon footnote whenever'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.79 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.79 calendar remaining present"
@@ -1343,5 +1343,12 @@ for pat in 'pinned Day header' 'pinned Week strip' 'pinned all-day holiday row' 
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.80 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.80 calendar pinned headers present"
+
+# v4.81 Calendar master pass 1-19
+for pat in 'week contains today' 'viewed period Bangla date' 'only today/current week jumps to now' 'right of hour labels' 'subtle today band' 'regional muted' 'leading icon, no chevron' 'flat matte toggle' 'drag handle 36x4' 'selected check' 'contextual title' 'squircle rule' '1-minute precision' 'auto-scroll columns to selected' 'New important day' 'Week: every day in its column' 'Now only current week/day' 'BD Gazette 2026' 'Test alarm' 'for(int h=0;h<24;h++)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.81 calendar: $pat"; exit 1; }
+done
+if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.81 material dialog"; exit 1; fi
+echo "PASS v4.81 calendar master pass present"
 
 echo ALL_SELFCHECKS_OK
