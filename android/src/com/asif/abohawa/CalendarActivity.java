@@ -405,7 +405,7 @@ public class CalendarActivity extends Activity{
         boolean away=!onTodayView();
         todayPill.setTextColor(away?WHITE:DIM);
         todayPill.setBackground(bg(SHEET,away?WHITE:BORDER2,18));
-        if(mode==1&&!isToday(selected)
+        if(mode==1 // v4.85 viewed month Bangla year, even if selected==today
                 &&!(cursor.get(Calendar.YEAR)==Calendar.getInstance().get(Calendar.YEAR)
                 &&cursor.get(Calendar.MONTH)==Calendar.getInstance().get(Calendar.MONTH))){
             Calendar f=(Calendar)cursor.clone(); f.set(Calendar.DAY_OF_MONTH,1);
@@ -424,7 +424,15 @@ public class CalendarActivity extends Activity{
             subTv.setText("Bangladesh  ·  "
                 +BdCalendar.banglaDate(jan)[2]+"\u2013"
                 +BdCalendar.banglaDate(dec)[2]+" Bangla");
-        } else if((mode==2||mode==3)&&!onTodayView()){
+        } else if(mode==2&&!onTodayView()){
+            // v4.85 viewed WEEK Bangla range (cursor week, not selected/today)
+            Calendar ws=(Calendar)cursor.clone();
+            ws.add(Calendar.DAY_OF_YEAR,-(ws.get(Calendar.DAY_OF_WEEK)-1));
+            Calendar we=(Calendar)ws.clone(); we.add(Calendar.DAY_OF_YEAR,6);
+            int[] bw=BdCalendar.banglaDate(ws), be=BdCalendar.banglaDate(we);
+            subTv.setText("Bangladesh  ·  "+bw[0]+"\u2013"+be[0]+" "
+                +BdCalendar.BANGA_MONTHS[be[1]]+" "+be[2]);
+        } else if(mode==3&&!onTodayView()){
             // v4.81 viewed period Bangla date, never frozen today
             subTv.setText("Bangladesh  ·  "
                 +BdCalendar.banglaLabel(selected));
@@ -496,15 +504,25 @@ public class CalendarActivity extends Activity{
                             String hol=BdCalendar.holiday(this,day);
                             boolean hasEv=!BdCalendar.eventsOn(this,day).isEmpty();
                             boolean regional=hol!=null&&hol.contains("Hill Districts only");
-                            TextView dn=tv(""+dnum,8,regional?0xFFC98A8A:(hol!=null?CORAL:dayColor(day,hol)),3); // v4.84 holiday full #E05B5B no Fri/Sat dim, regional muted distinct, weekend holiday crisp
+                            TextView dn=tv(""+dnum,8,regional?0xFF9A7B7B:(hol!=null?CORAL:dayColor(day,hol)),3); // v4.85 regional clearly muted, not #E05B5B // v4.84 holiday full #E05B5B no Fri/Sat dim, regional muted distinct, weekend holiday crisp
                             dn.setGravity(Gravity.CENTER); dn.setAlpha(1f); // v4.84 zero opacity dimming on holidays
                             dn.setIncludeFontPadding(false);
                             dn.setHeight(dp(11)); cell.addView(dn);
-                            TextView dt=tv(regional?"\u25cb":(hol!=null?"\u25cf":(hasEv?"\u25cf":" ")),4,
-                                regional?0xFFC98A8A:(hol!=null?CORAL:WHITE),1);
+                            if(regional){ // v4.85 hollow ring dot, stroke only
+                                View ring=new View(this);
+                                GradientDrawable rd=new GradientDrawable();
+                                rd.setShape(GradientDrawable.OVAL);
+                                rd.setColor(Color.TRANSPARENT);
+                                rd.setStroke(Math.max(1,dp(1)),0xFF9A7B7B);
+                                ring.setBackground(rd);
+                                LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(5),dp(5));
+                                cell.addView(ring,rp);
+                            } else {
+                            TextView dt=tv(hol!=null?"\u25cf":(hasEv?"\u25cf":" "),4,
+                                hol!=null?CORAL:WHITE,1);
                             dt.setGravity(Gravity.CENTER);
                             dt.setIncludeFontPadding(false);
-                            dt.setHeight(dp(5)); cell.addView(dt);
+                            dt.setHeight(dp(5)); cell.addView(dt); }
                         } else { TextView sp=tv(" ",8,DIM,1);
                             sp.setIncludeFontPadding(false);
                             sp.setHeight(dp(16)); cell.addView(sp); }
@@ -700,11 +718,17 @@ public class CalendarActivity extends Activity{
         swipe(gridCard,new Runnable(){public void run(){ step(1); }},
             new Runnable(){public void run(){ step(-1); }});
         body.addView(gridCard);
-        body.addView(agendaCard(selected));
+        // v4.85 agenda = viewed month's day (Dec 2027 -> Sat 25 Dec 2027),
+        // never pinned today from another month
+        Calendar agendaDay=(Calendar)cursor.clone();
+        agendaDay.set(Calendar.DAY_OF_MONTH,Math.min(
+            selected.get(Calendar.DAY_OF_MONTH),
+            cursor.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        body.addView(agendaCard(agendaDay));
         // v4.80 moon footnote BELOW agenda card whenever a *
         // lunar holiday is shown there (selected or Next holiday)
-        String selHol=BdCalendar.holiday(this,selected);
-        Object[] nhF=nextHoliday(selected);
+        String selHol=BdCalendar.holiday(this,agendaDay); // v4.85 viewed day
+        Object[] nhF=nextHoliday(agendaDay);
         if((selHol!=null&&BdCalendar.moonDependent(selHol))
                 ||(nhF!=null&&((String)nhF[1]).contains("*"))){
             TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
@@ -1584,7 +1608,8 @@ public class CalendarActivity extends Activity{
             mw.setLayout(dp(140),ViewGroup.LayoutParams.WRAP_CONTENT);
             mw.setGravity(Gravity.TOP|Gravity.END);
             WindowManager.LayoutParams lp=mw.getAttributes();
-            lp.x=dp(14); lp.y=dp(106); // v4.84 menu offset +10dp, trigger dots fully visible lp.dimAmount=0.35f;
+            lp.x=dp(14); lp.y=dp(106); // v4.84 menu offset +10dp, trigger dots fully visible
+            lp.dimAmount=0.18f; // v4.85 subtle dim only, calendar visible behind (was inside // comment)
             mw.setAttributes(lp);
             mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }

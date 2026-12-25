@@ -118,7 +118,10 @@ public class BdCalendar{
         "2027-03-12","2027-04-14","2027-05-15","2027-05-16","2027-05-18",
         "2027-05-19","2027-05-20","2027-06-16","2027-10-09"));
     public static String holidayType(String key,String name){
-        if(name!=null&&name.contains("Hill Districts only")) return "Regional";
+        // v4.85 Regional even if server name drops the suffix
+        if(name!=null&&(name.contains("Hill Districts only")
+                ||name.contains("Chaitra Sankranti"))) return "Regional";
+        if(key!=null&&key.endsWith("-04-13")) return "Regional";
         if(EXEC.contains(key)) return "Exec.";
         return "General";
     }

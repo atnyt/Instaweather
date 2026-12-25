@@ -1364,4 +1364,11 @@ done
 grep -qF 'return "Regional"' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.84 regional badge"; exit 1; }
 echo "PASS v4.84 calendar finishing tweaks present"
 
+# v4.85 Calendar exact 5 bugs
+for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'viewed month Bangla year, even if selected==today' 'agenda = viewed month' 'viewed WEEK Bangla range' 'regional clearly muted, not #E05B5B' 'hollow ring dot, stroke only' 'Now only current week/day'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.85 calendar: $pat"; exit 1; }
+done
+grep -qF 'Regional even if server name drops the suffix' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.85 regional"; exit 1; }
+echo "PASS v4.85 calendar exact 5 bugs present"
+
 echo ALL_SELFCHECKS_OK
