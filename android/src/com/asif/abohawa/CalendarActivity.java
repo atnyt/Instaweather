@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.62 Calendar 16 dot exact: govt holiday (not today) red dot
+// sits below the Bangla date with an exact 3dp clear gap, centred,
+// never touching it -- dot is in the centre flow with a matching
+// top spacer, so number+Bangla stay exactly where neighbours are.
+// Today+holiday cell and everything else exact.
 // v4.60 Calendar today-holiday cell: today+govt holiday shows
 // only the date number (previous 23sp size, exact centre, no
 // Bangla date under it) with the red dot below, slightly bigger
@@ -435,6 +440,8 @@ public class CalendarActivity extends Activity{
         titleTv.setText(fmt(cursor,"MMM"));
         LinearLayout gridCard=col();
         gridCard.setPadding(0,dp(6),0,dp(4));
+        // v4.62 holiday dot may sit in the row gap below its cell
+        gridCard.setClipChildren(false);
         LinearLayout wd=row();
         TextView wkH=tv("",10,DIM,1);
         wkH.setLayoutParams(new LinearLayout.LayoutParams(dp(20),
@@ -460,7 +467,7 @@ public class CalendarActivity extends Activity{
         int circleDp=Math.max(40,Math.min(50,
             (int)Math.floor((widthDp-32-20)/7f)));
         for(int r=0;r<cells/7;r++){
-            LinearLayout rw=row();
+            LinearLayout rw=row(); rw.setClipChildren(false);
             Calendar wkCal=(Calendar)first.clone();
             wkCal.add(Calendar.DAY_OF_YEAR,r*7-lead);
             TextView wk=tv(""+wkCal.get(Calendar.WEEK_OF_YEAR),10,DIM,1);
@@ -499,6 +506,19 @@ public class CalendarActivity extends Activity{
                     0xFF1E1E1E,BLACK,WHITE,Math.max(1,dp(1.5f))));
                 int numColor=tod?(hol!=null?WHITE:BLACK)
                     :(!inMonth?0xFF555555:dayColor(day,hol));
+                // v4.62 holiday dot exact: flow dot below Bangla
+                // date, top spacer = gap(3)+dot(5) keeps the
+                // number+Bangla exactly aligned with neighbours
+                boolean todayHol=tod&&hol!=null;
+                boolean holDotFlow=hol!=null&&!todayHol;
+                if(holDotFlow){
+                    View tsp=new View(this);
+                    tsp.setLayoutParams(new LinearLayout.LayoutParams(1,dp(8)));
+                    centre.addView(tsp);
+                    inner.setClipChildren(false);
+                    cell.setClipChildren(false);
+                    centre.setClipChildren(false);
+                }
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
                 centre.addView(dn);
@@ -511,10 +531,19 @@ public class CalendarActivity extends Activity{
                 // v4.60 today+holiday: no Bangla date, only the
                 // number centred at its previous size; red dot
                 // below slightly bigger. Other days unchanged.
-                boolean todayHol=tod&&hol!=null;
                 if(!todayHol) centre.addView(bt);
                 LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
-                if(hol!=null) dots.addView(tv("\u25cf",todayHol?8.5f:7,CORAL,1));
+                dots.setClipChildren(false);
+                if(todayHol) dots.addView(tv("\u25cf",8.5f,CORAL,1));
+                else if(hol!=null){
+                    // exact 5dp round dot, centred, below Bangla
+                    View hd=new View(this);
+                    GradientDrawable hg=new GradientDrawable();
+                    hg.setShape(GradientDrawable.OVAL); hg.setColor(CORAL);
+                    hd.setBackground(hg);
+                    hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)));
+                    dots.addView(hd);
+                }
                 int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
                 for(int k=0;k<Math.min(3,evn);k++){
                     TextView d=tv("\u25cf",6,tod?(hol!=null?WHITE:BLACK):WHITE,1);
@@ -524,8 +553,18 @@ public class CalendarActivity extends Activity{
                 FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.CENTER);
+                if(holDotFlow){
+                    // exact 3dp clear gap under the Bangla date
+                    View gsp=new View(this);
+                    gsp.setLayoutParams(new LinearLayout.LayoutParams(1,dp(3)));
+                    centre.addView(gsp);
+                    LinearLayout.LayoutParams flp=new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,dp(5));
+                    flp.gravity=Gravity.CENTER_HORIZONTAL;
+                    centre.addView(dots,flp);
+                }
                 inner.addView(centre,clp);
-                if(dots.getChildCount()>0){
+                if(!holDotFlow&&dots.getChildCount()>0){
                     FrameLayout.LayoutParams dlp=new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,

@@ -1181,16 +1181,24 @@ echo "PASS v4.59 calendar centre present"
 # Calendar today-holiday cell v4.60: today+govt holiday = only
 # the number centred at previous size, no Bangla date, red dot
 # below slightly bigger; other holidays unchanged.
-for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=tod&&hol!=null;' 'if(!todayHol) centre.addView(bt);' 'todayHol?8.5f:7'; do
+for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=tod&&hol!=null;' 'if(!todayHol) centre.addView(bt);' 'tv("\u25cf",8.5f,CORAL,1)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.60 today-holiday: $pat"; exit 1; }
 done
 echo "PASS v4.60 calendar today-holiday present"
 
 # Calendar remove extra oval v4.61: today circle no highlight
 # oval, everything else exact; 16 dot below Bangla unchanged.
-for pat in 'v4.61 Calendar remove extra oval' 'boolean highlight' 'if(highlight){' 'Math.max(1,dp(1)),false)' 'todayHol?8.5f:7'; do
+for pat in 'v4.61 Calendar remove extra oval' 'boolean highlight' 'if(highlight){' 'Math.max(1,dp(1)),false)' 'tv("\u25cf",8.5f,CORAL,1)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.61 extra oval: $pat"; exit 1; }
 done
 echo "PASS v4.61 calendar remove extra oval present"
+
+# Calendar 16 dot exact v4.62: holiday (not today) red dot in
+# centre flow below Bangla date, exact 3dp gap, 5dp dot, top
+# spacer 8dp keeps number+Bangla aligned with neighbours.
+for pat in 'v4.62 Calendar 16 dot exact' 'boolean holDotFlow=hol!=null&&!todayHol;' 'new LinearLayout.LayoutParams(1,dp(8))' 'new LinearLayout.LayoutParams(1,dp(3))' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'if(!holDotFlow&&dots.getChildCount()>0){'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.62 16 dot: $pat"; exit 1; }
+done
+echo "PASS v4.62 calendar 16 dot exact present"
 
 echo ALL_SELFCHECKS_OK
