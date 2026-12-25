@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.77 removed Updated Xm ago freshness caption from Home header (user request); auto-refresh on net return/resume unchanged, layout gap cleaned; locked 3D calendar icon untouched.",
- "versionCode": 197,
- "versionName": "4.77"
+ "notes": "v4.78 Calendar 10/10 pass: gazette holidays incl 22 Oct 2026 Durga Puja extended, Hill Districts only tag, 20 May both occasions, moon footnote, Year fixed-height cards + weekday headers, coral #E05B5B + dot, Search badges + exact Day jump, Important subtitle state, 48dp touch, flat neutral sheets, today+holiday squircle with Bangla date. Home/locked icon untouched.",
+ "versionCode": 198,
+ "versionName": "4.78"
 }

@@ -22,6 +22,10 @@ public class BdCalendar{
         "Bhadro","Ashwin","Kartik","Agrahayan","Poush","Magh","Falgun","Chaitra"};
     static final int[] BANGA_LEN={31,31,31,31,31,31,30,30,30,30,29,30};
 
+    // v4.78 dynamic Bangla Academy 2019 revised rule engine:
+    // Pohela Boishakh = 14 Apr; first 6 months 31d, next 4 30d,
+    // Falgun 29d (30d in Gregorian leap year), Chaitra 30d.
+    // Nothing hardcoded per-date.
     // Returns {banglaDay, banglaMonthIndex, banglaYear}
     public static int[] banglaDate(Calendar c){
         int y=c.get(Calendar.YEAR);
@@ -72,13 +76,15 @@ public class BdCalendar{
         h("2026-03-22","Eid-ul-Fitr holiday *"); h("2026-03-23","Eid-ul-Fitr holiday *");
         h("2026-03-26","Independence & National Day");
         h("2026-04-14","Pahela Boishakh (Bangla New Year)");
-        h("2026-05-01","May Day & Buddha Purnima");
+        h("2026-04-13","Chaitra Sankranti (Hill Districts only)");
+        h("2026-05-01","May Day & Buddha Purnima *");
         h("2026-05-26","Eid-ul-Azha holiday *"); h("2026-05-27","Eid-ul-Azha holiday *");
         h("2026-05-28","Eid-ul-Azha *"); h("2026-05-29","Eid-ul-Azha holiday *");
         h("2026-05-30","Eid-ul-Azha holiday *"); h("2026-05-31","Eid-ul-Azha holiday *");
         h("2026-06-26","Ashura *"); h("2026-08-05","July Mass Uprising Day");
         h("2026-08-26","Eid-e-Miladunnabi *"); h("2026-09-04","Janmashtami");
         h("2026-10-20","Durga Puja (Mahanabami)"); h("2026-10-21","Durga Puja (Bijoya Dashami)");
+        h("2026-10-22","Durga Puja (extended holiday)"); // gazette 7 Oct 2026, executive order
         h("2026-11-07","National Revolution & Solidarity Day");
         h("2026-12-16","Victory Day"); h("2026-12-25","Christmas Day");
         // 2027 govt list, gazette 5 Nov 2026: 15 general + 14 executive.
@@ -88,7 +94,7 @@ public class BdCalendar{
         h("2027-03-10","Eid-ul-Fitr *"); h("2027-03-11","Eid-ul-Fitr holiday *");
         h("2027-03-12","Eid-ul-Fitr holiday *");
         h("2027-03-26","Independence & National Day");
-        h("2027-04-13","Chaitra Sankranti (hill districts)");
+        h("2027-04-13","Chaitra Sankranti (Hill Districts only)");
         h("2027-04-14","Pahela Boishakh (Bangla New Year)");
         h("2027-05-01","May Day");
         h("2027-05-15","Eid-ul-Azha holiday *"); h("2027-05-16","Eid-ul-Azha holiday *");
@@ -99,6 +105,25 @@ public class BdCalendar{
         h("2027-10-09","Durga Puja (Mahanabami)"); h("2027-10-10","Durga Puja (Bijoya Dashami)");
         h("2027-11-07","National Revolution & Solidarity Day");
         h("2027-12-16","Victory Day"); h("2027-12-25","Christmas Day");
+    }
+    // v4.78 holiday category for Search badges (gazette lists):
+    // Regional = hill districts only; Exec. = executive order;
+    // everything else on the list is General.
+    static final java.util.HashSet<String> EXEC=new java.util.HashSet<>(
+        java.util.Arrays.asList(
+        "2026-02-04","2026-03-17","2026-03-19","2026-03-22","2026-03-23",
+        "2026-04-14","2026-05-26","2026-05-27","2026-05-29","2026-05-30",
+        "2026-05-31","2026-06-26","2026-10-20","2026-10-22",
+        "2027-01-24","2027-03-07","2027-03-08","2027-03-09","2027-03-11",
+        "2027-03-12","2027-04-14","2027-05-15","2027-05-16","2027-05-18",
+        "2027-05-19","2027-05-20","2027-06-16","2027-10-09"));
+    public static String holidayType(String key,String name){
+        if(name!=null&&name.contains("Hill Districts only")) return "Regional";
+        if(EXEC.contains(key)) return "Exec.";
+        return "General";
+    }
+    public static boolean moonDependent(String name){
+        return name!=null&&name.trim().endsWith("*");
     }
     public static String holiday(Calendar c){
         return HOLIDAYS.get(String.format(Locale.ENGLISH,"%04d-%02d-%02d",

@@ -1117,7 +1117,7 @@ done
 echo "PASS v4.48 calendar server sync present"
 
 # Flagship Calendar v4.50 (supersedes v4.49 design)
-for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'new GlassCircle(0xFF565656,TODAY_HOL,' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (10 sec)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'squircle outline' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFE05B5B' 'WHITE=0xFFEDEDED' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (10 sec)' 'Important day' 'setFontFeatureSettings("tnum")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
 for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
@@ -1142,7 +1142,7 @@ echo "PASS v4.54 notification rules present"
 
 # Calendar glass v4.55: pure round glass circle, glass tabs/agenda,
 # plus/dot no glass, Next holiday grey govt-only never Fri/Sat.
-for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.height())' 'glassBg(28' 'glassBg(24,0xFF202020' 'if(isWeekend(c)) continue;' '13,SECOND,2);'; do
+for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.height())' 'glassBg(28' 'glassBg(24,0xFF0A0A0A' 'if(isWeekend(c)) continue;' '13,SECOND,2);'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.55 calendar glass: $pat"; exit 1; }
 done
 echo "PASS v4.55 calendar glass present"
@@ -1164,7 +1164,7 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabel(day)' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
@@ -1181,7 +1181,7 @@ echo "PASS v4.59 calendar centre present"
 # Calendar today-holiday cell v4.60: today+govt holiday = only
 # the number centred at previous size, no Bangla date, red dot
 # below slightly bigger; other holidays unchanged.
-for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=tod&&hol!=null;' 'if(!todayHol) centre.addView(bt);' 'tv("\u25cf",8.5f,CORAL,1)'; do
+for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=false;' 'centre.addView(bt);'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.60 today-holiday: $pat"; exit 1; }
 done
 echo "PASS v4.60 calendar today-holiday present"
@@ -1322,5 +1322,14 @@ for pat in 'autoRefreshIfStale()' 'registerDefaultNetworkCallback' 'v4.77 freshn
 done
 grep -qF 'lastUpdatedMillis advances only' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.77 lastUpdated internal gone"; exit 1; }
 echo "PASS v4.77 freshness caption removed, auto-refresh kept"
+
+# v4.78 Calendar 10/10 pass items 11-19 + squircle/Bangla
+for pat in '2026-10-22' 'Hill Districts only' 'Eid-ul-Azha holiday & Buddha Purnima' 'holidayType' 'moonDependent' 'Bangla Academy 2019'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.78 bdcal: $pat"; exit 1; }
+done
+for pat in 'CORAL=0xFFE05B5B' 'Subject to moon sighting' 'fixed 6 rows' 'mini weekday header' 'type badge' 'muted OFF, coral ON' 'search tap = exact date Day view' 'squircle outline' 'dp(48),dp(48)' 'one consistent English Bangla format'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.78 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.78 calendar 10/10 pass present"
 
 echo ALL_SELFCHECKS_OK
