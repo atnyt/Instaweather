@@ -1193,12 +1193,12 @@ for pat in 'v4.61 Calendar remove extra oval' 'boolean highlight' 'if(highlight)
 done
 echo "PASS v4.61 calendar remove extra oval present"
 
-# Calendar 16 dot exact v4.62: holiday (not today) red dot in
-# centre flow below Bangla date, exact 3dp gap, 5dp dot, top
-# spacer 8dp keeps number+Bangla aligned with neighbours.
-for pat in 'v4.62 Calendar 16 dot exact' 'boolean holDotFlow=hol!=null&&!todayHol;' 'new LinearLayout.LayoutParams(1,dp(8))' 'new LinearLayout.LayoutParams(1,dp(3))' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'if(!holDotFlow&&dots.getChildCount()>0){'; do
-  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.62 16 dot: $pat"; exit 1; }
+# Calendar 16 dot same v4.63: holiday (not today) red dot in
+# centre flow below Bangla date, reference-measured 4dp gap,
+# 5dp dot, top spacer 9dp keeps number+Bangla aligned.
+for pat in 'v4.63 Calendar 16 dot same' 'boolean holDotFlow=hol!=null&&!todayHol;' 'new LinearLayout.LayoutParams(1,dp(9))' 'new LinearLayout.LayoutParams(1,dp(4))' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'if(!holDotFlow&&dots.getChildCount()>0){'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.63 16 dot: $pat"; exit 1; }
 done
-echo "PASS v4.62 calendar 16 dot exact present"
+echo "PASS v4.63 calendar 16 dot same present"
 
 echo ALL_SELFCHECKS_OK
