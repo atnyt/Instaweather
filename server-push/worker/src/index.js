@@ -1603,6 +1603,8 @@ async function materializePushTest(env) {
 // never faked; duplicate ack keeps the first ackedAt.
 async function ack(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env))) // v4.92 auth before body
+    return json({ ok: false, error: "forbidden" }, 403);
   let body;
   try {
     const text = await req.text();
@@ -1611,9 +1613,6 @@ async function ack(req, env) {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  const header = req.headers.get("x-app-secret") || "";
-  const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
-  if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   // Alert ack (v3.54 pending): app showed this alert, drop it
   // from the pending store. Same auth as control ack.
   if (body.type === "alert" &&
@@ -1623,7 +1622,14 @@ async function ack(req, env) {
         body.eventId.length <= 200))) {
     const stage = ["received","sound","stopped","shown"].includes(body.stage) ? body.stage : "shown";
     const ackId = body.alertId || body.eventId;
-    await cachePut("ackledger/" + ackId, { stage, at: Date.now() }, 7*24*3600).catch(()=>{});
+    // v4.92 monotonic stage: a late "received" must not erase
+    // an earlier "shown".
+    await casKv("ackledger/" + ackId, cur => {
+      const rank = { received: 1, sound: 2, stopped: 3, shown: 4 };
+      if (cur && (rank[cur.stage] || 0) >= (rank[stage] || 0))
+        return { abort: true, result: cur.stage };
+      return { value: { stage, at: Date.now() }, result: stage };
+    }, 7 * 24 * 3600).catch(() => {});
     await deliveryAck(ackId, stage,
       typeof body.ts === "number" ? body.ts : null).catch(() => {});
     let removed = false;
@@ -1704,6 +1710,8 @@ async function maybeResendControl(env) {
 }
 
 async function sync(req, env) {
+  if (!(await deviceAuthed(req, env))) // v4.92 auth before body
+    return json({ ok: false, error: "forbidden" }, 403);
   let body;
   try {
     const text = await req.text();
@@ -1712,12 +1720,6 @@ async function sync(req, env) {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  const header = req.headers.get("x-app-secret") || "";
-  // v4.14: APP_SECRET only. No secret is embedded in the APK;
-  // Asif pastes his own in Safe. DEVICE_TOKEN/stored token are
-  // only the FCM delivery address, never auth.
-  const authed = !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
-  if (!authed) return json({ ok: false, error: "forbidden" }, 403);
   const now = Date.now();
   // Token cap + shape: an oversized/whitespace token is rejected,
   // never stored (it would bloat every sync read and can never
@@ -1730,7 +1732,11 @@ async function sync(req, env) {
   // the stored record so every real sync looks stale.
   // Only the explicit syncVersion field: an unrelated
   // updatedAt in the body must not become a version guard.
-  const syncVersionRaw = body.syncVersion;
+  // v4.92: app sends ts (its send time), not syncVersion; use
+  // it as the version so a delayed stale sync cannot overwrite
+  // a newer token/place/route.
+  const syncVersionRaw = body.syncVersion ??
+    (num(body.ts) > 0 ? body.ts : undefined);
   let syncVersion = null;
   if (syncVersionRaw !== undefined) {
     syncVersion = num(syncVersionRaw);
@@ -1949,6 +1955,8 @@ function cleanQuota(raw) {
 }
 async function handover(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env))) // v4.92 auth before body
+    return json({ ok: false, error: "forbidden" }, 403);
   let body;
   try {
     const text = await req.text();
@@ -1957,8 +1965,6 @@ async function handover(req, env) {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  if (!(await deviceAuthed(req, env)))
-    return json({ ok: false, error: "forbidden" }, 403);
   const epoch = parseEpoch(body.epoch ?? body.stateEpoch ??
     body.handoverEpoch);
   if (epoch == null) return json({ ok: false, error: "bad epoch" }, 400);
@@ -1980,6 +1986,13 @@ async function handover(req, env) {
   const primaryLoc = sync ? locKeyOf(sync.lat, sync.lon)
     : locKeyOf(num(env.LAT) ?? DEFAULT_LAT, num(env.LON) ?? DEFAULT_LON);
   const primaryName = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
+  // v4.92: primary pending rows carry this placeId; journal
+  // entries for the primary place must resolve to it or their
+  // pending ack never matches and the alert can buzz again.
+  const primaryPlace = places.find(pl =>
+    locKeyOf(pl.lat, pl.lon) === primaryLoc) || null;
+  const primaryPlaceId = primaryPlace ? primaryPlace.id
+    : slugId(primaryName, "primary");
   const rawAlerts = body.alerts ?? body.firedAlerts ?? body.journal ??
     body.entries ?? [];
   const alertsIn = Array.isArray(rawAlerts) ? rawAlerts.slice(0, 100) : [];
@@ -2016,7 +2029,8 @@ async function handover(req, env) {
     const alertId = typeof a.alertId === "string" && a.alertId
       ? a.alertId.slice(0, 200) : null;
     // Resolve which place's dedupe window this fired at.
-    let loc = primaryLoc, placeName = primaryName, placeId = "";
+    let loc = primaryLoc, placeName = primaryName,
+      placeId = primaryPlaceId;
     const aLat = num(a.lat), aLon = num(a.lon);
     const match = places.find(p =>
       (a.placeId && p.id === slugId(a.placeId, "")) ||
@@ -4331,8 +4345,8 @@ function deliverySummary(recent) {
 }
 // ---------------- Bangladesh calendar v4.48 ----------------
 // Phone reminder is primary (exact alarm). Server is backup:
-// /calendar-sync stores the event set (whole-set last-write-wins
-// by updatedAt) and calendarTick, on the existing 1-min cron,
+// /calendar-sync merges the event set per-event with
+// deletion tombstones (v4.92; legacy whole-set fallback) and calendarTick, on the existing 1-min cron,
 // sends an FCM copy only when a reminder is due or at 08:00
 // Dhaka for today's / tomorrow's govt holiday. No external API,
 // no extra cron: one D1 read a minute, writes/pushes only when
@@ -4341,42 +4355,116 @@ function deliverySummary(recent) {
 // phone-vs-server by eventKey so one sound only.
 const CAL_HOLIDAYS = {"2026-02-04": "Shab-e-Barat *", "2026-02-21": "Shaheed Day & Mother Language Day", "2026-03-17": "Shab-e-Qadr *", "2026-03-19": "Eid-ul-Fitr holiday *", "2026-03-20": "Jumatul Bida *", "2026-03-21": "Eid-ul-Fitr *", "2026-03-22": "Eid-ul-Fitr holiday *", "2026-03-23": "Eid-ul-Fitr holiday *", "2026-03-26": "Independence & National Day", "2026-04-14": "Pahela Boishakh (Bangla New Year)", "2026-05-01": "May Day & Buddha Purnima", "2026-05-26": "Eid-ul-Azha holiday *", "2026-05-27": "Eid-ul-Azha holiday *", "2026-05-28": "Eid-ul-Azha *", "2026-05-29": "Eid-ul-Azha holiday *", "2026-05-30": "Eid-ul-Azha holiday *", "2026-05-31": "Eid-ul-Azha holiday *", "2026-06-26": "Ashura *", "2026-08-05": "July Mass Uprising Day", "2026-08-26": "Eid-e-Miladunnabi *", "2026-09-04": "Janmashtami", "2026-10-20": "Durga Puja (Mahanabami)", "2026-10-21": "Durga Puja (Bijoya Dashami)", "2026-11-07": "National Revolution & Solidarity Day", "2026-12-16": "Victory Day", "2026-12-25": "Christmas Day", "2027-01-24": "Shab-e-Barat *", "2027-02-21": "Shaheed Day & Mother Language Day", "2027-03-05": "Jumatul Bida *", "2027-03-07": "Shab-e-Qadr *", "2027-03-08": "Eid-ul-Fitr holiday *", "2027-03-09": "Eid-ul-Fitr holiday *", "2027-03-10": "Eid-ul-Fitr *", "2027-03-11": "Eid-ul-Fitr holiday *", "2027-03-12": "Eid-ul-Fitr holiday *", "2027-03-26": "Independence & National Day", "2027-04-13": "Chaitra Sankranti (hill districts)", "2027-04-14": "Pahela Boishakh (Bangla New Year)", "2027-05-01": "May Day", "2027-05-15": "Eid-ul-Azha holiday *", "2027-05-16": "Eid-ul-Azha holiday *", "2027-05-17": "Eid-ul-Azha *", "2027-05-18": "Eid-ul-Azha holiday *", "2027-05-19": "Eid-ul-Azha holiday *", "2027-05-20": "Eid-ul-Azha holiday & Buddha Purnima *", "2027-06-16": "Ashura *", "2027-08-05": "July Mass Uprising Day", "2027-08-15": "Eid-e-Miladunnabi *", "2027-08-25": "Janmashtami", "2027-10-09": "Durga Puja (Mahanabami)", "2027-10-10": "Durga Puja (Bijoya Dashami)", "2027-11-07": "National Revolution & Solidarity Day", "2027-12-16": "Victory Day", "2027-12-25": "Christmas Day"};
 let calNextCheckAt = 0; // isolate-memory skip hint only
+// v4.92 calendar merge: full event fields preserved (the old
+// whitelist stripped endMin/allDay/important/location/
+// birthYear, so a server copy applied to a fresh phone lost
+// them), per-event modifiedAt, and deletion tombstones so a
+// stale copy can never resurrect a deleted event. An event
+// edited/restored after its tombstone wins and clears it.
 function cleanCalendarEvents(raw) {
   if (!Array.isArray(raw)) return null;
-  const out = [], seenIds = new Set();
-  for (const e of raw.slice(0, 300)) {
+  const out = [], seenIds = new Map();
+  for (const e of raw.slice(0, 1000)) {
     if (!e || typeof e !== "object") continue;
     const id = Math.round(num(e.id) || 0);
     const date = Math.round(num(e.date) || 0);
-    if (!id || seenIds.has(id) || !date ||
+    if (!id || !date ||
         date < Date.UTC(2020, 0, 1) || date > Date.UTC(2100, 0, 1))
       continue;
-    seenIds.add(id);
-    out.push({ id, date,
+    const allDay = !!e.allDay || !!e.importantDay;
+    const startMin = allDay ? 540 :
+      Math.min(1439, Math.max(0, Math.round(num(e.startMin) ?? 540)));
+    let endMin = allDay ? 600 :
+      Math.min(1440, Math.max(0, Math.round(num(e.endMin) ?? (startMin + 60))));
+    if (endMin <= startMin) endMin = Math.min(1440, startMin + 60);
+    const cleaned = { id, date,
       title: String(e.title || "Event").slice(0, 120),
-      startMin: Math.min(1439, Math.max(0, Math.round(num(e.startMin) || 0))),
+      startMin, endMin, allDay,
+      important: !!e.important || !!e.importantDay,
+      importantDay: !!e.importantDay,
+      location: String(e.location || "").slice(0, 300),
+      birthYear: Math.min(2100, Math.max(0, Math.round(num(e.birthYear) || 0))),
+      // v4.92 clamp future modifiedAt: an unclamped future
+      // value would win every merge forever (undeletable).
+      modifiedAt: Math.min(Date.now(),
+        Math.max(0, Math.round(num(e.modifiedAt) || 0))),
       reminderMin: Math.min(10080, Math.max(-1, Math.round(num(e.reminderMin) ?? -1))),
       repeat: Math.min(4, Math.max(0, Math.round(num(e.repeat) || 0))),
-      note: String(e.note || "").slice(0, 300) });
+      note: String(e.note || "").slice(0, 300) };
+    const prev = seenIds.get(id);
+    if (!prev || cleaned.modifiedAt >= prev.modifiedAt)
+      seenIds.set(id, cleaned); // duplicate id: newest wins
   }
-  return out;
+  return [...seenIds.values()];
+}
+function cleanTombstones(raw) {
+  if (raw == null) return null; // legacy client: no tombstone field
+  if (!Array.isArray(raw)) return null;
+  const now = Date.now(), byId = new Map();
+  for (const t of raw.slice(0, 2000)) {
+    if (!t || typeof t !== "object") continue;
+    const id = Math.round(num(t.id) || 0);
+    let at = Math.round(num(t.deletedAt) || 0);
+    if (!id || !at) continue;
+    if (at > now + 5 * 60000) at = now;
+    if (at < now - 365 * 86400000) continue;
+    if (!byId.has(id) || at > byId.get(id)) byId.set(id, at);
+  }
+  return [...byId.entries()]
+    .sort((a, b) => b[1] - a[1]).slice(0, 1000)
+    .map(([id, deletedAt]) => ({ id, deletedAt }))
+    .sort((a, b) => a.id - b.id);
+}
+function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
+  const tombs = new Map();
+  for (const t of [...(aTomb || []), ...(bTomb || [])]) {
+    if (!tombs.has(t.id) || t.deletedAt > tombs.get(t.id))
+      tombs.set(t.id, t.deletedAt);
+  }
+  const byId = new Map(), ver = new Map();
+  const sets = [[aEv, aAt], [bEv, bAt]];
+  for (const [set, at] of sets) {
+    for (const e of set || []) {
+      const v = e.modifiedAt > 0 ? e.modifiedAt : (at || 0);
+      if (!byId.has(e.id) || v > ver.get(e.id) ||
+          (v === ver.get(e.id) &&
+            JSON.stringify(e) > JSON.stringify(byId.get(e.id)))) {
+        byId.set(e.id, e); ver.set(e.id, v);
+      }
+    }
+  }
+  const events = [];
+  for (const id of [...byId.keys()].sort((x, y) => x - y)) {
+    const e = byId.get(id), del = tombs.get(id);
+    if (del && del >= (e.modifiedAt || 0)) continue; // tombstone wins
+    if (del) tombs.delete(id); // edited/restored after delete
+    events.push(e);
+  }
+  const tombstones = [...tombs.entries()]
+    .map(([id, deletedAt]) => ({ id, deletedAt }))
+    .sort((a, b) => a.id - b.id);
+  return { events, tombstones, updatedAt: Math.max(aAt || 0, bAt || 0) };
 }
 async function calendarSync(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
+  if (!(await deviceAuthed(req, env))) // v4.92 auth before body
+    return json({ ok: false, error: "forbidden" }, 403);
   let body;
   try {
     const text = await req.text();
-    if (text.length > 65536) return json({ ok: false, error: "too large" }, 413);
+    if (text.length > 262144) return json({ ok: false, error: "too large" }, 413);
     body = JSON.parse(text);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  if (!(await deviceAuthed(req, env)))
-    return json({ ok: false, error: "forbidden" }, 403);
   const events = cleanCalendarEvents(body.events);
   if (!events)
     return json({ ok: false, accepted: false,
       error: "bad events" }, 400);
+  const clientTombstones = cleanTombstones(body.tombstones);
+  if (body.tombstones != null && !clientTombstones)
+    return json({ ok: false, accepted: false,
+      error: "bad tombstones" }, 400);
   const clientUpdatedAt = Math.round(num(body.updatedAt) || 0);
   // A future updatedAt would poison last-write-wins forever:
   // every real sync after it would look stale and be dropped.
@@ -4394,15 +4482,43 @@ async function calendarSync(req, env) {
   try {
     saved = await casKv("calendar", cur => {
       const stored = cur || {};
-      if (clientUpdatedAt < (stored.updatedAt || 0))
-        return { abort: true, result: { accepted: false,
-          stale: true, rec: stored } };
-      if (clientUpdatedAt === (stored.updatedAt || 0) &&
-          stored.events &&
-          JSON.stringify(stored.events) !== JSON.stringify(events))
-        return { abort: true, result: { accepted: false,
-          stale: true, conflict: true, rec: stored } };
-      const rec = { events, updatedAt: clientUpdatedAt,
+      const storedEvents = cleanCalendarEvents(stored.events || []) || [];
+      const storedTomb = cleanTombstones(stored.tombstones || []) || [];
+      let merged;
+      if (clientTombstones) {
+        // v4.92 merge mode: absence alone is not a deletion
+        // (tombstones are), concurrent adds/edits survive, and
+        // a stale set can no longer resurrect a deleted event.
+        merged = mergeCalendarSets(storedEvents, storedTomb,
+          stored.updatedAt || 0, events, clientTombstones,
+          clientUpdatedAt);
+      } else {
+        // Legacy client (no tombstone field): whole-set
+        // last-write-wins exactly as before.
+        if (clientUpdatedAt < (stored.updatedAt || 0))
+          return { abort: true, result: { accepted: false,
+            stale: true, rec: stored } };
+        if (clientUpdatedAt === (stored.updatedAt || 0) &&
+            stored.events &&
+            JSON.stringify(storedEvents) !== JSON.stringify(events))
+          return { abort: true, result: { accepted: false,
+            stale: true, conflict: true, rec: stored } };
+        // v4.92 legacy set still honours stored tombstones,
+        // and ids it drops become tombstones so a later merge
+        // client cannot resurrect them.
+        const legacyTombs = [...storedTomb];
+        const legacyIds = new Set(events.map(e => e.id));
+        for (const e of storedEvents)
+          if (!legacyIds.has(e.id))
+            legacyTombs.push({ id: e.id,
+              deletedAt: clientUpdatedAt || Date.now() });
+        merged = mergeCalendarSets(events, legacyTombs,
+          clientUpdatedAt, [], [], 0);
+        merged.updatedAt = clientUpdatedAt;
+      }
+      const rec = { events: merged.events,
+        tombstones: merged.tombstones,
+        updatedAt: merged.updatedAt,
         sentKeys: stored.sentKeys || {},
         holidaySentDay: stored.holidaySentDay || "" };
       return { value: rec, result: { accepted: true, rec } };
@@ -4420,7 +4536,8 @@ async function calendarSync(req, env) {
     .catch(() => null)) || {};
   return json({ ok: true, accepted, stale: !!stale,
     conflict: !!conflict,
-    events: rec.events || [], updatedAt: rec.updatedAt || 0,
+    events: rec.events || [], tombstones: rec.tombstones || [],
+    updatedAt: rec.updatedAt || 0,
     holidays: { ...CAL_HOLIDAYS, ...extra } });
 }
 function calOccurrence(e, fromMs) {
@@ -4478,6 +4595,24 @@ async function calendarTick(env) {
     throw e;
   }
 }
+// v4.92 tick persist merges ONLY sentKeys/holidaySentDay into
+// the CURRENT record via CAS: a sync landing during the tick
+// (new event/tombstone) is never overwritten by the tick's
+// stale snapshot (that resurrected deleted events).
+async function calendarPersistSent(sent, holidaySentDay) {
+  await casKv("calendar", cur => {
+    if (!cur || !Array.isArray(cur.events))
+      return { abort: true, result: false };
+    const mergedSent = { ...(cur.sentKeys || {}) };
+    for (const k of Object.keys(sent))
+      mergedSent[k] = Math.max(mergedSent[k] || 0, sent[k]);
+    return { value: { ...cur, sentKeys: mergedSent,
+      holidaySentDay: holidaySentDay &&
+        holidaySentDay > (cur.holidaySentDay || "")
+        ? holidaySentDay : (cur.holidaySentDay || "") },
+      result: true };
+  }, 365 * 24 * 3600);
+}
 async function calendarTickInner(env, now) {
   const rec = await cacheGet("calendar").catch(() => null);
   if (!rec || !Array.isArray(rec.events)) {
@@ -4497,11 +4632,11 @@ async function calendarTickInner(env, now) {
     // still sent while the event is upcoming (the old fixed
     // 10-min window silently dropped it). 60s grace past start
     // for a tick landing exactly on the start minute.
-    const start = calOccurrence(e, now - 60000);
+    const start = calOccurrence(e, now - 10 * 60000); // v4.92 grace
     if (!start) continue;
     const at = start - e.reminderMin * 60000;
     const key = e.id + ":" + start;
-    if (at <= now + 30000 && start >= now - 60000 && !sent[key])
+    if (at <= now + 30000 && start >= now - 10 * 60000 && !sent[key])
       due.push({ e, start, key });
     else if (at > now) nextDue = Math.min(nextDue, at);
     const nx = calOccurrence(e, start + 1);
@@ -4550,8 +4685,7 @@ async function calendarTickInner(env, now) {
     calNextCheckAt = Math.max(now + 30000, t);
   };
   if (!due.length && !holidayDue.length) {
-    if (dirty) await cachePut("calendar",
-      { ...rec, sentKeys: sent }, 365 * 24 * 3600, true);
+    if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
     armNext();
     return { due: 0, holidayDue: 0 };
   }
@@ -4563,19 +4697,22 @@ async function calendarTickInner(env, now) {
       error: "no device token" };
   }
   let sentCount = 0;
-  for (const d of due.slice(0, 5)) {
+  for (const d of due.slice(0, 20)) { // v4.92 was 5: 6th+ dropped
     const when = new Date(d.start + 6 * 3600000).toISOString()
       .slice(0, 16).replace("T", " ");
     const alertId = "cal-" + d.key.replace(":", "-");
-    const title = d.e.title, body = when + (d.e.note ? "  ·  " + d.e.note : "");
+    const title = d.e.title, body = when +
+      (d.e.location ? "  ·  " + d.e.location : "") +
+      (d.e.note ? "  ·  " + d.e.note : "");
     const r = await sendPush(env, token, { title, body,
       data: { type: "calendar_reminder", alertId, eventKey: d.key,
-        sev: "2", title, body, ts: String(now) }, tag: alertId })
+        sev: "2", important: d.e.important ? "1" : "0",
+        title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
     if (r && r.ok) { sent[d.key] = now; dirty = true; sentCount++; }
     else retrySoon = true;
   }
-  if (due.length > 5) retrySoon = true;
+  if (due.length > 20) retrySoon = true;
   let holidaySent = 0;
   for (const hday of holidayDue) {
     const alertId = "calh-" + hday.date + "-" + hday.when.toLowerCase();
@@ -4608,8 +4745,7 @@ async function calendarTickInner(env, now) {
   // Strict persist: a lost sentKeys write re-sends on the next
   // tick (app dedupes by eventKey) and the error is recorded
   // by the cron instead of reading as success.
-  if (dirty) await cachePut("calendar",
-    { ...rec, sentKeys: sent }, 365 * 24 * 3600, true);
+  if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
   armNext();
   return { due: due.length, sent: sentCount,
     holidayDue: holidayDue.length, holidaySent, retrySoon };

@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=211;
-    static final String SELF_NAME="4.91";
+    static final int SELF_CODE=212;
+    static final String SELF_NAME="4.92";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -303,9 +303,12 @@ public class UpdateManager {
                     while((n=fis.read(buf))>0) fos2.write(buf,0,n);
                     fis.close(); fos2.close(); tmp.delete();
                 }
-                downloading=false;
+                // v4.92 keep downloading=true until installer
+                // actually launched: a fast second tap must not
+                // overwrite the APK the installer is reading
                 final Uri uri=Uri.parse("content://com.asif.abohawa.apkprovider/instaweather-update.apk");
                 act.runOnUiThread(new Runnable(){public void run(){
+                    downloading=false;
                     if(act.isFinishing()||act.isDestroyed()) return;
                     try{
                         Intent i=new Intent(Intent.ACTION_VIEW);
@@ -338,7 +341,8 @@ public class UpdateManager {
         if(apk==null||apk.length<10000) throw new Exception("too small");
         if(apk[0]!='P'||apk[1]!='K'||apk[2]!=3||apk[3]!=4)
             throw new Exception("downloaded file is not a valid APK");
-        File t=new File(ctx.getCacheDir(),"validate-update.apk");
+        File t=new File(ctx.getCacheDir(),
+            "validate-update-"+System.nanoTime()+".apk"); // v4.92 unique
         FileOutputStream fos=new FileOutputStream(t); fos.write(apk); fos.close();
         try{
             PackageManager pm=ctx.getPackageManager();
@@ -365,10 +369,17 @@ public class UpdateManager {
                 sigs=pi.signingInfo.getApkContentsSigners();
             if((sigs==null||sigs.length==0)&&pi.signatures!=null) sigs=pi.signatures;
             if(sigs==null||sigs.length==0) return null;
-            byte[] d=MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
-            StringBuilder sb=new StringBuilder();
-            for(byte b:d) sb.append(String.format("%02x",b));
-            return sb.toString();
+            // v4.92 full signer SET, sorted (not just first)
+            java.util.ArrayList<String> digests=new java.util.ArrayList<>();
+            for(Signature sig:sigs){
+                byte[] d=MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray());
+                StringBuilder one=new StringBuilder();
+                for(byte b:d) one.append(String.format("%02x",b));
+                digests.add(one.toString());
+            }
+            java.util.Collections.sort(digests);
+            return String.join(",",digests);
         }catch(Exception e){ return null; }
     }
 }

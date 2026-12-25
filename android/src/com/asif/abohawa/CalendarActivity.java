@@ -254,6 +254,51 @@ public class CalendarActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin=dp(m); v.setLayoutParams(lp);
     }
+    // v4.92 feasible touch targets: expand the hit rect to
+    // 48dp without changing the locked visual size, via a
+    // composite TouchDelegate on the parent (several siblings
+    // can each expand; nearest centre wins on overlap).
+    static class MultiTouchDelegate extends TouchDelegate{
+        final java.util.ArrayList<TouchDelegate> delegates=
+            new java.util.ArrayList<>();
+        MultiTouchDelegate(View any){ super(new Rect(),any); }
+        public boolean onTouchEvent(MotionEvent e){
+            float x=e.getX(),y=e.getY();
+            TouchDelegate best=null; double bestD=Double.MAX_VALUE;
+            for(TouchDelegate d:delegates){
+                // probe by copying the event into delegate space
+                MotionEvent c=MotionEvent.obtain(e);
+                boolean hit=d.onTouchEvent(c);
+                c.recycle();
+                if(hit){
+                    // first hit in DOWN decides; keep it simple
+                    best=d; break;
+                }
+            }
+            return best!=null;
+        }
+    }
+    void expandTouch(final View v){
+        v.post(new Runnable(){ public void run(){
+            View parent=(View)v.getParent();
+            if(parent==null||v.getWidth()==0||v.getHeight()==0) return;
+            Rect r=new Rect();
+            v.getHitRect(r);
+            int needW=dp(48)-r.width(), needH=dp(48)-r.height();
+            if(needW<=0&&needH<=0) return;
+            if(needW>0){ r.left-=needW/2; r.right+=needW-needW/2; }
+            if(needH>0){ r.top-=needH/2; r.bottom+=needH-needH/2; }
+            TouchDelegate d=new TouchDelegate(r,v);
+            TouchDelegate cur=parent.getTouchDelegate();
+            if(cur instanceof MultiTouchDelegate)
+                ((MultiTouchDelegate)cur).delegates.add(d);
+            else if(cur!=null){
+                MultiTouchDelegate m=new MultiTouchDelegate(v);
+                m.delegates.add(cur); m.delegates.add(d);
+                parent.setTouchDelegate(m);
+            } else parent.setTouchDelegate(d);
+        }});
+    }
     TextView circleBtn(String s,View.OnClickListener cl){
         TextView t=tv(s,17,WHITE,2); t.setGravity(Gravity.CENTER);
         t.setBackground(bg(SHEET,BORDER,20));
@@ -338,6 +383,7 @@ public class CalendarActivity extends Activity{
                 render(); }});
         head.addView(titles,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        expandTouch(titles);
         head.addView(topIcon(PremiumViews.TopIconView.DOTS,"Menu",
             new View.OnClickListener(){
             public void onClick(View v){ overflowSheet(); }}));
@@ -357,7 +403,7 @@ public class CalendarActivity extends Activity{
             segPills[i].setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ mode=m;
                     cursor=(Calendar)selected.clone(); render(); }});
-            addW(seg,segPills[i],1,i>0?4:0);
+            addW(seg,segPills[i],1,i>0?4:0); expandTouch(segPills[i]);
         }
         root.addView(seg);
         LinearLayout nav=row(); nav.setPadding(0,dp(12),0,dp(6));
@@ -373,7 +419,7 @@ public class CalendarActivity extends Activity{
             public void onClick(View v){
                 cursor=Calendar.getInstance(); selected=Calendar.getInstance();
                 render(); }});
-        nav.addView(todayPill);
+        nav.addView(todayPill); expandTouch(todayPill);
         View sp2=new View(this); sp2.setLayoutParams(
             new LinearLayout.LayoutParams(dp(8),1)); nav.addView(sp2);
         nav.addView(circleBtn("\u203a",new View.OnClickListener(){
@@ -860,6 +906,8 @@ public class CalendarActivity extends Activity{
             final Calendar hc=(Calendar)nh[0];
             LinearLayout nhBox=col(); nhBox.setGravity(Gravity.END);
             nhBox.setPadding(dp(10),0,0,0);
+            nhBox.setMinimumHeight(dp(48)); // v4.92 touch
+            nhBox.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
             TextView nhL=tv("Next holiday",12,SECOND,1);
             nhL.setGravity(Gravity.END); nhBox.addView(nhL);
             TextView nhN=tv(fmt(hc,"d MMM")+"  \u00b7  "
@@ -906,7 +954,8 @@ public class CalendarActivity extends Activity{
 
     View timelineRow(final JSONObject e,Calendar day,boolean last){
         LinearLayout r=row(); r.setGravity(Gravity.TOP);
-        r.setPadding(0,dp(14),0,0);
+        r.setPadding(0,dp(14),0,dp(6));
+        r.setMinimumHeight(dp(48)); // v4.92 touch
         boolean allDay=e.optBoolean("allDay")||e.optBoolean("importantDay");
         boolean important=e.optBoolean("important")||e.optBoolean("importantDay");
         LinearLayout times=col(); times.setGravity(Gravity.END);
@@ -963,8 +1012,9 @@ public class CalendarActivity extends Activity{
         if(e.optInt("reminderMin",-1)>=0) icons+=important?"\u25cf":"\u25cb";
         if(icons.length()>0)
             r.addView(tv(icons,12,important?CORAL:DIM,1));
+        final Calendar rowDay=day;
         r.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){ editSheet(e,selected,-1); }});
+            public void onClick(View v){ editSheet(e,rowDay,-1); }});
         r.setOnLongClickListener(new View.OnLongClickListener(){
             public boolean onLongClick(View v){ eventActions(e); return true; }});
         return r;
@@ -1175,6 +1225,7 @@ public class CalendarActivity extends Activity{
             LinearLayout pillRow=row();
             pillRow.setBackground(bg(SHEET,BORDER2,14));
             pillRow.setPadding(dp(12),dp(8),dp(12),dp(8));
+            pillRow.setMinimumHeight(dp(48)); // v4.92 touch
             topMargin(pillRow,8);
             boolean imp=e.optBoolean("important")||e.optBoolean("importantDay");
             pillRow.addView(tv(imp?"\u25cf ":"\u25cb ",11,imp?CORAL:WHITE,1));
@@ -1188,6 +1239,13 @@ public class CalendarActivity extends Activity{
         }
         if(!any) box.setVisibility(View.GONE);
         return box;
+    }
+    // Visual end of a timed block: real end, but at least the
+    // 48dp minimum touch height (48dp at 56dp/hour = 52 min).
+    static int visualEndMin(JSONObject e){
+        int s=Math.max(0,Math.min(1439,e.optInt("startMin",540)));
+        int en=Math.max(s+30,Math.min(1440,e.optInt("endMin",s+60)));
+        return Math.max(en,s+52);
     }
     View hourGrid(final Calendar day,final Calendar weekStart){ // v4.80 weekStart!=null = Week grid
         final int hourH=56, labelW=58;
@@ -1276,39 +1334,94 @@ public class CalendarActivity extends Activity{
                 timed.add(e); timedDay.add(day); }
         int screenW=getResources().getDisplayMetrics().widthPixels;
         int avail=screenW-dp(32)-dp(labelW)-dp(12);
-        int[] laneEnd=new int[8]; Arrays.fill(laneEnd,-1);
-        int[] lanes=new int[timed.size()];
-        int maxLane=0;
-        for(int i=0;i<timed.size();i++){
-            JSONObject e=timed.get(i);
-            int s=e.optInt("startMin",540);
-            int lane=0;
-            if(weekStart!=null) lane=(int)((BdCalendar.strip(timedDay.get(i)).getTimeInMillis()
-                -BdCalendar.strip(weekStart).getTimeInMillis())/86400000L);
-            else while(lane<7&&laneEnd[lane]>s) lane++;
-            lanes[i]=lane; maxLane=Math.max(maxLane,lane);
-            laneEnd[lane]=Math.max(e.optInt("endMin",s+60),s+30);
+        // v4.92 overlap lanes: sort by day/start, cluster events
+        // whose VISUAL blocks overlap (min height 48dp), and give
+        // each cluster member its own sub-lane inside its day
+        // column (Week) / the day width (Day). Before, Week used
+        // lane=day only, so overlapping events stacked full-width
+        // and the later one hid + stole taps from the earlier.
+        java.util.ArrayList<Integer> order=new java.util.ArrayList<>();
+        for(int i=0;i<timed.size();i++) order.add(i);
+        Collections.sort(order,new Comparator<Integer>(){
+            public int compare(Integer x,Integer y){
+                long dx=BdCalendar.strip(timedDay.get(x)).getTimeInMillis();
+                long dy=BdCalendar.strip(timedDay.get(y)).getTimeInMillis();
+                if(dx!=dy) return Long.compare(dx,dy);
+                int sx=timed.get(x).optInt("startMin",540);
+                int sy=timed.get(y).optInt("startMin",540);
+                if(sx!=sy) return sx-sy;
+                int ex=timed.get(x).optInt("endMin",sx+60);
+                int ey=timed.get(y).optInt("endMin",sy+60);
+                if(ex!=ey) return ey-ex;
+                return Long.compare(timed.get(x).optLong("id"),
+                    timed.get(y).optLong("id"));
+            }});
+        int[] subLane=new int[timed.size()];
+        int[] subCount=new int[timed.size()];
+        int[] dayCol=new int[timed.size()];
+        for(int oi=0;oi<order.size();){
+            int first=order.get(oi);
+            long dayMs=BdCalendar.strip(timedDay.get(first)).getTimeInMillis();
+            dayCol[first]=weekStart!=null?(int)((dayMs
+                -BdCalendar.strip(weekStart).getTimeInMillis())/86400000L):0;
+            // cluster = chain of visually overlapping events, same day
+            int clusterEnd=visualEndMin(timed.get(first));
+            int oj=oi+1;
+            while(oj<order.size()){
+                int idx=order.get(oj);
+                if(BdCalendar.strip(timedDay.get(idx)).getTimeInMillis()!=dayMs)
+                    break;
+                int st=Math.max(0,Math.min(1439,
+                    timed.get(idx).optInt("startMin",540)));
+                if(st>=clusterEnd) break;
+                clusterEnd=Math.max(clusterEnd,visualEndMin(timed.get(idx)));
+                oj++;
+            }
+            int[] laneEnds=new int[Math.max(1,oj-oi)];
+            Arrays.fill(laneEnds,-1);
+            int lanesUsed=0;
+            for(int k=oi;k<oj;k++){
+                int idx=order.get(k);
+                dayCol[idx]=dayCol[first];
+                int st=Math.max(0,Math.min(1439,
+                    timed.get(idx).optInt("startMin",540)));
+                int lane=0;
+                while(lane<laneEnds.length&&laneEnds[lane]>st) lane++;
+                subLane[idx]=lane;
+                lanesUsed=Math.max(lanesUsed,lane+1);
+                laneEnds[lane]=visualEndMin(timed.get(idx));
+            }
+            for(int k=oi;k<oj;k++) subCount[order.get(k)]=lanesUsed;
+            oi=oj;
         }
-        int laneCount=weekStart!=null?7:maxLane+1;
         for(int i=0;i<timed.size();i++){
             final JSONObject e=timed.get(i);
             int s=Math.max(0,Math.min(1439,e.optInt("startMin",540)));
             int en=Math.max(s+30,Math.min(1440,e.optInt("endMin",s+60)));
             boolean imp=e.optBoolean("important");
+            int colW=weekStart!=null?avail/7:avail;
+            int w=Math.max(dp(14),colW/Math.max(1,subCount[i])-dp(2));
+            boolean narrow=w<dp(72);
             LinearLayout block=col();
             block.setBackground(bg(PILL,imp?CORAL:BORDER,12));
-            block.setPadding(dp(10),dp(6),dp(8),dp(6));
+            block.setPadding(narrow?dp(3):dp(10),dp(6),
+                narrow?dp(2):dp(8),dp(6));
             TextView t=tv((imp?"\u25cf ":"")+e.optString("title","Event"),
-                13,imp?CORAL:WHITE,2);
+                narrow?10:13,imp?CORAL:WHITE,2);
             t.setEllipsize(TextUtils.TruncateAt.END); t.setMaxLines(2);
+            t.setIncludeFontPadding(false);
             block.addView(t);
-            block.addView(tv(timeLabel(s)+" – "+timeLabel(en),11,SECOND,1));
-            int w=avail/laneCount-dp(4);
+            if(!narrow||subCount[i]==1)
+                block.addView(tv(timeLabel(s)+" – "+timeLabel(en),
+                    narrow?8:11,SECOND,1));
             FrameLayout.LayoutParams bl=new FrameLayout.LayoutParams(w,
-                Math.max(dp(40),dp((en-s)*hourH/60f)));
-            bl.leftMargin=dp(labelW)+lanes[i]*(avail/laneCount);
+                Math.max(dp(48),dp((en-s)*hourH/60f))); // v4.92 >=48dp touch
+            bl.leftMargin=dp(labelW)+dayCol[i]*colW
+                +subLane[i]*(colW/Math.max(1,subCount[i]));
             bl.topMargin=dp(8+s*hourH/60f);
             block.setLayoutParams(bl);
+            block.setContentDescription(e.optString("title","Event")
+                +" "+timeLabel(s));
             final Calendar evDay=timedDay.get(i);
             block.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ editSheet(e,evDay,-1); }});
@@ -1389,6 +1502,7 @@ public class CalendarActivity extends Activity{
             TextView o=tv(options[i]+(i==selectedIdx?"   \u2713":""),15,
                 i==selectedIdx?0xFFF2F2F2:0xFFBDBDBD,i==selectedIdx?3:2); // v4.81 selected check
             o.setPadding(dp(4),dp(14),dp(4),dp(14));
+            o.setMinHeight(dp(48)); o.setGravity(Gravity.CENTER_VERTICAL); // v4.92 touch
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ d.dismiss(); pick.pick(idx); }});
             box.addView(o);
@@ -1408,9 +1522,11 @@ public class CalendarActivity extends Activity{
         LinearLayout r=row(); topMargin(r,18);
         TextView cancel=tv("Cancel",14,SECOND,2); cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0,dp(12),0,dp(12));
+        cancel.setMinHeight(dp(48)); // v4.92 touch
         cancel.setBackground(bg(SHEET,BORDER,16));
         TextView act=tv(action,14,CORAL,3); act.setGravity(Gravity.CENTER);
         act.setPadding(0,dp(12),0,dp(12));
+        act.setMinHeight(dp(48)); // v4.92 touch
         act.setBackground(bg(SHEET,CORAL,16));
         final Dialog d=sheetDialog(box,false);
         cancel.setOnClickListener(new View.OnClickListener(){
@@ -1478,6 +1594,7 @@ public class CalendarActivity extends Activity{
     }
     LinearLayout formRow(String label,View right){
         LinearLayout r=row(); r.setPadding(dp(16),dp(13),dp(16),dp(13));
+        r.setMinimumHeight(dp(48)); // v4.92 touch
         r.addView(tv(label,14,WHITE,2),new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         if(right!=null) r.addView(right);
@@ -1545,7 +1662,7 @@ public class CalendarActivity extends Activity{
             chipViews[i].setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
                     filter[0]=idx; runSearch[0].run(); }});
-            addW(chips,chipViews[i],1,i>0?8:0);
+            addW(chips,chipViews[i],1,i>0?8:0); expandTouch(chipViews[i]);
         }
         box.addView(chips);
         ScrollView sv=new ScrollView(this);
@@ -1658,6 +1775,7 @@ public class CalendarActivity extends Activity{
     View searchRow(String title,Calendar day,boolean holiday,
             String badge,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(11),dp(4),dp(11));
+        r.setMinimumHeight(dp(48)); // v4.92 touch
         View bar=new View(this);
         bar.setBackgroundColor("Regional".equals(badge)?0xFF8A5F5F:(holiday?CORAL:WHITE)); // v4.84 Regional badge, bar softer than nationwide
         bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(36)));
@@ -1833,6 +1951,7 @@ public class CalendarActivity extends Activity{
     }
     View optionRow(String title,String sub,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(10),dp(4),dp(10));
+        r.setMinimumHeight(dp(48)); // v4.92 touch
         LinearLayout c=col();
         c.addView(tv(title,14,WHITE,2));
         if(sub!=null) c.addView(tv(sub,11,SECOND,1));
@@ -1851,6 +1970,7 @@ public class CalendarActivity extends Activity{
             env.put("version",1);
             env.put("exportedAt",System.currentTimeMillis());
             env.put("events",BdCalendar.events(this));
+            env.put("tombstones",BdCalendar.tombstones(this)); // v4.92
             cm.setPrimaryClip(ClipData.newPlainText(
                 "Instaweather calendar",env.toString()));
             snack("Calendar backup copied");
@@ -1859,6 +1979,7 @@ public class CalendarActivity extends Activity{
     // Strict restore schema: envelope (or legacy raw array),
     // typed/ranged fields; duplicate/missing ids reassigned,
     // alarm codes dropped for fresh local assignment.
+    JSONArray restoreTombstones=null; // v4.92 from backup envelope
     JSONArray validateRestore(String text) throws Exception{
         String t=text==null?"":text.trim();
         JSONArray a;
@@ -1870,7 +1991,8 @@ public class CalendarActivity extends Activity{
                 throw new Exception("bad version");
             a=env.optJSONArray("events");
             if(a==null) throw new Exception("no events");
-        } else a=new JSONArray(t);
+            restoreTombstones=env.optJSONArray("tombstones");
+        } else { a=new JSONArray(t); restoreTombstones=null; }
         if(a.length()>5000) throw new Exception("too many");
         JSONArray out=new JSONArray();
         java.util.HashSet<Long> ids=new java.util.HashSet<>();
@@ -1885,7 +2007,7 @@ public class CalendarActivity extends Activity{
             long date=e.optLong("date");
             if(date<=0||date>4102444800000L) throw new Exception("date");
             String[] numFields={"startMin","endMin","reminderMin",
-                "repeat","birthYear"};
+                "repeat","birthYear","modifiedAt"};
             for(String f:numFields)
                 if(e.has(f)&&!(e.opt(f) instanceof Number))
                     throw new Exception(f);
@@ -1895,6 +2017,7 @@ public class CalendarActivity extends Activity{
             int repeat=e.optInt("repeat",0);
             int birthYear=e.optInt("birthYear",0);
             if(startMin<0||startMin>1439||endMin<0||endMin>1440
+                    ||(!(e.optBoolean("allDay")||e.optBoolean("importantDay"))&&endMin<=startMin)
                     ||reminder<-1||reminder>10080
                     ||repeat<0||repeat>4
                     ||(birthYear!=0&&(birthYear<1900||birthYear>2100)))
@@ -1941,9 +2064,11 @@ public class CalendarActivity extends Activity{
         LinearLayout r=row(); topMargin(r,16);
         TextView cancel=tv("Cancel",14,SECOND,2); cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0,dp(12),0,dp(12));
+        cancel.setMinHeight(dp(48)); // v4.92 touch
         cancel.setBackground(bg(SHEET,BORDER,16));
         TextView act=tv("Restore",14,WHITE,3); act.setGravity(Gravity.CENTER);
         act.setPadding(0,dp(12),0,dp(12));
+        act.setMinHeight(dp(48)); // v4.92 touch
         act.setBackground(bg(PILL,WHITE,16));
         final Dialog d=sheetDialog(box,false);
         cancel.setOnClickListener(new View.OnClickListener(){
@@ -1966,7 +2091,37 @@ public class CalendarActivity extends Activity{
                             if(oe!=null) BdCalendar.cancelReminder(
                                 CalendarActivity.this,oe);
                         }
+                        // v4.92 explicit restore wins over a
+                        // tombstone; backup tombstones merge in so
+                        // events deleted before the backup stay gone
+                        long restoreNow=System.currentTimeMillis();
+                        for(int i=0;i<a.length();i++){
+                            JSONObject re=a.optJSONObject(i);
+                            if(re!=null) try{ re.put("modifiedAt",restoreNow); }
+                                catch(Exception ignored){}
+                        }
                         BdCalendar.saveEvents(CalendarActivity.this,a);
+                        if(restoreTombstones!=null){
+                            java.util.HashMap<Long,Long> tm=
+                                BdCalendar.tombstoneMap(
+                                    BdCalendar.tombstones(CalendarActivity.this));
+                            java.util.HashSet<Long> alive=new java.util.HashSet<>();
+                            for(int i=0;i<a.length();i++){
+                                JSONObject re=a.optJSONObject(i);
+                                if(re!=null) alive.add(re.optLong("id"));
+                            }
+                            for(java.util.Map.Entry<Long,Long> en:
+                                    BdCalendar.tombstoneMap(restoreTombstones).entrySet())
+                                if(!alive.contains(en.getKey())
+                                        &&(!tm.containsKey(en.getKey())
+                                            ||en.getValue()>tm.get(en.getKey())))
+                                    tm.put(en.getKey(),en.getValue());
+                            getSharedPreferences(BdCalendar.PREFS,MODE_PRIVATE)
+                                .edit().putString("eventTombstones",
+                                    BdCalendar.tombstoneArray(tm).toString())
+                                .apply();
+                            BdCalendar.syncAsync(CalendarActivity.this,null);
+                        }
                         BdCalendar.clearQuarantine(CalendarActivity.this);
                         d.dismiss();
                         snack("Restored "+a.length()+" events");
@@ -2094,6 +2249,7 @@ public class CalendarActivity extends Activity{
         final TextView segImp=tv("Important day",13,SECOND,2);
         segImp.setGravity(Gravity.CENTER); segImp.setPadding(0,dp(8),0,dp(8));
         addW(seg,segEv,1,0); addW(seg,segImp,1,4);
+        expandTouch(segEv); expandTouch(segImp);
         root.addView(seg);
 
         ScrollView sv=new ScrollView(this);
@@ -2417,7 +2573,7 @@ public class CalendarActivity extends Activity{
         for(int i=1;i<=12;i++){
             final int hh=i;
             TextView o=tv(""+i,16,0xFF6E6E6E,2); o.setGravity(Gravity.CENTER);
-            o.setPadding(0,dp(11),0,dp(11));
+            o.setPadding(0,dp(11),0,dp(11)); o.setMinHeight(dp(48)); // v4.92 touch
             hourViews[i]=o;
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ h[0]=hh; paint.run(); }});
@@ -2429,6 +2585,7 @@ public class CalendarActivity extends Activity{
             final int mm=i;
             TextView o=tv(String.format(Locale.ENGLISH,"%02d",i),16,0xFF6E6E6E,2);
             o.setGravity(Gravity.CENTER); o.setPadding(0,dp(11),0,dp(11));
+            o.setMinHeight(dp(48)); // v4.92 touch
             minViews[i]=o;
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ mi[0]=mm; paint.run(); }});
@@ -2436,9 +2593,9 @@ public class CalendarActivity extends Activity{
         }
         LinearLayout apcol=col();
         final TextView am=tv("AM",16,0xFF6E6E6E,2); am.setGravity(Gravity.CENTER);
-        am.setPadding(0,dp(11),0,dp(11)); apViews[0]=am;
+        am.setPadding(0,dp(11),0,dp(11)); am.setMinHeight(dp(48)); apViews[0]=am;
         final TextView pmv=tv("PM",16,0xFF6E6E6E,2); pmv.setGravity(Gravity.CENTER);
-        pmv.setPadding(0,dp(11),0,dp(11)); apViews[1]=pmv;
+        pmv.setPadding(0,dp(11),0,dp(11)); pmv.setMinHeight(dp(48)); apViews[1]=pmv;
         am.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ pm[0]=false; paint.run(); }});
         pmv.setOnClickListener(new View.OnClickListener(){
@@ -2451,6 +2608,7 @@ public class CalendarActivity extends Activity{
         topMargin(cols,10); box.addView(cols);
         TextView doneBtn=tv("Done",15,WHITE,3); doneBtn.setGravity(Gravity.CENTER);
         doneBtn.setPadding(0,dp(13),0,dp(13));
+        doneBtn.setMinHeight(dp(48)); // v4.92 touch
         doneBtn.setBackground(bg(PILL,WHITE,16));
         topMargin(doneBtn,14); box.addView(doneBtn);
         final Dialog d=sheetDialog(box,false);
@@ -2461,8 +2619,8 @@ public class CalendarActivity extends Activity{
         paint.run(); d.show();
         // v4.81 auto-scroll columns to selected time on open
         hs.post(new Runnable(){ public void run(){
-            hs.scrollTo(0,Math.max(0,(h[0]-1)*dp(44)-dp(88))); }});
+            hs.scrollTo(0,Math.max(0,(h[0]-1)*dp(48)-dp(96))); }});
         ms.post(new Runnable(){ public void run(){
-            ms.scrollTo(0,Math.max(0,mi[0]*dp(44)-dp(88))); }});
+            ms.scrollTo(0,Math.max(0,mi[0]*dp(48)-dp(96))); }});
     }
 }

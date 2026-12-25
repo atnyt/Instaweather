@@ -875,13 +875,18 @@ public class PushReceiver extends BroadcastReceiver {
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
                 if (eventKey != null && BdCalendar.wasShown(ctx, eventKey))
                     return;
-                if (eventKey != null) BdCalendar.markShown(ctx, eventKey);
+                // v4.92 burn dedupe only after confirmed delivery
+                final String shownKey = eventKey;
                 WeatherEngine.notifyAlertSev(ctx,
                     cTitle == null || cTitle.length() == 0
                         ? "Calendar" : cTitle,
                     cBody == null ? "" : cBody,
                     740000 + ((eventKey == null ? ""
-                        : eventKey).hashCode() & Integer.MAX_VALUE) % 90000, 2);
+                        : eventKey).hashCode() & Integer.MAX_VALUE) % 90000, 2,
+                    null, new Runnable() { public void run() {
+                        if (shownKey != null)
+                            BdCalendar.markShown(ctx, shownKey);
+                    }});
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -1318,9 +1323,12 @@ public class PushReceiver extends BroadcastReceiver {
                 ed.putString("serverAlertIds", sb.toString());
             }
         }
-        ed.putString("serverAlertType", serverType == null ? "" : serverType)
-          .putLong("serverAlertAt", now)
-          .putBoolean("serverAlertDelivered", delivered);
+        // v4.92 generic timestamp = delivered server alert only;
+        // blank/undelivered must not suppress offline emergency
+        if (delivered)
+            ed.putString("serverAlertType", serverType == null ? "" : serverType)
+              .putLong("serverAlertAt", now)
+              .putBoolean("serverAlertDelivered", true);
         // Local-backup suppression only after confirmed
         // delivery: a blank/undelivered push must not silence
         // the local same-key alert for 2 hours.

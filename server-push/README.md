@@ -116,9 +116,9 @@ Main worker:
 - `POST /handover` — outage journal, APP_SECRET auth. Partial
   processing replies `accepted:false, ack:false` (503) for
   retry; only successfully suppressed keys are listed.
-- `POST /calendar-sync` — whole event set, APP_SECRET auth,
-  CAS version guard by `updatedAt` (future `updatedAt` rejected,
-  stale/conflicting set replies `accepted:false`).
+- `POST /calendar-sync` — per-event merge with deletion
+  tombstones (v4.92), APP_SECRET auth, CAS write; legacy
+  clients without tombstones keep whole-set last-write-wins.
 
 Watchdog:
 - `GET /status` — public `{ok, down}` with `ok = !down`; detail

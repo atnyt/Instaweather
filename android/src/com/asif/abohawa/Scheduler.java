@@ -60,7 +60,10 @@ public class Scheduler{
         // update / permission change while the PI survives. Always re-arm,
         // at the stored time if it is still ahead (cadence preserved).
         long interval=alarmIntervalMs(ctx,pr);
-        long trigger=next>now?Math.min(next,now+interval):now+interval;
+        // v4.92 overdue stored trigger fires soon, not a full
+        // interval later (missed alarm recovery)
+        long trigger=next>now?Math.min(next,now+interval)
+            :(next>0?now+10000:now+interval);
         boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
@@ -89,14 +92,18 @@ public class Scheduler{
             // the watchdog first-fire forward and starve it.
             long armedAt=pr.getLong("watchdogArmedAt",0);
             long armedMs=pr.getLong("watchdogArmedMs",0);
-            if(armedMs!=watchdogMs
-                    ||System.currentTimeMillis()-armedAt>=watchdogMs){
-                am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
-                    trigger+2*60*1000,watchdogMs,pi2);
-                pr.edit().putLong("watchdogArmedAt",
-                        System.currentTimeMillis())
-                    .putLong("watchdogArmedMs",watchdogMs).apply();
-            }
+            long firstAt=pr.getLong("watchdogFirstAt",0);
+            // v4.92 always re-arm (update/permission change can
+            // cancel it) but preserve first-fire so it cannot
+            // starve by being pushed forward every schedule()
+            if(armedMs!=watchdogMs||firstAt<=now)
+                firstAt=trigger+2*60*1000;
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
+                firstAt,watchdogMs,pi2);
+            pr.edit().putLong("watchdogArmedAt",
+                    System.currentTimeMillis())
+                .putLong("watchdogArmedMs",watchdogMs)
+                .putLong("watchdogFirstAt",firstAt).apply();
         }catch(Exception e){}
         }catch(Exception e){}
     }
@@ -249,8 +256,9 @@ public class Scheduler{
     // shrank) is pulled in, never trusted as-is.
     static long pendingPollTriggerPure(long next,long now,
             long intervalMs){
+        // v4.92 overdue poll fires in 5s, not another interval
         return next>now?Math.min(next,now+intervalMs)
-                       :now+intervalMs;
+                       :(next>0?now+5000:now+intervalMs);
     }
     public static synchronized void schedulePendingPoll(Context ctx){
         try{

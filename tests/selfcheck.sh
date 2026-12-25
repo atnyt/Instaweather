@@ -1401,4 +1401,26 @@ for pat in 'moon text shrink, never ellipsis' 'moon.setMaxLines(1);' 'moon.setEl
 done
 echo "PASS v4.90 moon shrink tap-details present"
 
+
+# v4.92 phase2: Week/Day overlap lanes, tombstone merge sync,
+# feasible touch targets, reminder catch-up/occurrence.
+for pat in 'v4.92 overlap lanes' 'visualEndMin' 'subLane' 'subCount' 'expandTouch' 'MultiTouchDelegate' 'v4.92 touch'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.92 calendar: $pat"; exit 1; }
+done
+for pat in 'tombstoneWins' 'mergeCalendar' 'prepareSave' 'eventTombstones' 'v4.92 catch-up' '"occurrence"'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.92 bdcal: $pat"; exit 1; }
+done
+for pat in 'cleanTombstones' 'mergeCalendarSets' 'tombstone wins' 'full event fields preserved' 'calendarPersistSent' 'auth before body' 'primaryPlaceId' 'monotonic stage'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.92 server: $pat"; exit 1; }
+done
+grep -qF 'v4.92 touch' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.92 main touch"; exit 1; }
+grep -qF 'untagged keep must not cancel itself' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.92 self-cancel"; exit 1; }
+grep -qF 'burn dedupe only after confirmed delivery' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.92 cal dedupe"; exit 1; }
+grep -qF 'full signer SET' android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.92 signer set"; exit 1; }
+grep -qF 'watchdogFirstAt' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.92 watchdog rearm"; exit 1; }
+grep -qF 'occurrence carried by the alarm' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.92 receiver"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.92 worker syntax"; exit 1; }
+node tests/calendar-merge-test.js || { echo "FAIL v4.92 calendar merge test"; exit 1; }
+echo "PASS v4.92 overlap tombstone touch catch-up present"
+
 echo ALL_SELFCHECKS_OK

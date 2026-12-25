@@ -1155,6 +1155,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -1380,6 +1382,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -1456,6 +1460,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -1554,6 +1560,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -1808,6 +1816,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
         head.addView(back);
@@ -1917,6 +1927,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -2161,6 +2173,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -2374,6 +2388,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -2459,6 +2475,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
         head.addView(back);
@@ -3853,6 +3871,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
         head.addView(back);
@@ -4676,6 +4696,8 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",28,Color.WHITE,1);
         back.setPadding(dp(2),0,dp(12),dp(4));
+        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
         head.addView(back);
@@ -4743,8 +4765,8 @@ public class MainActivity extends Activity{
             this,PremiumViews.TopIconView.PIN);
         pinBtn.setTint(0xFF2F7CFF); // blue location icon, no text
         pinBtn.setContentDescription("Current location");
-        pinBtn.setPadding(dp(7),dp(7),dp(7),dp(7));
-        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(42),dp(42)));
+        pinBtn.setPadding(dp(10),dp(10),dp(10),dp(10));
+        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48))); // v4.92 touch, same 28dp visual
         pinBtn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();updateLocation();}});
         inputRow.addView(pinBtn);
@@ -4802,7 +4824,7 @@ public class MainActivity extends Activity{
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setBackground(glassBg());
-                row.setPadding(dp(14),dp(10),dp(6),dp(10));
+                row.setPadding(dp(14),dp(3),dp(6),dp(3)); // v4.92 48dp delete defines height
                 LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.setMargins(0,dp(4),0,0); row.setLayoutParams(rlp);
@@ -4813,9 +4835,12 @@ public class MainActivity extends Activity{
                 nm.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){selectPlace(name,la,lo);}});
                 row.addView(nm);
+                row.setMinimumHeight(dp(48)); // v4.92 touch
+                row.setOnClickListener(new View.OnClickListener(){
+                    public void onClick(View v){selectPlace(name,la,lo);}});
                 TextView del=tv("\u00D7",17,SUB,1); // small delete icon at the side
                 del.setGravity(Gravity.CENTER);
-                del.setLayoutParams(new LinearLayout.LayoutParams(dp(34),dp(34)));
+                del.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48))); // v4.92 touch
                 del.setContentDescription("Delete "+name);
                 del.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){
@@ -5219,6 +5244,7 @@ public class MainActivity extends Activity{
             b.setTextSize(13);
             b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
             b.setPadding(dp(14),dp(6),dp(14),dp(6));
+            b.setMinHeight(dp(48)); // v4.92 touch
             b.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
             b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
@@ -5977,6 +6003,7 @@ public class MainActivity extends Activity{
         head.setPadding(0,dp(10),0,dp(4));
         TextView back=tv("<  "+dayLabel(date,dayIdx),20,Color.WHITE,3);
         back.setClickable(true); back.setPadding(0,dp(6),dp(16),dp(6));
+        back.setMinHeight(dp(48)); back.setGravity(Gravity.CENTER_VERTICAL); // v4.92 touch
         back.setOnClickListener(new View.OnClickListener(){public void onClick(View v){ backOneStep(); }});
         head.addView(back);
         dayBody.addView(head);

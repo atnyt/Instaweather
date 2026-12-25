@@ -1338,8 +1338,10 @@ public class WeatherEngine {
             if(act==null) return;
             for(android.service.notification.StatusBarNotification sbn:act){
                 if(sbn==null||sbn.getNotification()==null) continue;
-                if(sbn.getId()==keepId&&keepTag!=null
-                        &&keepTag.equals(sbn.getTag())) continue;
+                // v4.92 untagged keep must not cancel itself
+                if(sbn.getId()==keepId&&((keepTag==null
+                        &&sbn.getTag()==null)||(keepTag!=null
+                        &&keepTag.equals(sbn.getTag())))) continue;
                 CharSequence t=sbn.getNotification().extras
                     .getCharSequence(Notification.EXTRA_TITLE);
                 // Real severity: stored extra when ours, else

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.91 full bug audit fix app+Calendar+server: event edit/delete/restore/sync, scroll, alerts, dedupe, quota, BMD, holiday/reminder. Locked designs preserved.",
- "versionCode": 211,
- "versionName": "4.91"
+ "notes": "v4.92 phase2 audit: Week/Day overlap lanes, calendar tombstone merge sync, touch targets, reminder catch-up. Locked designs preserved.",
+ "versionCode": 212,
+ "versionName": "4.92"
 }

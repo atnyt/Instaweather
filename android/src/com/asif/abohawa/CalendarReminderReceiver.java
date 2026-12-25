@@ -34,7 +34,12 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
             }
             if(ev==null) return;
             BdCalendar.ensureChannel(ctx);
-            long start=BdCalendar.nextStart(ev,System.currentTimeMillis()-60000L);
+            // v4.92 occurrence carried by the alarm itself: a late
+            // firing (container freeze) still names the occurrence
+            // it was for, never the next repeat / empty date.
+            long start=intent!=null?intent.getLongExtra("occurrence",0):0;
+            if(start<=0)
+                start=BdCalendar.nextStart(ev,System.currentTimeMillis()-60000L);
             String eventKey=id+":"+start;
             if(BdCalendar.wasShown(ctx,eventKey)){
                 BdCalendar.rescheduleAll(ctx); return; }

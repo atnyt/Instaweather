@@ -291,26 +291,246 @@ public class BdCalendar{
                 cancelCode(ctx,legacy);
         }
     }
+
+    // v4.92 tombstones: a deleted event id is remembered with
+    // its deletion time, so a stale server/phone copy can never
+    // resurrect it. An event edited/restored AFTER the deletion
+    // wins and clears the tombstone. Merge is per-event (by id +
+    // modifiedAt), not whole-set, so concurrent adds/edits on
+    // phone and server both survive.
+    static boolean tombstoneWins(long deletedAt,long modifiedAt){
+        return deletedAt>0&&deletedAt>=modifiedAt;
+    }
+    static String canonicalEvent(JSONObject e){
+        if(e==null) return "";
+        try{
+            JSONObject c=new JSONObject(e.toString());
+            c.remove("alarmCode"); c.remove("modifiedAt");
+            java.util.ArrayList<String> keys=new java.util.ArrayList<>();
+            java.util.Iterator<String> it=c.keys();
+            while(it.hasNext()) keys.add(it.next());
+            Collections.sort(keys);
+            StringBuilder sb=new StringBuilder();
+            for(String k:keys) sb.append(k).append('=')
+                .append(String.valueOf(c.opt(k))).append(';');
+            return sb.toString();
+        }catch(Exception ex){ return e.toString(); }
+    }
+    public static JSONArray tombstones(Context ctx){
+        String raw=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+            .getString("eventTombstones","[]");
+        try{
+            JSONArray a=new JSONArray(raw); JSONArray out=new JSONArray();
+            java.util.HashMap<Long,Long> m=tombstoneMap(a);
+            for(java.util.Map.Entry<Long,Long> en:m.entrySet()){
+                JSONObject t=new JSONObject();
+                t.put("id",en.getKey().longValue());
+                t.put("deletedAt",en.getValue().longValue());
+                out.put(t);
+            }
+            return out;
+        }catch(Exception e){ return new JSONArray(); }
+    }
+    static java.util.HashMap<Long,Long> tombstoneMap(JSONArray a){
+        java.util.HashMap<Long,Long> m=new java.util.HashMap<>();
+        if(a==null) return m;
+        long now=System.currentTimeMillis();
+        for(int i=0;i<a.length();i++){
+            JSONObject t=a.optJSONObject(i); if(t==null) continue;
+            long id=t.optLong("id",0), at=t.optLong("deletedAt",0);
+            if(id<=0||at<=0) continue;
+            if(at>now+5*60000L) at=now; // future clock cannot poison
+            if(at<now-365L*86400000L) continue; // 1y retention
+            Long old=m.get(id);
+            if(old==null||at>old.longValue()) m.put(id,at);
+        }
+        // cap: keep newest 1000
+        if(m.size()>1000){
+            java.util.ArrayList<java.util.Map.Entry<Long,Long>> list=
+                new java.util.ArrayList<>(m.entrySet());
+            Collections.sort(list,new Comparator<java.util.Map.Entry<Long,Long>>(){
+                public int compare(java.util.Map.Entry<Long,Long> x,
+                        java.util.Map.Entry<Long,Long> y){
+                    return Long.compare(y.getValue(),x.getValue()); }});
+            java.util.HashMap<Long,Long> keep=new java.util.HashMap<>();
+            for(int i=0;i<1000;i++) keep.put(list.get(i).getKey(),
+                list.get(i).getValue());
+            return keep;
+        }
+        return m;
+    }
+    static JSONArray tombstoneArray(java.util.HashMap<Long,Long> m){
+        JSONArray out=new JSONArray();
+        java.util.ArrayList<Long> ids=new java.util.ArrayList<>(m.keySet());
+        Collections.sort(ids);
+        for(Long id:ids){
+            try{ JSONObject t=new JSONObject();
+                t.put("id",id.longValue());
+                t.put("deletedAt",m.get(id).longValue()); out.put(t);
+            }catch(Exception ignored){}
+        }
+        return out;
+    }
+    // Per-event merge of two sets + tombstones. Returns
+    // {events, tombstones, updatedAt}. Legacy events without
+    // modifiedAt fall back to their set's updatedAt only when
+    // choosing between two copies; a tombstone still beats a
+    // legacy copy (modifiedAt 0), which is the delete case.
+    static JSONObject mergeCalendar(JSONArray aEv,JSONArray aTomb,long aAt,
+            JSONArray bEv,JSONArray bTomb,long bAt){
+        java.util.HashMap<Long,Long> tombs=tombstoneMap(aTomb);
+        for(java.util.Map.Entry<Long,Long> en:tombstoneMap(bTomb).entrySet()){
+            Long old=tombs.get(en.getKey());
+            if(old==null||en.getValue()>old.longValue())
+                tombs.put(en.getKey(),en.getValue());
+        }
+        java.util.HashMap<Long,JSONObject> byId=new java.util.HashMap<>();
+        java.util.HashMap<Long,Long> ver=new java.util.HashMap<>();
+        JSONArray[] sets={aEv,bEv}; long[] ats={aAt,bAt};
+        for(int si=0;si<2;si++){
+            JSONArray set=sets[si]; if(set==null) continue;
+            for(int i=0;i<set.length();i++){
+                JSONObject e=set.optJSONObject(i); if(e==null) continue;
+                long id=e.optLong("id",0); if(id<=0) continue;
+                long mod=e.optLong("modifiedAt",0);
+                // v4.92 future modifiedAt clamp (undeletable poison)
+                if(mod>System.currentTimeMillis()+5*60000)
+                    mod=System.currentTimeMillis();
+                long v=mod>0?mod:ats[si];
+                Long oldV=ver.get(id);
+                if(oldV==null||v>oldV.longValue()
+                        ||(v==oldV.longValue()
+                            &&canonicalEvent(e).compareTo(
+                                canonicalEvent(byId.get(id)))>0)){
+                    try{ byId.put(id,new JSONObject(e.toString())); }
+                    catch(Exception ignored){ byId.put(id,e); }
+                    ver.put(id,v);
+                }
+            }
+        }
+        JSONArray outEv=new JSONArray();
+        java.util.ArrayList<Long> ids=new java.util.ArrayList<>(byId.keySet());
+        Collections.sort(ids);
+        for(Long id:ids){
+            JSONObject e=byId.get(id);
+            long mod=e.optLong("modifiedAt",0);
+            if(mod>System.currentTimeMillis()+5*60000){
+                mod=System.currentTimeMillis();
+                try{ e.put("modifiedAt",mod); }catch(Exception ignored){}
+            }
+            Long del=tombs.get(id);
+            if(del!=null&&tombstoneWins(del.longValue(),mod)) continue;
+            if(del!=null) tombs.remove(id); // edited/restored after delete
+            outEv.put(e);
+        }
+        JSONObject r=new JSONObject();
+        try{
+            r.put("events",outEv);
+            r.put("tombstones",tombstoneArray(tombs));
+            r.put("updatedAt",Math.max(aAt,bAt));
+        }catch(Exception ignored){}
+        return r;
+    }
+    // Stamp new/changed events, tombstone removed ids, clear a
+    // tombstone only for an event (re)created/edited after it.
+    static JSONArray prepareSave(Context ctx,JSONArray old,JSONArray a,long now){
+        java.util.HashMap<Long,JSONObject> oldBy=new java.util.HashMap<>();
+        for(int i=0;i<old.length();i++){
+            JSONObject e=old.optJSONObject(i);
+            if(e!=null) oldBy.put(e.optLong("id"),e);
+        }
+        java.util.HashSet<Long> newIds=new java.util.HashSet<>();
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i); if(e==null) continue;
+            long id=e.optLong("id"); newIds.add(id);
+            JSONObject o=oldBy.get(id);
+            try{
+                if(o==null||!canonicalEvent(o).equals(canonicalEvent(e))){
+                    if(e.optLong("modifiedAt",0)<=0
+                            ||o!=null&&e.optLong("modifiedAt",0)
+                                <=o.optLong("modifiedAt",0))
+                        e.put("modifiedAt",now);
+                } else if(o.optLong("modifiedAt",0)>0
+                        &&e.optLong("modifiedAt",0)<=0)
+                    e.put("modifiedAt",o.optLong("modifiedAt"));
+            }catch(Exception ignored){}
+        }
+        java.util.HashMap<Long,Long> tombs=tombstoneMap(tombstones(ctx));
+        for(Long id:oldBy.keySet())
+            if(!newIds.contains(id)) tombs.put(id,now);
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i); if(e==null) continue;
+            Long del=tombs.get(e.optLong("id"));
+            if(del!=null&&e.optLong("modifiedAt",0)>del.longValue())
+                tombs.remove(e.optLong("id"));
+        }
+        return tombstoneArray(tombs);
+    }
     public static void saveEvents(Context ctx,JSONArray a){
         JSONArray old=events(ctx);
+        long now=System.currentTimeMillis();
+        JSONArray tombs=prepareSave(ctx,old,a,now); // v4.92 tombstones
         ensureAlarmCodes(a);
         cancelRemoved(ctx,old,a); // delete/restore: no orphan alarms
-        long now=System.currentTimeMillis();
         ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
             .putString("events",a.toString())
+            .putString("eventTombstones",tombs.toString())
             .putLong("eventsUpdatedAt",now).apply();
         rescheduleAll(ctx);
         syncAsync(ctx,null); // own server backup, quota-safe: on change only
     }
-    static void applyServerEvents(Context ctx,JSONArray a,long updatedAt){
+    // Merge server set with the CURRENT local set (an edit made
+    // while sync was in flight is never overwritten), honouring
+    // tombstones from both sides. Returns true when the merged
+    // result differs from what the server sent, so the caller
+    // can push the merge back once.
+    static boolean applyServerEvents(Context ctx,JSONArray a,JSONArray srvTomb,long updatedAt){
+        SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         JSONArray old=events(ctx);
-        ensureAlarmCodes(a);
-        cancelRemoved(ctx,old,a);
-        ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putString("events",a.toString())
-            .putLong("eventsUpdatedAt",updatedAt)
+        JSONObject merged=mergeCalendar(old,tombstones(ctx),
+            pr.getLong("eventsUpdatedAt",0),a,srvTomb,updatedAt);
+        JSONArray out=merged.optJSONArray("events");
+        JSONArray tombs=merged.optJSONArray("tombstones");
+        if(out==null) out=new JSONArray();
+        if(tombs==null) tombs=new JSONArray();
+        // keep local alarm codes for surviving events
+        java.util.HashMap<Long,Integer> codes=new java.util.HashMap<>();
+        for(int i=0;i<old.length();i++){
+            JSONObject e=old.optJSONObject(i);
+            if(e!=null&&e.optInt("alarmCode",0)>0)
+                codes.put(e.optLong("id"),e.optInt("alarmCode"));
+        }
+        for(int i=0;i<out.length();i++){
+            JSONObject e=out.optJSONObject(i);
+            if(e==null) continue;
+            Integer code=codes.get(e.optLong("id"));
+            try{
+                if(code!=null) e.put("alarmCode",code.intValue());
+                else e.remove("alarmCode");
+            }catch(Exception ignored){}
+        }
+        ensureAlarmCodes(out);
+        cancelRemoved(ctx,old,out);
+        long mergedAt=Math.max(updatedAt,pr.getLong("eventsUpdatedAt",0));
+        pr.edit()
+            .putString("events",out.toString())
+            .putString("eventTombstones",tombs.toString())
+            .putLong("eventsUpdatedAt",mergedAt)
             .putBoolean("eventsQuarantined",false).apply();
         rescheduleAll(ctx);
+        return !canonicalSet(out).equals(canonicalSet(a))
+            ||tombstoneMap(tombs).size()!=tombstoneMap(srvTomb).size();
+    }
+    static String canonicalSet(JSONArray a){
+        if(a==null) return "";
+        java.util.ArrayList<String> parts=new java.util.ArrayList<>();
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i);
+            if(e!=null) parts.add(e.optLong("id")+":"
+                +e.optLong("modifiedAt",0)+":"+canonicalEvent(e));
+        }
+        Collections.sort(parts);
+        return parts.toString();
     }
     // One-sound dedupe between phone alarm and server FCM copy.
     public static boolean wasShown(Context ctx,String key){
@@ -345,8 +565,8 @@ public class BdCalendar{
     }
     static final String CAL_SYNC_URL=
         "https://instaweather-push.pallobhasan62.workers.dev/calendar-sync";
-    // POST events+updatedAt; server keeps the newer set and
-    // returns its set + holiday list. Runs on change and on
+    // POST events+tombstones+updatedAt; server merges per-event
+    // and returns the merged set + holiday list. Runs on change and on
     // calendar open only (no polling, quota-safe). Failure is
     // silent: phone calendar keeps working fully offline.
     public interface SyncDone{ void done(boolean ok); }
@@ -366,6 +586,7 @@ public class BdCalendar{
                     Context.MODE_PRIVATE);
                 JSONObject body=new JSONObject();
                 body.put("events",events(ctx));
+                body.put("tombstones",tombstones(ctx)); // v4.92
                 body.put("updatedAt",pr.getLong("eventsUpdatedAt",0));
                 String token=PushReceiver.prefs(ctx).getString("fcmToken","");
                 String auth=PushReceiver.authHeader(ctx,token);
@@ -394,11 +615,22 @@ public class BdCalendar{
                     if(srvEvents==null) return; // malformed: not success
                     for(int i=0;i<srvEvents.length();i++)
                         if(srvEvents.optJSONObject(i)==null) return;
+                    JSONArray st=r.optJSONArray("tombstones");
+                    if(r.has("tombstones")&&!r.isNull("tombstones")){
+                        if(st==null) return;
+                        for(int i=0;i<st.length();i++)
+                            if(st.optJSONObject(i)==null) return;
+                    }
                 }
                 long srvAt=r.optLong("updatedAt",0);
-                if(srvAt>pr.getLong("eventsUpdatedAt",0)
-                        && srvEvents!=null)
-                    applyServerEvents(ctx,srvEvents,srvAt);
+                JSONArray srvTomb=r.optJSONArray("tombstones");
+                if(srvEvents!=null){
+                    boolean pushBack=applyServerEvents(ctx,srvEvents,
+                        srvTomb,srvAt);
+                    // local edit/delete during flight merged in:
+                    // push the merge back so server converges too
+                    if(pushBack) syncAsync(ctx,null);
+                }
                 JSONObject hol=r.optJSONObject("holidays");
                 if(hol!=null&&hol.length()>0) // empty list never wipes local
                     mergeServerHolidays(ctx,hol);
@@ -664,10 +896,25 @@ public class BdCalendar{
                     cancelCode(ctx,legacy); // clear pre-fix alarm
                 int rem=e.optInt("reminderMin",-1);
                 if(rem<0) continue;
-                long start=nextStart(e,now+rem*60000L);
+                // v4.92 catch-up: reminder time passed while the
+                // phone/app was off but the event has not started
+                // (60s grace) -> fire now instead of dropping it.
+                long start=nextStart(e,now-60000L);
                 if(start<0) continue;
                 long at=start-rem*60000L;
-                if(at<=now) continue;
+                if(at<=now){
+                    if(start<now-60000L) continue;
+                    if(wasShown(ctx,e.optLong("id")+":"+start)){
+                        start=nextStart(e,start);
+                        if(start<0) continue;
+                        at=start-rem*60000L;
+                        if(at<=now) continue;
+                    } else at=now+1000L;
+                }
+                in.putExtra("occurrence",start);
+                pi=PendingIntent.getBroadcast(ctx,code,in,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                    |PendingIntent.FLAG_IMMUTABLE);
                 scheduleOne(ctx,am,at,pi,
                     e.optBoolean("important")||e.optBoolean("importantDay"));
             }

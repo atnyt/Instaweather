@@ -1111,7 +1111,7 @@ public class SelfCheck{
         ok((Long)ppt.invoke(null,pt0+3600000L,pt0,60000L)
             ==pt0+60000L,"poll far-future trigger pulled in");
         ok((Long)ppt.invoke(null,pt0-1000L,pt0,60000L)
-            ==pt0+60000L,"poll past trigger re-armed");
+            ==pt0+5000L,"poll overdue trigger fires soon v4.92");
         Class<?> ss=Class.forName("com.asif.abohawa.SecretStore");
         Method sco=ss.getDeclaredMethod("saveClaimOk",
             boolean.class);
@@ -1120,6 +1120,14 @@ public class SelfCheck{
            "secret save claims only encrypted commit");
         ok(!(Boolean)sco.invoke(null,false),
            "secret save failure never claims saved");
+        // v4.92 tombstone decision (pure).
+        Class<?> bdc=Class.forName("com.asif.abohawa.BdCalendar");
+        Method tw=bdc.getDeclaredMethod("tombstoneWins",long.class,long.class);
+        tw.setAccessible(true);
+        ok((Boolean)tw.invoke(null,2000L,1000L),"tombstone beats stale v4.92");
+        ok((Boolean)tw.invoke(null,2000L,0L),"tombstone beats legacy v4.92");
+        ok(!(Boolean)tw.invoke(null,2000L,3000L),"edit after delete wins v4.92");
+        ok(!(Boolean)tw.invoke(null,0L,1000L),"no tombstone no delete v4.92");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
