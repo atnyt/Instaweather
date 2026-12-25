@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.75 Home final micro-polish: freshness caption real ageing (never stuck just now), Wind/Gusts short Beaufort zero ellipsis, night moons silver-white #D2D2D2-#DEDEDE with dark matte clouds, hero Feels/H/L dots, single active rain indicator, DD/MM dates, solid temp range bars, tight %, smaller AM/PM, AQI bar +1dp, earlier 24h fade, press ripples; locked 3D calendar icon untouched.",
- "versionCode": 195,
- "versionName": "4.75"
+ "notes": "v4.76 four fixes: hero subtitle compact autosize zero ellipsis, night clouds silver-grey 3D volume (moons unchanged bright), gusts delta from displayed rounded ints, Updated label from persisted lastUpdatedMillis (never reset on resume, 30s ticker); locked 3D calendar icon untouched.",
+ "versionCode": 196,
+ "versionName": "4.76"
 }

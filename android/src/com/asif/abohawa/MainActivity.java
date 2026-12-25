@@ -85,7 +85,7 @@ public class MainActivity extends Activity{
     final Handler freshHandler=new Handler(Looper.getMainLooper());
     final Runnable freshTick=new Runnable(){public void run(){
         if(freshCap!=null) freshCap.setText(freshnessText());
-        if(resumed) freshHandler.postDelayed(this,15000L);
+        if(resumed) freshHandler.postDelayed(this,30000L); // v4.76 30s ticker, label only
     }};
     ObjectAnimator floatAnim;
     boolean firstBuild=true, ringSwept=false, resumed=false;
@@ -590,22 +590,24 @@ public class MainActivity extends Activity{
         try{ String u=pr.getString("uiData",""); return u.length()>0?new JSONObject(u).optLong("fetchedAt",0):0; }
         catch(Exception e){ return 0; }
     }
-    // v4.75 freshness caption from real fetchedAt only:
-    // "just now" only under 60s, then real Xm/Xh age, stale
-    // at >=2h, future timestamps never claim just now. The
-    // caption ages live via freshTick while resumed, so it
-    // cannot stay stuck on "Updated just now".
+    // v4.76 freshness from persisted lastUpdatedMillis (real
+    // successful API update epoch, written by WeatherEngine
+    // only when new data epoch arrives; never reset on resume
+    // or rebuild). Ticker 30s + onResume recalc, label only,
+    // no API call. <60s just now, Xm, Xh, >=24h Stale Xd/Xh.
     String freshnessText(){
-        long fa=uiFetchedAt(), now=System.currentTimeMillis();
+        long fa=pr.getLong("lastUpdatedMillis",0);
+        if(fa<=0){ fa=uiFetchedAt(); // migrate old installs once
+            if(fa>0) pr.edit().putLong("lastUpdatedMillis",fa).apply(); }
+        long now=System.currentTimeMillis();
         if(fa<=0) return "Stale \u00B7 pull down to refresh";
         if(fa>now+60000L) return "Stale \u00B7 check phone time";
-        long ageMin=Math.max(0,now-fa)/60000L;
+        long ageMs=Math.max(0,now-fa), ageMin=ageMs/60000L;
         boolean off=pr.getBoolean("offline",false);
-        if(ageMin<1) return off?"Offline":"Updated just now";
+        if(ageMs<60000L) return off?"Offline":"Updated just now";
         String age=ageMin<60?ageMin+"m ago":(ageMin/60)+"h ago";
+        if(ageMin>=1440) return "Stale \u00B7 "+(ageMin>=2880?(ageMin/1440)+"d ago":age);
         if(off) return "Offline \u00B7 "+age;
-        if(ageMin>=1440){ String sl=WeatherEngine.staleAgeLabel(now-fa); if(sl!=null) return sl; }
-        if(ageMin>=120) return "Stale \u00B7 "+age;
         return "Updated "+age;
     }
     // Auto refresh with retry: net just back can fail first try, so retry
@@ -5364,7 +5366,7 @@ public class MainActivity extends Activity{
         double rainToday=today!=null?today.optDouble("rainSum",0):0;
         content.addView(pressureCard(pressure));
         double gustKmh=ui.optDouble("gust",0);
-        long gustDiff=Math.round(gustKmh-windKmh);
+        long gustDiff=Math.round(gustKmh)-Math.round(windKmh); // v4.76 delta from displayed rounded ints
         content.addView(rowOf(
             homeDetailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--",
                 vis>=0?visibilityCue(vis/1000.0):"No data",false),
@@ -5374,7 +5376,7 @@ public class MainActivity extends Activity{
             homeDetailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--",
                 ui.has("dew")?dewCue(ui.optDouble("dew",0)):"No data",false),
             homeDetailCard("Wind Gusts",Math.round(gustKmh)+" km/h",
-                (gustDiff>0?"+"+gustDiff+" vs wind":gustDiff<0?gustDiff+" vs wind":"Same as wind")
+                (gustDiff>0?"+"+gustDiff+" vs wind":"Steady")
                 +" \u00B7 "+beaufortShort(gustKmh),false)));
 
         // Sunrise / sunset arc
@@ -5508,13 +5510,18 @@ public class MainActivity extends Activity{
         center.addView(iconTemp);
         // v4.74 condition named once (pill below); dial line
         // is Feels/H/L only, clear of inner ticks.
-        TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0  \u00B7  H "
-            +Math.round(ui.optDouble("tmax",temp))+"\u00B0  \u00B7  L "
+        // v4.76 compact H/L + autosize: full line always fits,
+        // zero ellipsis, clear of inner ticks even negative.
+        TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0 \u00B7 H"
+            +Math.round(ui.optDouble("tmax",temp))+"\u00B0 \u00B7 L"
             +Math.round(ui.optDouble("tmin",temp))+"\u00B0",15,HOME_SEC,2);
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
-        detail.setEllipsize(TextUtils.TruncateAt.END);
-        detail.setMaxWidth(dp(ringDp-64));
+        detail.setEllipsize(null);
+        detail.setLetterSpacing(-0.01f);
+        detail.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,
+            android.util.TypedValue.COMPLEX_UNIT_SP);
+        detail.setMaxWidth(dp(ringDp-56));
         center.addView(detail);
         FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);

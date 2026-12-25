@@ -51,7 +51,7 @@ public class PremiumViews {
         sphere(cv,p,cx+r*0.34f,cy-r*0.26f,r*0.56f,hi,mid,edge);
         // base body with vertical shading (bright top, shaded bottom)
         p.setShader(new LinearGradient(0,cy-r*0.25f,0,cy+r*0.68f,
-            new int[]{mid, edge}, null, Shader.TileMode.CLAMP));
+            new int[]{mid, 0xFF545454}, null, Shader.TileMode.CLAMP));
         cv.drawRoundRect(new RectF(cx-r*1.08f,cy-r*0.05f,cx+r*1.10f,cy+r*0.66f),
             r*0.36f, r*0.36f, p);
         p.setShader(null);
@@ -101,7 +101,8 @@ public class PremiumViews {
 
     // v4.75 Home night palette: crescent soft luminous
     // silver-white #D2D2D2-#DEDEDE (never over-dimmed),
-    // night cloud darker matte grey #4A4A4A-#626262.
+    // v4.76 night cloud soft silver-grey #808080-#ABABAB
+    // highlights to #545454-#686868 underside.
     static void moonNight3D(Canvas cv, Paint p, float cx, float cy, float r){
         p.setStyle(Paint.Style.FILL);
         cv.save();
@@ -113,7 +114,7 @@ public class PremiumViews {
         cv.restore();
     }
     static void cloudNight3D(Canvas cv, Paint p, float cx, float cy, float r){
-        int hi=0xFF626262, mid=0xFF555555, edge=0xFF4A4A4A;
+        int hi=0xFFABABAB, mid=0xFF808080, edge=0xFF686868; // v4.76 silver-grey volume, underside #545454-#686868
         p.setStyle(Paint.Style.FILL);
         p.setShader(new RadialGradient(cx, cy+r*0.72f, r*1.15f,
             new int[]{Color.argb(90,0,0,0), Color.argb(0,0,0,0)}, null, Shader.TileMode.CLAMP));

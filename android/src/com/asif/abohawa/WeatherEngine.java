@@ -3112,7 +3112,18 @@ public class WeatherEngine {
             if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             // UI data always updates; baseline+dedupe only when any alert
             // was actually delivered (else retry next check).
+            // v4.76 lastUpdatedMillis advances only when the
+            // API data epoch (curTime) actually changes, so
+            // reopening/resuming with same data never resets
+            // "Updated just now" and the age stays truthful.
+            long lastUpd=pr.getLong("lastUpdatedMillis",0);
+            String prevCur="";
+            try{ String pu=pr.getString("uiData","");
+                if(pu.length()>0) prevCur=new JSONObject(pu).optString("curTime",""); }catch(Exception e){}
+            if(lastUpd<=0||!curTime.equals(prevCur))
+                lastUpd=System.currentTimeMillis();
             pr.edit().putString("uiData",ui.toString())
+              .putLong("lastUpdatedMillis",lastUpd)
               .putInt("uiCode",code).putInt("uiIsDay",effIsDay).apply();
             boolean delivered=true;
             boolean heldStored=false;

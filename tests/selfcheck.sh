@@ -112,7 +112,7 @@ for pat in 'NET_CAPABILITY_VALIDATED' 'hasValidatedInternet' \
   grep -q "$pat" android/src/com/asif/abohawa/NetJobService.java \
     || { echo "FAIL netjob wiring missing: $pat"; exit 1; }
 done
-for pat in 'NetJobService.schedule(this)' 'staleAgeLabel' 'Offline'; do
+for pat in 'NetJobService.schedule(this)' 'lastUpdatedMillis' 'Offline'; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL stale/arm wiring missing in MainActivity: $pat"; exit 1; }
 done
@@ -1292,13 +1292,24 @@ echo "PASS v4.74 home flagship polish present"
 
 
 # v4.75 Home final micro-polish + freshness ageing
-for pat in 'v4.75 freshness caption' 'String freshnessText()' 'freshTick' 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'v4.76 freshness from persisted' 'String freshnessText()' 'freshTick' 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.75 home: $pat"; exit 1; }
 done
-for pat in 'moonNight3D' 'cloudNight3D' '0xFFDEDEDE,0xFFD2D2D2' '0xFF626262' '0xFF4A4A4A' 'homeNightStyle' 'solid range segment'; do
+for pat in 'moonNight3D' 'cloudNight3D' '0xFFDEDEDE,0xFFD2D2D2' '0xFFABABAB' '0xFF808080' '0xFF545454' 'homeNightStyle' 'solid range segment'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.75 premium: $pat"; exit 1; }
 done
 if grep -qF '+beaufort(windKmh)' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.75 wind ellipsis back"; exit 1; fi
 echo "PASS v4.75 home micro polish present"
+
+# v4.76 hero subtitle fit, night cloud volume, gusts rounded
+# delta, lastUpdatedMillis freshness (locked icon untouched)
+for pat in 'v4.76 compact H/L' 'detail.setEllipsize(null)' 'gustDiff=Math.round(gustKmh)-Math.round(windKmh)' '"Steady"' 'lastUpdatedMillis' 'v4.76 30s ticker' 'ageMs<60000L' 'ageMin>=1440' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.76 home: $pat"; exit 1; }
+done
+for pat in '0xFFABABAB' '0xFF808080' '0xFF686868' '0xFF545454' '0xFFDEDEDE,0xFFD2D2D2'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.76 premium: $pat"; exit 1; }
+done
+grep -qF 'lastUpdatedMillis advances only' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.76 weatherengine"; exit 1; }
+echo "PASS v4.76 home four fixes present"
 
 echo ALL_SELFCHECKS_OK
