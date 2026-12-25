@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.86 Calendar menu +18dp below dots like homepage, Week 8 AM label unclipped. All else preserved.",
- "versionCode": 206,
- "versionName": "4.86"
+ "notes": "v4.87 Calendar today+holiday titanium ash gloss cell, white paper border, white number/Bangla centred, red dot preserved. All else preserved.",
+ "versionCode": 207,
+ "versionName": "4.87"
 }

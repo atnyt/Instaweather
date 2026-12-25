@@ -1377,4 +1377,10 @@ for pat in 'lp.y=dp(124)' 'menu offset +18dp below dots like homepage' '8 AM lab
 done
 echo "PASS v4.86 calendar menu below dots + 8 AM label present"
 
+# v4.87 Calendar today+holiday titanium ash cell
+for pat in 'brushed dark titanium ash gloss' 'layered white paper border (was red)' 'today+holiday number normal white, normal 23sp size' 'Bangla small normal white' 'exact middle of the box' '0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.87 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.87 calendar titanium ash today-holiday cell present"
+
 echo ALL_SELFCHECKS_OK

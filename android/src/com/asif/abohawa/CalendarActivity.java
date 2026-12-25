@@ -607,7 +607,19 @@ public class CalendarActivity extends Activity{
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
                 // today alone: white glass, black number.
-                if(sel){
+                boolean todayHolCell=tod&&hol!=null;
+                if(todayHolCell){
+                    // v4.87 today+holiday: brushed dark titanium ash gloss
+                    // blur background, layered white paper border (was red),
+                    // outside corners stay black, red dot below preserved
+                    GradientDrawable sq=new GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        new int[]{0xFF5C5C5C,0xFF383838,0xFF2B2B2B,0xFF454545});
+                    sq.setCornerRadius(dp(13));
+                    sq.setStroke(Math.max(1,dp(1.5f)),0xFFF2F2F2);
+                    inner.setBackground(sq);
+                }
+                else if(sel){
                     // v4.79 consistent squircle outline Month=Week: coral
                     // border holiday, white otherwise, Bangla visible
                     GradientDrawable sq=new GradientDrawable();
@@ -617,8 +629,9 @@ public class CalendarActivity extends Activity{
                 }
                 else if(tod) inner.setBackground(new GlassCircle(WHITE,0xFFD8D8D8,
                         Color.argb(90,255,255,255),Math.max(1,dp(1)),false));
-                int numColor=sel?(hol!=null?CORAL:WHITE):(tod?BLACK
-                    :(!inMonth?0xFF555555:dayColor(day,hol)));
+                // v4.87 today+holiday number normal white, normal 23sp size
+                int numColor=todayHolCell?WHITE:(sel?(hol!=null?CORAL:WHITE):(tod?BLACK
+                    :(!inMonth?0xFF555555:dayColor(day,hol))));
                 // v4.64 holiday dot overlay: centre block stays
                 // number+Bangla only (aligned with neighbours,
                 // never squeezed); dot overlays below it.
@@ -634,9 +647,11 @@ public class CalendarActivity extends Activity{
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
                 centre.addView(dn);
                 int[] bd=BdCalendar.banglaDate(day);
-                int subColor=sel?0xFFD9D9D9:(tod?0xFF444444
+                // v4.87 Bangla small normal white; centre block Gravity.CENTER
+                // keeps number+Bangla exact middle of the box
+                int subColor=todayHolCell?WHITE:(sel?0xFFD9D9D9:(tod?0xFF444444
                     :(!inMonth?0xFF444444
-                    :(isWeekend(day)?WEEKEND_SUB:SECOND)));
+                    :(isWeekend(day)?WEEKEND_SUB:SECOND))));
                 TextView bt=tv(""+bd[0],10,subColor,3);
                 bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
                 // v4.60 today+holiday: no Bangla date, only the
