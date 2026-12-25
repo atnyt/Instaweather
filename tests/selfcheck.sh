@@ -1220,7 +1220,7 @@ echo "PASS v4.66 calendar menu settings icons present"
 # Calendar normal icons/search/test v4.67: plus/cross normal,
 # no blur/circle behind cross/tick, homepage plus/4-dot same,
 # test 10 sec, Search animation = homepage plus tap.
-for pat in 'v4.67 Calendar normal icons/search/test' 'TopIconView.PLUS,"Add event"' 'TopIconView.DOTS,"Menu"' 'box*(tick?0.20f:0.13f)' 'no back blur/circle' 'Test normal reminder (10 sec)' 'Test Important alarm (10 sec)' 'box.setTranslationY(-dp(10))' 'setDuration(220)' 'DecelerateInterpolator' '},180);'; do
+for pat in 'v4.67 Calendar normal icons/search/test' 'TopIconView.PLUS,"Add event"' 'TopIconView.DOTS,"Menu"' 'box*(tick?0.17f:0.11f)' 'no back blur/circle' 'Test normal reminder (10 sec)' 'Test Important alarm (10 sec)' 'box.setTranslationY(-dp(10))' 'setDuration(220)' 'DecelerateInterpolator' '},180);'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.67 icons/search/test: $pat"; exit 1; }
 done
 grep -qF 'System.currentTimeMillis()+10000L,pi,important' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.67 test 10s"; exit 1; }
@@ -1245,5 +1245,15 @@ for pat in 'v4.69 Calendar event cross/tick 12% smaller' 'float box=15.84f*getRe
 done
 if grep -qF 'float box=dp(18);' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.69 old 18dp glyph box back"; exit 1; fi
 echo "PASS v4.69 calendar cross tick smaller present"
+
+# v4.70 cross/tick bold less + main glass: thinner stroke
+# same 15.84dp box; main cards light glass, pill glass.
+for pat in 'v4.70 Calendar cross/tick bold a bit less' 'box*(tick?0.17f:0.11f)' 'float box=15.84f'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.70 cross/tick: $pat"; exit 1; }
+done
+for pat in 'v4.70 main page light glass card' 'GradientDrawable glassCardBg()' '0xFF212121,0xFF101010' 'v4.70 condition pill glass' 'pill.setBackground(pillGlassBg(emerg))' 'emergPillTv.setBackground(pillGlassBg(ge))' 'mainGlass(detailCard("AQI"' 'c.setBackground(glassCardBg())'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.70 main glass: $pat"; exit 1; }
+done
+echo "PASS v4.70 cross tick bold less main glass present"
 
 echo ALL_SELFCHECKS_OK

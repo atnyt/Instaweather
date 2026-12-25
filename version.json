@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.69 Calendar event cross/tick 12% smaller: glyph box exact 15.84dp, cross = tick same size; everything else exact.",
- "versionCode": 189,
- "versionName": "4.69"
+ "notes": "v4.70 Calendar cross/tick bold a bit less (same 15.84dp box, cross = tick); main page cards light glass, Partly Cloudy pill glass, text clear, top circle unchanged; everything else exact.",
+ "versionCode": 190,
+ "versionName": "4.70"
 }

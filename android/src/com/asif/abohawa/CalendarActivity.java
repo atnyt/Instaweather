@@ -11,6 +11,10 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.70 Calendar cross/tick bold a bit less + main page
+// glass: cross/tick thinner stroke, same 15.84dp box,
+// cross = tick; main cards light glass, condition pill
+// glass, text clear, top circle unchanged. Else exact.
 // v4.69 Calendar event cross/tick 12% smaller: glyph
 // box 18dp -> exact 15.84dp, cross = tick same size.
 // Everything else exact.
@@ -1543,7 +1547,7 @@ public class CalendarActivity extends Activity{
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStrokeWidth(box*(tick?0.20f:0.13f)); // cross normal
+            paint.setStrokeWidth(box*(tick?0.17f:0.11f)); // v4.70 bold a bit less
             paint.setColor(WHITE);
             Path p=new Path();
             if(tick){

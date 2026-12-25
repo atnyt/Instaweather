@@ -140,6 +140,26 @@ public class MainActivity extends Activity{
         g.setStroke(hairline(),Color.argb(36,255,255,255)); // hairline white
         return g;
     }
+    // v4.70 main page light glass card: soft top-light
+    // gradient + hairline rim, text stays fully clear.
+    GradientDrawable glassCardBg(){
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF212121,0xFF101010});
+        g.setCornerRadius(dp(20));
+        g.setStroke(hairline(),Color.argb(56,255,255,255));
+        return g;
+    }
+    View mainGlass(View v){ v.setBackground(glassCardBg()); return v; }
+    // v4.70 condition pill glass (Partly Cloudy etc.)
+    GradientDrawable pillGlassBg(boolean emerg){
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.argb(46,255,255,255),Color.argb(22,255,255,255)});
+        g.setCornerRadius(dp(999));
+        g.setStroke(hairline(),emerg?0xFFFF453A:Color.argb(140,255,255,255));
+        return g;
+    }
     GradientDrawable glassBg(){ // Apple glassy blur look: translucent, hairline edge
         GradientDrawable g=new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
@@ -886,10 +906,7 @@ public class MainActivity extends Activity{
         if(emergPillTv!=null){
             emergPillTv.setText(ge?"EMERGENCY":emergPillNormal);
             emergPillTv.setTextColor(ge?0xFFFF453A:Color.WHITE);
-            GradientDrawable pg=new GradientDrawable();
-            pg.setColor(BLACK); pg.setCornerRadius(dp(999));
-            pg.setStroke(hairline(),ge?0xFFFF453A:Color.argb(200,255,255,255));
-            emergPillTv.setBackground(pg);
+            emergPillTv.setBackground(pillGlassBg(ge));
         }
     }
     void openSettings(){
@@ -5182,12 +5199,12 @@ public class MainActivity extends Activity{
         String aqiAge=aqi>=0?aqiAgeText(ui.optLong("aqiAt",0)):"";
         float screenDp2=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        View cAqi=detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true);
-        View cUv=detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
-        View cWind=detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
-            windDir(ui.optDouble("windDir",0)),true);
-        View cHum=detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
-            "Relative",true);
+        View cAqi=mainGlass(detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true));
+        View cUv=mainGlass(detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true));
+        View cWind=mainGlass(detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
+            windDir(ui.optDouble("windDir",0)),true));
+        View cHum=mainGlass(detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
+            "Relative",true));
         if(screenDp2<340){
             LinearLayout r1=new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
             r1.addView(cAqi); r1.addView(cUv); content.addView(r1);
@@ -5207,13 +5224,13 @@ public class MainActivity extends Activity{
         double rainToday=today!=null?today.optDouble("rainSum",0):0;
         content.addView(pressureCard(pressure));
         content.addView(rowOf(
-            detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--","",false),
-            detailCard("Precipitation",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
-                shortCond(code)+" \u00B7 Next 2h "+ui.optInt("rainProb",0)+"%",false)));
+            mainGlass(detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--","",false)),
+            mainGlass(detailCard("Precipitation",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
+                shortCond(code)+" \u00B7 Next 2h "+ui.optInt("rainProb",0)+"%",false))));
         content.addView(rowOf(
-            detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false),
-            detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
-                "Current gusts",false)));
+            mainGlass(detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false)),
+            mainGlass(detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
+                "Current gusts",false))));
 
         // Sunrise / sunset arc
         if(today!=null) content.addView(sunCard(daily,isDay));
@@ -5234,7 +5251,7 @@ public class MainActivity extends Activity{
         }
     }
     View pressureCard(double pressure){
-        LinearLayout c=card();
+        LinearLayout c=card(); c.setBackground(glassCardBg());
         c.setOrientation(LinearLayout.HORIZONTAL);
         c.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout left=new LinearLayout(this);
@@ -5361,10 +5378,7 @@ public class MainActivity extends Activity{
         TextView pill=tv(situation,12,emerg?0xFFFF453A:Color.WHITE,3);
         emergPillTv=pill;
         pill.setLetterSpacing(0.08f);
-        GradientDrawable pg=new GradientDrawable();
-        pg.setColor(BLACK); pg.setCornerRadius(dp(999));
-        pg.setStroke(hairline(),emerg?0xFFFF453A:Color.argb(200,255,255,255));
-        pill.setBackground(pg);
+        pill.setBackground(pillGlassBg(emerg));
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
         // Legend bars only: brighter = heavier rain next 60 min.
@@ -5391,7 +5405,7 @@ public class MainActivity extends Activity{
         return col;
     }
     View hourlyCard(JSONArray hourly,JSONArray daily){
-        LinearLayout c=card();
+        LinearLayout c=card(); c.setBackground(glassCardBg());
         TextView title=tv("24-hour forecast",20,Color.WHITE,3);
         c.addView(title);
         HorizontalScrollView hs=new HorizontalScrollView(this);
@@ -5464,7 +5478,7 @@ public class MainActivity extends Activity{
         return col;
     }
     View dailyCard(final JSONArray daily,int todayIsDay,final JSONObject ui){
-        LinearLayout c=card();
+        LinearLayout c=card(); c.setBackground(glassCardBg());
         c.addView(tv("Multi-day forecast",20,Color.WHITE,3));
         TextView tapHint=tv("Tap a day for full-day detail",12,MUTED,1);
         tapHint.setPadding(0,dp(2),0,0); c.addView(tapHint);
@@ -5839,7 +5853,7 @@ public class MainActivity extends Activity{
             bigIso=tRiseIso.length()>0?tRiseIso:riseIso;
             frac=tRise>set?(float)(now-set)/(float)(tRise-set):0f;
         }
-        LinearLayout c=card();
+        LinearLayout c=card(); c.setBackground(glassCardBg());
         c.addView(label(title));
         TextView big=tv(fmtTime(bigIso),30,Color.WHITE,0);
         big.setPadding(0,dp(4),0,dp(2));
