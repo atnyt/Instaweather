@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.65 Calendar 16 dot clipped fix: overlay dot height
+// was WRAP_CONTENT, so FrameLayout clamped it to the space
+// left inside the circle and the 5dp dot drew half-clipped.
+// Exact dot-row height now; full pure round dot below the
+// exact 4dp gap, clipToPadding off on the overflow path.
 // v4.64 Calendar 16 disappeared fix: the v4.63 in-flow dot
 // (9dp top spacer + number + Bangla + 4dp gap + 5dp dot) made
 // the centre block taller than the circle, so Android squeezed
@@ -445,7 +450,7 @@ public class CalendarActivity extends Activity{
         LinearLayout gridCard=col();
         gridCard.setPadding(0,dp(6),0,dp(4));
         // v4.63 holiday dot may sit in the row gap below its cell
-        gridCard.setClipChildren(false);
+        gridCard.setClipChildren(false); gridCard.setClipToPadding(false);
         LinearLayout wd=row();
         TextView wkH=tv("",10,DIM,1);
         wkH.setLayoutParams(new LinearLayout.LayoutParams(dp(20),
@@ -471,7 +476,7 @@ public class CalendarActivity extends Activity{
         int circleDp=Math.max(40,Math.min(50,
             (int)Math.floor((widthDp-32-20)/7f)));
         for(int r=0;r<cells/7;r++){
-            LinearLayout rw=row(); rw.setClipChildren(false);
+            LinearLayout rw=row(); rw.setClipChildren(false); rw.setClipToPadding(false);
             Calendar wkCal=(Calendar)first.clone();
             wkCal.add(Calendar.DAY_OF_YEAR,r*7-lead);
             TextView wk=tv(""+wkCal.get(Calendar.WEEK_OF_YEAR),10,DIM,1);
@@ -517,7 +522,9 @@ public class CalendarActivity extends Activity{
                 boolean holDotFlow=hol!=null&&!todayHol;
                 if(holDotFlow){
                     inner.setClipChildren(false);
+                    inner.setClipToPadding(false);
                     cell.setClipChildren(false);
+                    cell.setClipToPadding(false);
                 }
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
@@ -558,9 +565,12 @@ public class CalendarActivity extends Activity{
                     // overlay dot: top = measured Bangla bottom
                     // + exact 4dp clear gap, centred. Hidden until
                     // positioned, so it never flashes misplaced.
+                    // v4.65 exact height: WRAP_CONTENT here was
+                    // clamped to the circle's remaining space,
+                    // clipping the dot in half on the phone
                     final FrameLayout.LayoutParams olp=new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(evn>0?9:5),
                         Gravity.TOP|Gravity.CENTER_HORIZONTAL);
                     olp.topMargin=dp(circleDp/2+24);
                     dots.setVisibility(View.INVISIBLE);

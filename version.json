@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.64 Calendar 16 disappeared fix: holiday dot is overlay below Bangla date with exact 4dp gap, centre number+Bangla never squeezed; only this fix, everything else exact.",
- "versionCode": 184,
- "versionName": "4.64"
+ "notes": "v4.65 Calendar 16 dot clipped fix: holiday dot exact height, full pure round below Bangla date exact 4dp gap; only this fix, everything else exact.",
+ "versionCode": 185,
+ "versionName": "4.65"
 }

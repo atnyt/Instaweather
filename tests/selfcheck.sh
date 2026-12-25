@@ -1202,4 +1202,12 @@ done
 if grep -qF 'new LinearLayout.LayoutParams(1,dp(9))' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.64 spacer back"; exit 1; fi
 echo "PASS v4.64 calendar 16 disappeared fix present"
 
+# Calendar 16 dot clipped fix v4.65: overlay dot row exact
+# height (WRAP_CONTENT was clamped inside the circle, dot
+# half-clipped), clipToPadding off on overflow path.
+for pat in 'v4.65 Calendar 16 dot clipped fix' 'dp(evn>0?9:5)' 'inner.setClipToPadding(false);' 'cell.setClipToPadding(false);' 'fCentre.getTop()+fBt.getBottom()+dp(4)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.65 dot clipped: $pat"; exit 1; }
+done
+echo "PASS v4.65 calendar 16 dot clipped fix present"
+
 echo ALL_SELFCHECKS_OK
