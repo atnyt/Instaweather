@@ -11,6 +11,10 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.57 Calendar menu glass premium: four-dot small glass menu
+// (reference style, top-right), search there, plus = new event,
+// glass on every calendar surface, premium tick, clear toggles
+// (knob left/right, on = soft silver, never blazing).
 // v4.56 Calendar pure circle fix: square cell measured from
 // actual column width, glass paint reset every draw (stable).
 // v4.55 Calendar glass + pure circle: today circle drawn as an
@@ -46,15 +50,28 @@ public class CalendarActivity extends Activity{
     View navRow;
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
+    int lighten(int c,int amt){
+        return Color.argb(Color.alpha(c),
+            Math.min(255,Color.red(c)+amt),
+            Math.min(255,Color.green(c)+amt),
+            Math.min(255,Color.blue(c)+amt));
+    }
+    // v4.57 glass everywhere in Calendar: every surface gets the
+    // same light top-light glass gradient + hairline rim
     GradientDrawable bg(int fill,int stroke,float r){
-        GradientDrawable g=new GradientDrawable();
-        g.setColor(fill); g.setCornerRadius(dp(r));
-        if(stroke!=0) g.setStroke(Math.max(1,dp(1)),stroke);
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{lighten(fill,26),fill});
+        g.setCornerRadius(dp(r));
+        g.setStroke(Math.max(1,dp(1)),
+            stroke!=0?stroke:Color.argb(40,255,255,255));
         return g;
     }
     GradientDrawable bgW(int fill,int stroke,float r,float w){
-        GradientDrawable g=new GradientDrawable();
-        g.setColor(fill); g.setCornerRadius(dp(r));
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{lighten(fill,26),fill});
+        g.setCornerRadius(dp(r));
         if(stroke!=0) g.setStroke(Math.max(1,dp(w)),stroke);
         return g;
     }
@@ -855,10 +872,11 @@ public class CalendarActivity extends Activity{
     }
     LinearLayout sheetBox(String title){
         LinearLayout box=col();
-        GradientDrawable g=new GradientDrawable();
-        g.setColor(CARD);
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF242424,0xFF0D0D0D});
         g.setCornerRadii(new float[]{dp(24),dp(24),dp(24),dp(24),0,0,0,0});
-        g.setStroke(Math.max(1,dp(1)),BORDER);
+        g.setStroke(Math.max(1,dp(1)),Color.argb(56,255,255,255));
         box.setBackground(g);
         box.setPadding(dp(20),dp(18),dp(20),dp(24));
         if(title!=null){
@@ -914,21 +932,52 @@ public class CalendarActivity extends Activity{
         }
         t.show();
     }
-    // custom dark toggle
+    // v4.57 clear premium toggle: knob left = off (dark track,
+    // grey knob), knob right = on (soft silver track, white knob,
+    // normal glow -- never blazing white)
+    class ToggleView extends View{
+        final boolean[] state; final Runnable changed;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        ToggleView(boolean[] state,Runnable changed){
+            super(CalendarActivity.this);
+            this.state=state; this.changed=changed;
+            setLayoutParams(new LinearLayout.LayoutParams(dp(54),dp(32)));
+            setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){
+                    ToggleView.this.state[0]=!ToggleView.this.state[0];
+                    invalidate();
+                    if(ToggleView.this.changed!=null)
+                        ToggleView.this.changed.run(); }});
+        }
+        protected void onDraw(Canvas c){
+            float w=getWidth(), h=getHeight(), r=h/2f;
+            paint.reset(); paint.setAntiAlias(true);
+            // track: glass gradient, soft silver when on
+            paint.setShader(new LinearGradient(0,0,0,h,
+                state[0]?0xFFC9C9C9:0xFF2A2A2A,
+                state[0]?0xFF9E9E9E:0xFF141414,Shader.TileMode.CLAMP));
+            c.drawRoundRect(new RectF(0,0,w,h),r,r,paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1,dp(1)));
+            paint.setColor(state[0]?Color.argb(120,255,255,255)
+                :Color.argb(64,255,255,255));
+            c.drawRoundRect(new RectF(0.5f,0.5f,w-0.5f,h-0.5f),r,r,paint);
+            // knob: clearly left (off) or right (on)
+            float kr=r-dp(3), kx=state[0]?w-r:r;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(kx,r-kr,kx,r+kr,
+                state[0]?WHITE:0xFF8E8E8E,
+                state[0]?0xFFDCDCDC:0xFF5E5E5E,Shader.TileMode.CLAMP));
+            c.drawCircle(kx,r,kr,paint);
+            paint.setShader(null);
+            paint.setColor(Color.argb(56,255,255,255));
+            c.drawOval(new RectF(kx-kr*0.55f,r-kr*0.8f,
+                kx+kr*0.3f,r-kr*0.35f),paint);
+        }
+    }
     View toggle(final boolean[] state,final Runnable changed){
-        final TextView t=tv("",12,WHITE,2); t.setGravity(Gravity.CENTER);
-        final Runnable paint=new Runnable(){ public void run(){
-            t.setText(state[0]?"\u25cf":"\u25cb");
-            t.setTextColor(state[0]?WHITE:DIM);
-            t.setBackground(bg(state[0]?PILL:SHEET,state[0]?WHITE:BORDER,16));
-        }};
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(32)));
-        paint.run();
-        t.setOnClickListener(new View.OnClickListener(){
-            public void onClick(View v){
-                state[0]=!state[0]; paint.run();
-                if(changed!=null) changed.run(); }});
-        return t;
+        return new ToggleView(state,changed);
     }
     LinearLayout formRow(String label,View right){
         LinearLayout r=row(); r.setPadding(dp(16),dp(13),dp(16),dp(13));
@@ -1075,8 +1124,28 @@ public class CalendarActivity extends Activity{
 
     // ---------- overflow ----------
     void overflowSheet(){
-        LinearLayout box=sheetBox("Calendar options");
-        final Dialog d=sheetDialog(box,false);
+        // v4.57 small glass menu under the four-dot, reference
+        // style -- not a full bottom sheet. Search lives here,
+        // plus stays new event.
+        LinearLayout box=col();
+        box.setBackground(glassBg(22,0xFF2B2B2B,0xFF121212,
+            Color.argb(72,255,255,255)));
+        box.setPadding(dp(18),dp(8),dp(18),dp(14));
+        final Dialog d=new Dialog(this,
+            android.R.style.Theme_Translucent_NoTitleBar);
+        d.setContentView(box);
+        Window mw=d.getWindow();
+        if(mw!=null){
+            mw.setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT));
+            mw.setLayout(dp(292),ViewGroup.LayoutParams.WRAP_CONTENT);
+            mw.setGravity(Gravity.TOP|Gravity.END);
+            WindowManager.LayoutParams lp=mw.getAttributes();
+            lp.x=dp(12); lp.y=dp(86); lp.dimAmount=0.35f;
+            mw.setAttributes(lp);
+            mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
         long lastSync=getSharedPreferences(BdCalendar.PREFS,MODE_PRIVATE)
             .getLong("lastSyncAt",0);
         String syncSub=lastSync>0?"Last synced "
@@ -1311,8 +1380,16 @@ public class CalendarActivity extends Activity{
             remVal.setText(rl+"  \u203a");
             repVal.setText(repLabels[repeat[0]]+"  \u203a");
             boolean valid=title.getText().toString().trim().length()>0;
-            save.setTextColor(valid?WHITE:DIM);
-            save.setBackground(bg(SHEET,valid?WHITE:BORDER,20));
+            // v4.57 premium tick: silver-white glass circle,
+            // black bold tick when ready, dim glass when not
+            save.setTextSize(19);
+            save.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
+            save.setTextColor(valid?BLACK:DIM);
+            save.setBackground(valid
+                ?new GlassCircle(WHITE,0xFFCFCFCF,
+                    Color.argb(140,255,255,255),Math.max(1,dp(1)))
+                :new GlassCircle(0xFF2E2E2E,0xFF171717,
+                    Color.argb(56,255,255,255),Math.max(1,dp(1))));
         }};
         title.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence c,int a,int b,int n){}

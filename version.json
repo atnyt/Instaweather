@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.56 Calendar pure circle fix: exact square circle from actual column width, stable glass on redraw.",
- "versionCode": 176,
- "versionName": "4.56"
+ "notes": "v4.57 Calendar menu glass premium: four-dot small glass menu, glass everywhere, premium tick, clear toggles.",
+ "versionCode": 177,
+ "versionName": "4.57"
 }

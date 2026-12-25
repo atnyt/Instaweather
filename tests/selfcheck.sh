@@ -1154,4 +1154,11 @@ for pat in 'v4.56 Calendar pure circle' 'paint.reset(); paint.setAntiAlias(true)
 done
 echo "PASS v4.56 calendar pure circle present"
 
+# Calendar menu glass premium v4.57: small glass menu, glass
+# everywhere, premium tick, clear soft-silver toggles.
+for pat in 'v4.57 Calendar menu glass premium' 'small glass menu under the four-dot' 'glass everywhere in Calendar' 'premium tick: silver-white glass circle' 'class ToggleView' '0xFFC9C9C9' 'mw.setLayout(dp(292)' 'Gravity.TOP|Gravity.END'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.57 menu glass: $pat"; exit 1; }
+done
+echo "PASS v4.57 calendar menu glass premium present"
+
 echo ALL_SELFCHECKS_OK
