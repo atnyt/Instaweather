@@ -5482,10 +5482,11 @@ public class MainActivity extends Activity{
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
         detail.setEllipsize(null);
-        detail.setLetterSpacing(-0.01f);
+        detail.setLetterSpacing(-0.02f);
+        detail.setPadding(dp(6),0,dp(6),0); // v4.82 trailing degree never clipped
         detail.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,
             android.util.TypedValue.COMPLEX_UNIT_SP);
-        detail.setMaxWidth(dp(ringDp-56));
+        detail.setMaxWidth(dp(ringDp-44)); // v4.82 wider safe margin inside ticks
         center.addView(detail);
         FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5509,15 +5510,21 @@ public class MainActivity extends Activity{
         pill.setBackground(pillGlassBg(emerg));
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
-        // Legend bars only: brighter = heavier rain next 60 min.
-        // v4.75 single active indicator: only the real current
-        // rain-intensity level is bright #EDEDED, rest #3A3A3A.
+        // v4.82 restored semantic rain-intensity legend colours:
+        // grey=no rain, light blue=light, blue=moderate,
+        // amber=heavy, coral=very heavy (next 60 min max bucket).
+        // Active level full colour + taller + white outline;
+        // inactive levels dimmed versions of their own colour.
         int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:maxBucket<2.50?3:4;
+        String[] barCols={"#8A8A8A","#7FB3D5","#4A90D9","#F5A623","#E05B5B"};
+        String[] barDim={"#3A3A3A","#2E4A5C","#23486E","#6E4E14","#6E2E2E"};
         boolean firstBar=true;
         for(int bi=0;bi<5;bi++){
             View p=new View(this);
-            p.setBackground(solid(bi==activeBar?"#EDEDED":"#3A3A3A",5));
-            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(9));
+            GradientDrawable bgd=solid(bi==activeBar?barCols[bi]:barDim[bi],5);
+            if(bi==activeBar) bgd.setStroke(Math.max(1,dp(1)),0xFFEDEDED);
+            p.setBackground(bgd);
+            LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(bi==activeBar?11:9));
             plp.setMargins(dp(firstBar?12:5),0,0,0); firstBar=false;
             p.setLayoutParams(plp);
             legend.addView(p);

@@ -1292,7 +1292,7 @@ echo "PASS v4.74 home flagship polish present"
 
 
 # v4.75 Home final micro-polish + freshness ageing
-for pat in 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' 'barCols' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.75 home: $pat"; exit 1; }
 done
 for pat in 'moonNight3D' 'cloudNight3D' '0xFFDEDEDE,0xFFD2D2D2' '0xFFABABAB' '0xFF808080' '0xFF545454' 'homeNightStyle' 'solid range segment'; do
@@ -1350,5 +1350,11 @@ for pat in 'week contains today' 'viewed period Bangla date' 'only today/current
 done
 if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.81 material dialog"; exit 1; fi
 echo "PASS v4.81 calendar master pass present"
+
+# v4.82 semantic legend colours + degree clip fix, no Updated label
+for pat in 'restored semantic rain-intensity legend colours' 'barCols' 'trailing degree never clipped' 'wider safe margin inside ticks'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.82 home: $pat"; exit 1; }
+done
+echo "PASS v4.82 home legend colours + degree fix present"
 
 echo ALL_SELFCHECKS_OK

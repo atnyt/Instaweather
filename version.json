@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.81 Calendar master pass: Now/Today/subtitle state fixes, timeline polish, regional distinction, menu/Settings clarity, matte toggles, picker fixes, Week event columns. Home/locked icon untouched.",
- "versionCode": 201,
- "versionName": "4.81"
+ "notes": "v4.82 Home: restored semantic rain-intensity legend colours beside condition pill (active highlighted), hero subtitle trailing degree clip fixed. Updated label stays removed, locked icon untouched.",
+ "versionCode": 202,
+ "versionName": "4.82"
 }
