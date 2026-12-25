@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.65 Calendar 16 dot clipped fix: holiday dot exact height, full pure round below Bangla date exact 4dp gap; only this fix, everything else exact.",
- "versionCode": 185,
- "versionName": "4.65"
+ "notes": "v4.66 Calendar menu/settings/icons: homepage-size menu, Settings page, Settings>Test, bold tick/cross/plus same size, clearer toggles; everything else exact.",
+ "versionCode": 186,
+ "versionName": "4.66"
 }

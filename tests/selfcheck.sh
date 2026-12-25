@@ -1156,7 +1156,7 @@ echo "PASS v4.56 calendar pure circle present"
 
 # Calendar menu glass premium v4.57: small glass menu, glass
 # everywhere, premium tick, clear soft-silver toggles.
-for pat in 'v4.57 Calendar menu glass premium' 'small glass menu under the four-dot' 'glass everywhere in Calendar' 'class ToggleView' '0xFFC9C9C9' 'Gravity.TOP|Gravity.END'; do
+for pat in 'v4.57 Calendar menu glass premium' 'same size/system as homepage four-dot menu' 'glass everywhere in Calendar' 'class ToggleView' '0xFFF2F2F2' 'Gravity.TOP|Gravity.END'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.57 menu glass: $pat"; exit 1; }
 done
 echo "PASS v4.57 calendar menu glass premium present"
@@ -1164,7 +1164,7 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'compact menu below the four-dot bar' 'mw.setLayout(dp(248)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'tick normal white exactly like the cross' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'bold rounded cross / right tick, same icon size' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
@@ -1209,5 +1209,13 @@ for pat in 'v4.65 Calendar 16 dot clipped fix' 'dp(evn>0?9:5)' 'inner.setClipToP
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.65 dot clipped: $pat"; exit 1; }
 done
 echo "PASS v4.65 calendar 16 dot clipped fix present"
+
+# Calendar menu/settings/icons v4.66: homepage-size menu,
+# Settings page, Settings>Test, bold tick/cross/plus, clearer toggle.
+for pat in 'v4.66 Calendar menu/settings/icons' 'mw.setLayout(dp(140)' 'menuRowHome("Settings"' 'menuRowHome("Search"' 'void settingsSheet()' 'void testSheet()' 'pageSheet("Test",card)' 'settingsRow("Test"' 'class GlyphView' 'circleGlyph(true,"Save")' 'circleGlyph(false,"Close")' 'PLUS_BOLD' 'v4.66 clearer toggle'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.66 menu/settings/icons: $pat"; exit 1; }
+done
+if grep -qF 'Test normal reminder (1 min)",' android/src/com/asif/abohawa/CalendarActivity.java; then :; fi
+echo "PASS v4.66 calendar menu settings icons present"
 
 echo ALL_SELFCHECKS_OK

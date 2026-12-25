@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.66 Calendar menu/settings/icons: four-dot menu same
+// size/system as homepage menu (140dp, 42dp rows, chevron),
+// extra options in Calendar Settings, tests in Settings>Test,
+// bold rounded tick like reference, cross/plus/right bolder
+// same icon size (right = cross size), toggles clearer.
 // v4.65 Calendar 16 dot clipped fix: overlay dot height
 // was WRAP_CONTENT, so FrameLayout clamped it to the space
 // left inside the circle and the 5dp dot drew half-clipped.
@@ -261,7 +266,7 @@ public class CalendarActivity extends Activity{
         LinearLayout head=row();
         // exact reference: plus circle where 3-line menu was (left),
         // month title, 4-dot settings circle at right. No 3-line menu.
-        head.addView(topIcon(PremiumViews.TopIconView.PLUS,"Add event",
+        head.addView(topIcon(PremiumViews.TopIconView.PLUS_BOLD,"Add event",
             new View.OnClickListener(){
             public void onClick(View v){ editSheet(null,selected,-1); }}));
         LinearLayout titles=col(); titles.setPadding(dp(2),0,0,0);
@@ -1101,28 +1106,29 @@ public class CalendarActivity extends Activity{
         protected void onDraw(Canvas c){
             float w=getWidth(), h=getHeight(), r=h/2f;
             paint.reset(); paint.setAntiAlias(true);
-            // track: glass gradient, soft silver when on
+            // v4.66 clearer toggle: off = dark track, visible rim,
+            // grey knob left; on = bright silver track, white knob
+            // right with dark rim. State readable at a glance,
+            // normal premium glow, never blazing.
             paint.setShader(new LinearGradient(0,0,0,h,
-                state[0]?0xFFC9C9C9:0xFF2A2A2A,
-                state[0]?0xFF9E9E9E:0xFF141414,Shader.TileMode.CLAMP));
+                state[0]?0xFFF2F2F2:0xFF242424,
+                state[0]?0xFFCFCFCF:0xFF101010,Shader.TileMode.CLAMP));
             c.drawRoundRect(new RectF(0,0,w,h),r,r,paint);
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1,dp(1)));
-            paint.setColor(state[0]?Color.argb(120,255,255,255)
-                :Color.argb(64,255,255,255));
+            paint.setColor(state[0]?Color.argb(160,255,255,255)
+                :Color.argb(110,255,255,255));
             c.drawRoundRect(new RectF(0.5f,0.5f,w-0.5f,h-0.5f),r,r,paint);
-            // knob: clearly left (off) or right (on)
             float kr=r-dp(3), kx=state[0]?w-r:r;
             paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(kx,r-kr,kx,r+kr,
-                state[0]?WHITE:0xFF8E8E8E,
-                state[0]?0xFFDCDCDC:0xFF5E5E5E,Shader.TileMode.CLAMP));
+            paint.setColor(state[0]?WHITE:0xFF9A9A9A);
             c.drawCircle(kx,r,kr,paint);
-            paint.setShader(null);
-            paint.setColor(Color.argb(56,255,255,255));
-            c.drawOval(new RectF(kx-kr*0.55f,r-kr*0.8f,
-                kx+kr*0.3f,r-kr*0.35f),paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1,dp(1)));
+            paint.setColor(state[0]?Color.argb(90,0,0,0)
+                :Color.argb(70,255,255,255));
+            c.drawCircle(kx,r,kr-0.5f,paint);
         }
     }
     View toggle(final boolean[] state,final Runnable changed){
@@ -1272,14 +1278,47 @@ public class CalendarActivity extends Activity{
     }
 
     // ---------- overflow ----------
+    // v4.66 menu row exact homepage system: 42dp row, 15sp
+    // medium label, chevron, hairline divider between rows.
+    LinearLayout menuRowHome(String text,View.OnClickListener click){
+        LinearLayout r=row(); r.setPadding(dp(4),0,dp(4),0);
+        r.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));
+        TextView t=tv(text,15,WHITE,2);
+        r.addView(t,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        r.addView(tv("\u203a",18,SECOND,1));
+        r.setOnClickListener(click);
+        android.util.TypedValue ripple=new android.util.TypedValue();
+        if(getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackground,ripple,true))
+            r.setBackgroundResource(ripple.resourceId);
+        return r;
+    }
+    View menuDividerHome(){
+        View d=new View(this);
+        d.setBackgroundColor(Color.argb(28,255,255,255));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,Math.max(1,dp(1)/2));
+        lp.leftMargin=dp(4); d.setLayoutParams(lp);
+        return d;
+    }
     void overflowSheet(){
-        // v4.57 small glass menu under the four-dot, reference
-        // style -- not a full bottom sheet. Search lives here,
-        // plus stays new event.
+        // v4.66 same size/system as homepage four-dot menu:
+        // 140dp wide, panel padding 12/7/12/8, card gradient
+        // 171717>0D0D0D radius 20 hairline, top-right below the
+        // bar, outside tap dismisses. Only Settings + Search
+        // here; extra options live in Calendar Settings.
         LinearLayout box=col();
-        box.setBackground(glassBg(22,0xFF2B2B2B,0xFF121212,
-            Color.argb(72,255,255,255)));
-        box.setPadding(dp(16),dp(4),dp(16),dp(6));
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF171717,0xFF0D0D0D});
+        g.setCornerRadius(dp(20));
+        g.setStroke(Math.max(1,Math.round(
+            getResources().getDisplayMetrics().density*0.8f)),
+            Color.argb(36,255,255,255));
+        box.setBackground(g);
+        box.setPadding(dp(12),dp(7),dp(12),dp(8));
         final Dialog d=new FocusDialog();
         d.setCanceledOnTouchOutside(true);
         d.setContentView(box);
@@ -1288,56 +1327,105 @@ public class CalendarActivity extends Activity{
             mw.setBackgroundDrawable(
                 new android.graphics.drawable.ColorDrawable(
                     Color.TRANSPARENT));
-            // v4.58 compact menu below the four-dot bar
-            mw.setLayout(dp(248),ViewGroup.LayoutParams.WRAP_CONTENT);
+            mw.setLayout(dp(140),ViewGroup.LayoutParams.WRAP_CONTENT);
             mw.setGravity(Gravity.TOP|Gravity.END);
             WindowManager.LayoutParams lp=mw.getAttributes();
-            lp.x=dp(12); lp.y=dp(96); lp.dimAmount=0.35f;
+            lp.x=dp(14); lp.y=dp(96); lp.dimAmount=0.35f;
             mw.setAttributes(lp);
             mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
-        box.addView(optionRow("Search",null,new View.OnClickListener(){
+        box.addView(menuRowHome("Settings",new View.OnClickListener(){
+            public void onClick(View v){ d.dismiss(); settingsSheet(); }}));
+        box.addView(menuDividerHome());
+        box.addView(menuRowHome("Search",new View.OnClickListener(){
             public void onClick(View v){ d.dismiss(); searchSheet(); }}));
-        divider(box);
-        box.addView(optionRow("Sync now",null,new View.OnClickListener(){
-            public void onClick(View v){
-                d.dismiss(); snack("Syncing");
+        d.show();
+    }
+    // Calendar Settings page: extra options live here.
+    LinearLayout settingsRow(String title,View right,
+            View.OnClickListener click){
+        LinearLayout r=row(); r.setPadding(dp(16),0,dp(16),0);
+        r.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(54)));
+        r.addView(tv(title,14,WHITE,2),new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        if(right!=null) r.addView(right);
+        if(click!=null) r.setOnClickListener(click);
+        return r;
+    }
+    Dialog pageSheet(String title,LinearLayout bodyBox){
+        LinearLayout root=col(); root.setBackgroundColor(BLACK);
+        root.setPadding(dp(16),dp(34),dp(16),dp(16));
+        LinearLayout head=row();
+        final Dialog[] dlg=new Dialog[1];
+        TextView back=circleBtn("\u2039",new View.OnClickListener(){
+            public void onClick(View v){ if(dlg[0]!=null) dlg[0].dismiss(); }});
+        head.addView(back);
+        TextView ht=tv(title,17,WHITE,3); ht.setGravity(Gravity.CENTER);
+        head.addView(ht,new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        View sp=new View(this);
+        sp.setLayoutParams(new LinearLayout.LayoutParams(dp(40),dp(40)));
+        head.addView(sp);
+        root.addView(head);
+        ScrollView sv=new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(bodyBox);
+        LinearLayout.LayoutParams svLp=new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,0,1);
+        svLp.topMargin=dp(14); sv.setLayoutParams(svLp);
+        root.addView(sv);
+        dlg[0]=sheetDialog(root,true);
+        return dlg[0];
+    }
+    void settingsSheet(){
+        LinearLayout card=col(); card.setBackground(bg(CARD,BORDER2,18));
+        final Dialog[] dlg=new Dialog[1];
+        card.addView(settingsRow("Sync now",tv("\u203a",18,SECOND,1),
+            new View.OnClickListener(){
+            public void onClick(View v){ snack("Syncing");
                 BdCalendar.syncAsync(CalendarActivity.this,new Runnable(){
                     public void run(){ runOnUiThread(new Runnable(){
                         public void run(){ if(!isFinishing()){
                             snack("Sync done"); render(); } }}); }});
             }}));
-        divider(box);
-        box.addView(optionRow("Backup copy",null,new View.OnClickListener(){
-            public void onClick(View v){ d.dismiss(); backup(); }}));
-        divider(box);
-        box.addView(optionRow("Restore",null,new View.OnClickListener(){
-            public void onClick(View v){ d.dismiss(); restoreSheet(); }}));
-        divider(box);
+        divider(card);
+        card.addView(settingsRow("Backup copy",tv("\u203a",18,SECOND,1),
+            new View.OnClickListener(){
+            public void onClick(View v){ backup(); }}));
+        divider(card);
+        card.addView(settingsRow("Restore",tv("\u203a",18,SECOND,1),
+            new View.OnClickListener(){
+            public void onClick(View v){ restoreSheet(); }}));
+        divider(card);
         final boolean[] holNotify={getSharedPreferences(BdCalendar.PREFS,
             MODE_PRIVATE).getBoolean("holidayNotify",true)};
-        LinearLayout hr=row(); hr.setPadding(dp(4),dp(10),dp(4),dp(10));
-        LinearLayout hc=col();
-        hc.addView(tv("Holiday notifications",14,WHITE,2));
-        hr.addView(hc,new LinearLayout.LayoutParams(0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        hr.addView(toggle(holNotify,new Runnable(){ public void run(){
+        card.addView(settingsRow("Holiday notifications",
+            toggle(holNotify,new Runnable(){ public void run(){
             getSharedPreferences(BdCalendar.PREFS,MODE_PRIVATE).edit()
-                .putBoolean("holidayNotify",holNotify[0]).apply(); }}));
-        box.addView(hr);
-        divider(box);
-        box.addView(optionRow("Test normal reminder (1 min)",
-            null,new View.OnClickListener(){
-                public void onClick(View v){ d.dismiss();
+                .putBoolean("holidayNotify",holNotify[0]).apply(); }}),null));
+        divider(card);
+        card.addView(settingsRow("Test",tv("\u203a",18,SECOND,1),
+            new View.OnClickListener(){
+            public void onClick(View v){ testSheet(); }}));
+        dlg[0]=pageSheet("Settings",card);
+        dlg[0].show();
+    }
+    // Settings > Test page: test options live here only.
+    void testSheet(){
+        LinearLayout card=col(); card.setBackground(bg(CARD,BORDER2,18));
+        card.addView(settingsRow("Test normal reminder (1 min)",
+            tv("\u203a",18,SECOND,1),new View.OnClickListener(){
+                public void onClick(View v){
                     BdCalendar.testReminder(CalendarActivity.this,false);
                     snack("Test reminder in 1 minute"); }}));
-        divider(box);
-        box.addView(optionRow("Test Important alarm (1 min)",
-            null,new View.OnClickListener(){
-                public void onClick(View v){ d.dismiss();
+        divider(card);
+        card.addView(settingsRow("Test Important alarm (1 min)",
+            tv("\u203a",18,SECOND,1),new View.OnClickListener(){
+                public void onClick(View v){
                     BdCalendar.testReminder(CalendarActivity.this,true);
                     snack("Test Important alarm in 1 minute"); }}));
-        d.show();
+        pageSheet("Test",card).show();
     }
     View optionRow(String title,String sub,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(10),dp(4),dp(10));
@@ -1388,6 +1476,50 @@ public class CalendarActivity extends Activity{
         box.addView(r); d.show();
     }
 
+    // v4.66 bold rounded cross / right tick, same icon size:
+    // identical glyph box and stroke width for both, tick shape
+    // like the reference (short arm down to the vertex, long
+    // arm up-right, round caps/joins). Circle size unchanged.
+    class GlyphView extends View{
+        final boolean tick;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        GlyphView(boolean tick){ super(CalendarActivity.this);
+            this.tick=tick; }
+        protected void onDraw(Canvas c){
+            float w=getWidth(), h=getHeight();
+            float box=Math.min(w,h)*0.42f;
+            float x0=(w-box)/2f, y0=(h-box)/2f;
+            paint.reset(); paint.setAntiAlias(true);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(box*0.20f);
+            paint.setColor(WHITE);
+            Path p=new Path();
+            if(tick){
+                p.moveTo(x0+box*0.06f,y0+box*0.54f);
+                p.lineTo(x0+box*0.38f,y0+box*0.86f);
+                p.lineTo(x0+box*0.94f,y0+box*0.14f);
+            }else{
+                p.moveTo(x0+box*0.14f,y0+box*0.14f);
+                p.lineTo(x0+box*0.86f,y0+box*0.86f);
+                p.moveTo(x0+box*0.86f,y0+box*0.14f);
+                p.lineTo(x0+box*0.14f,y0+box*0.86f);
+            }
+            c.drawPath(p,paint);
+        }
+    }
+    View circleGlyph(boolean tick,String desc){
+        FrameLayout f=new FrameLayout(this);
+        f.setBackground(bg(SHEET,BORDER,20));
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(40),dp(40)));
+        f.setContentDescription(desc);
+        f.addView(new GlyphView(tick),new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        return f;
+    }
+
     // ---------- New / Edit event sheet ----------
     void editSheet(final JSONObject existing,Calendar day0,int startMin0){
         final Calendar day=Calendar.getInstance();
@@ -1424,13 +1556,13 @@ public class CalendarActivity extends Activity{
                 ?""+existing.optInt("birthYear"):"",false);
         birthYear.setInputType(InputType.TYPE_CLASS_NUMBER);
         final Runnable[] refresh=new Runnable[1];
-        TextView close=circleBtn("\u00d7",null);
+        View close=circleGlyph(false,"Close");
         head.addView(close);
         TextView ht=tv(existing==null?"New event":"Edit event",17,WHITE,3);
         ht.setGravity(Gravity.CENTER);
         head.addView(ht,new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        final TextView save=circleBtn("\u2713",null);
+        final View save=circleGlyph(true,"Save");
         head.addView(save);
         root.addView(head);
         // Event | Important day segmented
@@ -1520,13 +1652,7 @@ public class CalendarActivity extends Activity{
                 if(remVals[i]==reminder[0]) rl=remLabels[i];
             remVal.setText(rl+"  \u203a");
             repVal.setText(repLabels[repeat[0]]+"  \u203a");
-            // v4.58 tick normal white exactly like the cross:
-            // same circle, same size/weight, no blur highlight
-            save.setTextSize(17);
-            save.setTypeface(Typeface.create("sans-serif-medium",
-                Typeface.NORMAL));
-            save.setTextColor(WHITE);
-            save.setBackground(bg(SHEET,BORDER,20));
+            // v4.66 tick/cross glyphs fixed at build, no refresh
         }};
         title.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence c,int a,int b,int n){}
