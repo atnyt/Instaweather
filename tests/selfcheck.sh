@@ -1178,4 +1178,12 @@ for pat in 'v4.59 Calendar 25 centre' 'FrameLayout inner=new FrameLayout(this)' 
 done
 echo "PASS v4.59 calendar centre present"
 
+# Calendar today-holiday cell v4.60: today+govt holiday = only
+# the number centred at previous size, no Bangla date, red dot
+# below slightly bigger; other holidays unchanged.
+for pat in 'v4.60 Calendar today-holiday cell' 'boolean todayHol=tod&&hol!=null;' 'if(!todayHol) centre.addView(bt);' 'todayHol?8.5f:7'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.60 today-holiday: $pat"; exit 1; }
+done
+echo "PASS v4.60 calendar today-holiday present"
+
 echo ALL_SELFCHECKS_OK

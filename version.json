@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.59 Calendar 25 centre: number and Bangla date exact centre inside circle, Bangla date slightly smaller.",
- "versionCode": 179,
- "versionName": "4.59"
+ "notes": "v4.60 Calendar today-holiday cell: today+govt holiday shows only the date number centred at previous size, no Bangla date, red dot below slightly bigger. Other holidays unchanged.",
+ "versionCode": 180,
+ "versionName": "4.60"
 }

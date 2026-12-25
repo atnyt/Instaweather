@@ -11,6 +11,12 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.60 Calendar today-holiday cell: today+govt holiday shows
+// only the date number (previous 23sp size, exact centre, no
+// Bangla date under it) with the red dot below, slightly bigger
+// (7->8.5sp), so the dot never climbs onto the Bangla date.
+// Other holidays (e.g. 16 Dec) keep Bangla date + dot below,
+// unchanged.
 // v4.59 Calendar 25 centre: number+Bangla date exact centre
 // inside the circle (dots overlay, never push the block up),
 // Bangla date slightly smaller (11->10sp).
@@ -493,9 +499,13 @@ public class CalendarActivity extends Activity{
                     :(isWeekend(day)?WEEKEND_SUB:SECOND));
                 TextView bt=tv(""+bd[0],10,subColor,3);
                 bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
-                centre.addView(bt);
+                // v4.60 today+holiday: no Bangla date, only the
+                // number centred at its previous size; red dot
+                // below slightly bigger. Other days unchanged.
+                boolean todayHol=tod&&hol!=null;
+                if(!todayHol) centre.addView(bt);
                 LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
-                if(hol!=null) dots.addView(tv("\u25cf",7,CORAL,1));
+                if(hol!=null) dots.addView(tv("\u25cf",todayHol?8.5f:7,CORAL,1));
                 int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
                 for(int k=0;k<Math.min(3,evn);k++){
                     TextView d=tv("\u25cf",6,tod?(hol!=null?WHITE:BLACK):WHITE,1);
