@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.88 Calendar titanium ash gloss cell on ALL selected holiday/off days and today+holiday, white paper border, white number/Bangla centred, red dot preserved. All else preserved.",
- "versionCode": 208,
- "versionName": "4.88"
+ "notes": "v4.89 Tomorrow scroll fast-fling fixed (panel blocks homepage pull-refresh), location popup homepage only, Fog/Cloudy home-detail same, graph label clear above line, extra moon/Gazette texts removed. All else preserved.",
+ "versionCode": 209,
+ "versionName": "4.89"
 }

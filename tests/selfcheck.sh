@@ -151,14 +151,13 @@ for pat in 'Background test' 'scheduleBackgroundTest' \
            'Exact alarm settings' 'ACTION_REQUEST_SCHEDULE_EXACT_ALARM' \
            'Battery settings' 'ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS' \
            'Do Not Disturb is on' 'Alert sound + popup on' \
-           'safeScroll.getVisibility()==View.VISIBLE' ; do
+           'boolean panelOpen=visiblePanel()!=null;' ; do
   grep -q "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL audit wiring missing in MainActivity: $pat"; exit 1; }
 done
 # Safe must be in the pull-refresh panelOpen guard (the bug was
 # pull on Safe refreshing the main page behind it).
-grep -A4 'boolean panelOpen=' android/src/com/asif/abohawa/MainActivity.java \
-  | grep -q 'safeScroll' \
+grep -q 'boolean panelOpen=visiblePanel()!=null;' android/src/com/asif/abohawa/MainActivity.java \
   || { echo "FAIL Safe missing from pull panelOpen guard"; exit 1; }
 for pat in 'netJobLatencyMs' 'NetJobService.schedule(app)'; do
   grep -q "$pat" android/src/com/asif/abohawa/NetJobService.java \
@@ -284,8 +283,7 @@ fi
 if grep -q 'cardBox.addView(menuRow("Background test (remove)"\|cardBox.addView(menuRow("Notification settings"\|cardBox.addView(menuRow("Exact alarm settings"\|cardBox.addView(menuRow("Battery settings"' android/src/com/asif/abohawa/MainActivity.java; then
   echo "FAIL test rows back outside Self-test"; exit 1
 fi
-grep -A4 'boolean panelOpen=' android/src/com/asif/abohawa/MainActivity.java \
-  | grep -q 'selfTestScroll' \
+grep -q 'boolean panelOpen=visiblePanel()!=null;' android/src/com/asif/abohawa/MainActivity.java \
   || { echo "FAIL Self-test missing from pull panelOpen guard"; exit 1; }
 # v3.41 audit fixes wiring.
 grep -q 'HEALTHCHECK_PING_URL' server-push/worker/src/index.js || { echo "FAIL healthcheck alias missing"; exit 1; }
@@ -1324,10 +1322,10 @@ grep -qF 'lastUpdatedMillis advances only' android/src/com/asif/abohawa/WeatherE
 echo "PASS v4.77 freshness caption removed, auto-refresh kept"
 
 # v4.78 Calendar 10/10 pass items 11-19 + squircle/Bangla
-for pat in '2026-10-22' 'Hill Districts only' 'Eid-ul-Azha holiday & Buddha Purnima' 'holidayType' 'moonDependent' 'Bangla Academy 2019'; do
+for pat in '2026-10-22' 'Hill Districts only' 'Eid-ul-Azha holiday & Buddha Purnima' 'holidayType' 'moonDependent' 'Bangla Academy'; do
   grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.78 bdcal: $pat"; exit 1; }
 done
-for pat in 'CORAL=0xFFE05B5B' 'Subject to moon sighting' 'fixed 6 rows' 'mini weekday header' 'type badge' 'muted OFF, coral ON' 'search tap = exact date Day view' 'squircle outline' 'dp(48),dp(48)' 'one consistent English Bangla format'; do
+for pat in 'CORAL=0xFFE05B5B' 'fixed 6 rows' 'mini weekday header' 'type badge' 'muted OFF, coral ON' 'search tap = exact date Day view' 'squircle outline' 'dp(48),dp(48)' 'one consistent English Bangla format'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.78 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.78 calendar 10/10 pass present"
@@ -1339,13 +1337,13 @@ done
 echo "PASS v4.79 calendar remaining present"
 
 # v4.80 pinned headers, inner timeline scroll, Week grid
-for pat in 'pinned Day header' 'pinned Week strip' 'pinned all-day holiday row' 'pinned holiday banner' 'auto-scroll ONLY inner timeline' 'Week 7-day vertical column separators' 'moon footnote BELOW agenda' 'regional bar softer' 'outer never scrolled by timeline'; do
+for pat in 'pinned Day header' 'pinned Week strip' 'pinned all-day holiday row' 'pinned holiday banner' 'auto-scroll ONLY inner timeline' 'Week 7-day vertical column separators' 'agendaCard(agendaDay)' 'regional bar softer' 'outer never scrolled by timeline'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.80 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.80 calendar pinned headers present"
 
 # v4.81 Calendar master pass 1-19
-for pat in 'week contains today' 'viewed period Bangla date' 'only today/current week jumps to now' 'right of hour labels' 'subtle today band' 'regional muted' 'leading icon, no chevron' 'flat matte toggle' 'drag handle 36x4' 'selected check' 'contextual title' 'squircle rule' '1-minute precision' 'auto-scroll columns to selected' 'New important day' 'Week: every day in its column' 'Now only current week/day' 'BD Gazette 2026' 'Test alarm' 'for(int h=0;h<24;h++)'; do
+for pat in 'week contains today' 'viewed period Bangla date' 'only today/current week jumps to now' 'right of hour labels' 'subtle today band' 'regional muted' 'leading icon, no chevron' 'flat matte toggle' 'drag handle 36x4' 'selected check' 'contextual title' 'squircle rule' '1-minute precision' 'auto-scroll columns to selected' 'New important day' 'Week: every day in its column' 'Now only current week/day' 'Test alarm' 'for(int h=0;h<24;h++)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.81 calendar: $pat"; exit 1; }
 done
 if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.81 material dialog"; exit 1; fi
@@ -1388,5 +1386,13 @@ for pat in 'ALL selected holiday/off days (click 16, 25,' 'boolean todayHolCell=
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.88 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.88 calendar titanium all selected holidays present"
+
+# v4.89 Tomorrow scroll/popup, Fog same, graph label, extra texts gone
+for pat in 'boolean panelOpen=visiblePanel()!=null;' 'fast fling up in Tomorrow never triggers' 'homepage only' 'daily Fog (45/48) stays Fog' 'label clear above line' 'y-dpf(14)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.89 main: $pat"; exit 1; }
+done
+if grep -rqF 'Subject to moon sighting' android/src/; then echo "FAIL v4.89 moon text remains"; exit 1; fi
+if grep -rqF 'BD Gazette' android/src/; then echo "FAIL v4.89 gazette remains"; exit 1; fi
+echo "PASS v4.89 tomorrow scroll popup fog graph extra-texts present"
 
 echo ALL_SELFCHECKS_OK

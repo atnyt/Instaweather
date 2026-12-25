@@ -745,15 +745,7 @@ public class CalendarActivity extends Activity{
             selected.get(Calendar.DAY_OF_MONTH),
             cursor.getActualMaximum(Calendar.DAY_OF_MONTH)));
         body.addView(agendaCard(agendaDay));
-        // v4.80 moon footnote BELOW agenda card whenever a *
-        // lunar holiday is shown there (selected or Next holiday)
-        String selHol=BdCalendar.holiday(this,agendaDay); // v4.85 viewed day
-        Object[] nhF=nextHoliday(agendaDay);
-        if((selHol!=null&&BdCalendar.moonDependent(selHol))
-                ||(nhF!=null&&((String)nhF[1]).contains("*"))){
-            TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-            fn.setPadding(dp(4),dp(8),0,dp(6)); body.addView(fn);
-        }
+        // v4.89 extra footnote removed (user order)
     }
 
     // next upcoming govt holiday strictly after day (built-in + server)
@@ -1042,10 +1034,6 @@ public class CalendarActivity extends Activity{
             ph.setPadding(dp(8),dp(4),dp(8),dp(4));
             ph.setBackground(bg(BLACK,CORAL,12)); banner.addView(ph);
             pinned.addView(banner); // v4.80 pinned holiday banner
-            if(BdCalendar.moonDependent(hol)){
-                TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-                fn.setPadding(dp(4),dp(6),0,0); pinned.addView(fn);
-            }
         }
         pinned.addView(allDayPills(selected));
         addTimeline(hourGrid(selected,null)); // v4.80 inner scroll only
@@ -1523,10 +1511,6 @@ public class CalendarActivity extends Activity{
             }
             if(results.getChildCount()==0)
                 results.addView(tv("No matches",13,SECOND,1));
-            else if(filter[0]!=1){
-                TextView fn=tv("* Subject to moon sighting",10,0xFF949494,1);
-                fn.setPadding(dp(4),dp(10),0,dp(6)); results.addView(fn);
-            }
         }};
         q.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence c,int a,int b,int n){}
@@ -1712,9 +1696,7 @@ public class CalendarActivity extends Activity{
         card.addView(settingsRow("Test alarm\nVerify reminder alert sound (10 sec)",tv("\u203a",18,SECOND,1),
             new View.OnClickListener(){
             public void onClick(View v){ testSheet(); }}));
-        TextView foot=tv("BD Gazette 2026\u20132027  \u00b7  Bangla Academy 2019",11,0xFF6E6E6E,1);
-        foot.setGravity(Gravity.CENTER); foot.setPadding(0,dp(16),0,0);
-        LinearLayout wrap=col(); wrap.addView(card); wrap.addView(foot);
+        LinearLayout wrap=col(); wrap.addView(card); // v4.89 footer removed
         dlg[0]=pageSheet("Settings",wrap);
         dlg[0].show();
     }

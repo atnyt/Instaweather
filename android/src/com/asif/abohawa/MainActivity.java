@@ -333,6 +333,9 @@ public class MainActivity extends Activity{
     // v4.40: summary from actual daytime hours (7 AM-3 PM), so a
     // sunny day never summarises as solid Cloudy.
     int[] daySummaryCode(java.util.List<JSONObject> hours,int fallback){
+        // v4.89 home/detail same condition: daily Fog (45/48) stays Fog
+        // in detail summary, never recounted as Cloudy.
+        if(fallback==45||fallback==48) return new int[]{fallback,0};
         int clear=0,partly=0,cloudy=0,precip=0,n=0,precipCode=fallback;
         for(JSONObject h:hours){
             String tm=h.optString("time","");
@@ -723,18 +726,10 @@ public class MainActivity extends Activity{
     // Pull down anywhere from the top: refresh + location update, only on pull.
     // Nothing visible before the pull (no icon, no text).
     public boolean dispatchTouchEvent(MotionEvent e){
-        boolean panelOpen=(menuScroll!=null&&menuScroll.getVisibility()==View.VISIBLE)
-            ||(settingsScroll!=null&&settingsScroll.getVisibility()==View.VISIBLE)
-            ||(testScroll!=null&&testScroll.getVisibility()==View.VISIBLE)
-           ||(selfTestScroll!=null&&selfTestScroll.getVisibility()==View.VISIBLE)
-            ||(safeScroll!=null&&safeScroll.getVisibility()==View.VISIBLE)
-           ||(hostScroll!=null&&hostScroll.getVisibility()==View.VISIBLE)
-           ||(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE)
-           ||(listenerScroll!=null&&listenerScroll.getVisibility()==View.VISIBLE)
-           ||(soundScroll!=null&&soundScroll.getVisibility()==View.VISIBLE)
-            ||(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE)
-            ||(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE)
-             ||(searchScroll!=null&&searchScroll.getVisibility()==View.VISIBLE);
+        // v4.89: ANY open panel (incl. day detail) blocks homepage
+        // pull-refresh, so fast fling up in Tomorrow never triggers
+        // refresh/location popup inside the panel.
+        boolean panelOpen=visiblePanel()!=null;
         if(panelOpen||mainScroll==null) return super.dispatchTouchEvent(e);
         switch(e.getActionMasked()){
             case MotionEvent.ACTION_DOWN:
@@ -809,7 +804,7 @@ public class MainActivity extends Activity{
         root.animate().translationY(dp(52)).setDuration(200)
             .setInterpolator(new DecelerateInterpolator()).start();
         boolean locOff=!locationOn();
-        if(locOff) showPopup("Please turn your location on");
+        if(locOff&&visiblePanel()==null) showPopup("Please turn your location on"); // v4.89 homepage only
         statusTv.setText("Refreshing...");
         pullPartsLeft=1; // spinner waits only for weather, location runs behind
         // Saved-place weather refreshes even with location OFF.
@@ -6013,7 +6008,7 @@ public class MainActivity extends Activity{
             super.onDraw(cv);
             int w=getWidth(),hgt=getHeight();
             if(w<=0||hours.isEmpty()) return;
-            float padL=dpf(6),padR=dpf(6),padT=dpf(22),padB=dpf(24);
+            float padL=dpf(6),padR=dpf(6),padT=dpf(28),padB=dpf(24); // v4.89 label headroom
             double tMin=999,tMax=-999;
             for(JSONObject o:hours) if(o.has("temp")){
                 tMin=Math.min(tMin,o.optDouble("temp",0)); tMax=Math.max(tMax,o.optDouble("temp",0)); }
@@ -6062,7 +6057,7 @@ public class MainActivity extends Activity{
                     cv.drawText(lab,x,hgt-dpf(6),txt);
                     if(o.has("temp")){
                         float y=(float)(padT+(tMax-o.optDouble("temp",0))/(tMax-tMin)*(base-padT));
-                        cv.drawText(Math.round(o.optDouble("temp",0))+"\u00B0",x,y-dpf(8),ttxt);
+                        cv.drawText(Math.round(o.optDouble("temp",0))+"\u00B0",x,y-dpf(14),ttxt); // v4.89 label clear above line
                     }
                 }
             }
@@ -6170,7 +6165,7 @@ public class MainActivity extends Activity{
                 refreshUi();
                 if("alert".equals(r)){ statusTv.setText("Sudden change detected. Alert sent."); showPopup("Sudden change - alert sent"); }
                 else if("ok".equals(r)){ statusTv.setText("Check done. No sudden change, so no notification was sent."); showPopup("No sudden change"); }
-                else if("noloc".equals(r)){ statusTv.setText("Location not set yet."); showPopup("Please turn your location on"); }
+                else if("noloc".equals(r)){ statusTv.setText("Location not set yet."); if(visiblePanel()==null) showPopup("Please turn your location on"); }
                 else { statusTv.setText("Internet problem. Showing the last data."); showPopup("Offline - showing last data"); }
             }});
         }}).start();
@@ -6192,7 +6187,7 @@ public class MainActivity extends Activity{
         try{gps=fine&&lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception e){}
         try{net=lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);}catch(Exception e){}
         if(!gps&&!net){
-            showPopup("Please turn your location on");
+            if(visiblePanel()==null) showPopup("Please turn your location on"); // v4.89 homepage only
             statusTv.setText("");
             if(onDone!=null) onDone.run();
             return;
