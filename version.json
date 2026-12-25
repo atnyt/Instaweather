@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.58 Calendar fixes: compact menu below four-dot, outside tap dismiss, centred today, Week one line, Bangla date, normal white tick, tap elsewhere stops editing.",
- "versionCode": 178,
- "versionName": "4.58"
+ "notes": "v4.59 Calendar 25 centre: number and Bangla date exact centre inside circle, Bangla date slightly smaller.",
+ "versionCode": 179,
+ "versionName": "4.59"
 }

@@ -1164,11 +1164,18 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'compact menu below the four-dot bar' 'mw.setLayout(dp(248)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number block exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'tick normal white exactly like the cross' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'compact menu below the four-dot bar' 'mw.setLayout(dp(248)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'tick normal white exactly like the cross' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
 grep -qF 'Moon-sighting dates may change' android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.58 footnote still present"; exit 1; }
 echo "PASS v4.58 calendar fixes present"
+
+# Calendar 25 centre v4.59: number+Bangla exact centre via
+# FrameLayout overlay dots, Bangla date 10sp.
+for pat in 'v4.59 Calendar 25 centre' 'FrameLayout inner=new FrameLayout(this)' 'Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL' 'bd[0],10,subColor'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.59 centre: $pat"; exit 1; }
+done
+echo "PASS v4.59 calendar centre present"
 
 echo ALL_SELFCHECKS_OK

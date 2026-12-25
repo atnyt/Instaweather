@@ -11,6 +11,9 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.59 Calendar 25 centre: number+Bangla date exact centre
+// inside the circle (dots overlay, never push the block up),
+// Bangla date slightly smaller (11->10sp).
 // v4.58 Calendar fixes: compact menu below four-dot, outside
 // tap dismisses, no footnote, today number centred in circle,
 // Week header one line (four-dot always present), selected box
@@ -461,10 +464,13 @@ public class CalendarActivity extends Activity{
                 String hol=inMonth?BdCalendar.holiday(this,day):null;
                 LinearLayout cell=col(); cell.setGravity(Gravity.CENTER_HORIZONTAL);
                 cell.setPadding(0,dp(3),0,dp(3));
-                LinearLayout inner=col();
-                // v4.58 number block exact centre of the circle
-                inner.setGravity(Gravity.CENTER);
+                // v4.59 number+Bangla exact centre: FrameLayout so
+                // the dots overlay at the bottom and can never push
+                // the number block above the circle centre
+                FrameLayout inner=new FrameLayout(this);
                 inner.setPadding(0,0,0,0);
+                LinearLayout centre=col();
+                centre.setGravity(Gravity.CENTER);
                 // v4.55 pure full circle: GlassCircle diameter is
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
@@ -480,14 +486,14 @@ public class CalendarActivity extends Activity{
                     :(!inMonth?0xFF555555:dayColor(day,hol));
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
-                inner.addView(dn);
+                centre.addView(dn);
                 int[] bd=BdCalendar.banglaDate(day);
                 int subColor=tod?(hol!=null?0xFFD9D9D9:0xFF444444)
                     :(!inMonth?0xFF444444
                     :(isWeekend(day)?WEEKEND_SUB:SECOND));
-                TextView bt=tv(""+bd[0],11,subColor,3);
+                TextView bt=tv(""+bd[0],10,subColor,3);
                 bt.setGravity(Gravity.CENTER); bt.setIncludeFontPadding(false);
-                inner.addView(bt);
+                centre.addView(bt);
                 LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
                 if(hol!=null) dots.addView(tv("\u25cf",7,CORAL,1));
                 int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
@@ -496,8 +502,18 @@ public class CalendarActivity extends Activity{
                     d.setPadding(dp(1),0,0,0); dots.addView(d);
                 }
                 if(evn>3) dots.addView(tv("+",8,tod?(hol!=null?WHITE:BLACK):WHITE,3));
-                if(dots.getChildCount()==0) dots.addView(tv(" ",6,DIM,1));
-                inner.addView(dots);
+                FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.CENTER);
+                inner.addView(centre,clp);
+                if(dots.getChildCount()>0){
+                    FrameLayout.LayoutParams dlp=new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+                    dlp.bottomMargin=dp(2);
+                    inner.addView(dots,dlp);
+                }
                 cell.addView(inner,new LinearLayout.LayoutParams(dp(circleDp),dp(circleDp)));
                 cell.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){
