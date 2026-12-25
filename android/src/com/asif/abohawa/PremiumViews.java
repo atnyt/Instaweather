@@ -360,6 +360,9 @@ public class PremiumViews {
     public static class IconView extends View {
         int code=1, isDay=1;
         boolean sunset=false, sunrise=false;
+        boolean heroNight=false, homeNight=false;
+        public void setHeroNight(boolean v){ heroNight=v; }
+        public void setHomeNight(boolean v){ homeNight=v; }
         final Paint p=paint();
         public IconView(Context c){ super(c); }
         public void set(int code,int isDay){ this.code=code; this.isDay=isDay; this.sunset=false; this.sunrise=false; invalidate(); }
@@ -409,6 +412,10 @@ public class PremiumViews {
                 }
                 return;
             }
+            // v4.74 Home night: cloudy/partly/clear always
+            // moon/moon+cloud at night, never bright day cloud.
+            int code=this.code;
+            if((homeNight||heroNight)&&isDay==0&&code==3) code=2;
             boolean rain=(code>=51&&code<=67)||(code>=80&&code<=82);
             boolean snow=(code>=71&&code<=77)||code==85||code==86;
             if(code==0){
@@ -417,16 +424,16 @@ public class PremiumViews {
             }else if(code==1){
                 if(isDay==1) sun3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.27f,true);
                 else moon3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.28f);
-                cloud3D(cv,p,cx+u*0.06f,cy+u*0.24f,u*0.30f,false);
+                cloud3D(cv,p,cx+u*0.06f,cy+u*0.24f,u*0.30f,isDay==0&&(heroNight||homeNight));
             }else if(code==2){
                 if(isDay==1) sun3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.24f,true);
                 else moon3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.25f);
-                cloud3D(cv,p,cx+u*0.05f,cy+u*0.16f,u*0.36f,false);
+                cloud3D(cv,p,cx+u*0.05f,cy+u*0.16f,u*0.36f,isDay==0&&(heroNight||homeNight));
             }else if(code==3){
                 cloud3D(cv,p,cx-u*0.04f,cy-u*0.16f,u*0.34f,true);
                 cloud3D(cv,p,cx+u*0.03f,cy+u*0.14f,u*0.40f,false);
             }else if(code==45||code==48){
-                cloud3D(cv,p,cx,cy-u*0.20f,u*0.36f,false);
+                cloud3D(cv,p,cx,cy-u*0.20f,u*0.36f,isDay==0&&(heroNight||homeNight));
                 p.setStrokeCap(Paint.Cap.ROUND);
                 for(int i=0;i<3;i++){
                     float y=cy+u*(0.16f+i*0.16f);
@@ -733,13 +740,13 @@ public class PremiumViews {
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float cy=h/2f, th=Math.max(3f,h*0.42f);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF2E2E2E);
+            p.setColor(0xFF222222);
             cv.drawRoundRect(new RectF(0,cy-th/2,w,cy+th/2),th/2,th/2,p);
             double span=Math.max(1.0,wMax-wMin);
             float x0=(float)((lo-wMin)/span)*w, x1=(float)((hi-wMin)/span)*w;
             if(x1-x0<th) x1=x0+th;
             p.setShader(new LinearGradient(x0,0,x1,0,
-                new int[]{0xFF8A8A8A,0xFFFFFFFF},null,Shader.TileMode.CLAMP));
+                new int[]{0xFF949494,0xFFEDEDED},null,Shader.TileMode.CLAMP));
             cv.drawRoundRect(new RectF(x0,cy-th/2,x1,cy+th/2),th/2,th/2,p);
             p.setShader(null);
         }
@@ -760,12 +767,21 @@ public class PremiumViews {
             RectF oval=new RectF(sw,sw,w-sw,(h-sw)*2f);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(sw);
-            p.setColor(0xFF333333);
+            p.setColor(0xFF222222);
             cv.drawArc(oval,180,180,false,p);
             p.setShader(new LinearGradient(0,0,w,0,
-                new int[]{0xFF8A8A8A,0xFFFFFFFF},null,Shader.TileMode.CLAMP));
+                new int[]{0xFF949494,0xFFEDEDED},null,Shader.TileMode.CLAMP));
             cv.drawArc(oval,180,180*frac,false,p);
             p.setShader(null);
+            // v4.74 crisp pin dot at exact current hPa position
+            double ang=Math.toRadians(180+180*frac);
+            float px=oval.centerX()+(float)Math.cos(ang)*oval.width()/2f;
+            float py=oval.centerY()+(float)Math.sin(ang)*oval.height()/2f;
+            p.setStyle(Paint.Style.FILL); p.setColor(0xFFEDEDED);
+            cv.drawCircle(px,py,Math.max(3f,w*0.045f),p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f,w*0.014f)); p.setColor(0xFF0A0A0A);
+            cv.drawCircle(px,py,Math.max(3f,w*0.045f),p);
         }
     }
 

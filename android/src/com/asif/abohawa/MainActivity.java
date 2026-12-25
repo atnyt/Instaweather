@@ -28,6 +28,11 @@ public class MainActivity extends Activity{
     static final int LABEL=0xFFCFCFCF;   // monochrome labels (v19)
     static final int MUTED=0xFFBDBDBD;
     static final int SUB=0xFF9A9A9A;
+    // v4.74 Home flagship neutral system (zero blue tint)
+    static final int HOME_PRI=0xFFEDEDED;
+    static final int HOME_SEC=0xFF949494;
+    static final int HOME_DIM=0xFF6E6E6E;
+    static final int HOME_CORAL=0xFFE05B5B;
 
     SharedPreferences pr;
     LinearLayout root, content;
@@ -141,24 +146,24 @@ public class MainActivity extends Activity{
         g.setStroke(hairline(),Color.argb(36,255,255,255)); // hairline white
         return g;
     }
-    // v4.70 main page light glass card: soft top-light
-    // gradient + hairline rim, text stays fully clear.
+    // v4.74 Home flagship: flat neutral graphite card
+    // #0A0A0A, whisper border #242424, no glossy gradient,
+    // no bluish tint (v4.70 glass gradient removed).
     GradientDrawable glassCardBg(){
-        GradientDrawable g=new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xFF212121,0xFF101010});
+        GradientDrawable g=new GradientDrawable();
+        g.setColor(0xFF0A0A0A);
         g.setCornerRadius(dp(20));
-        g.setStroke(hairline(),Color.argb(56,255,255,255));
+        g.setStroke(Math.max(1,dp(1)),0xFF242424);
         return g;
     }
     View mainGlass(View v){ v.setBackground(glassCardBg()); return v; }
-    // v4.70 condition pill glass (Partly Cloudy etc.)
+    // v4.74 condition pill: flat inner surface #121212,
+    // neutral border #262626 (single condition label).
     GradientDrawable pillGlassBg(boolean emerg){
-        GradientDrawable g=new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(46,255,255,255),Color.argb(22,255,255,255)});
+        GradientDrawable g=new GradientDrawable();
+        g.setColor(0xFF121212);
         g.setCornerRadius(dp(999));
-        g.setStroke(hairline(),emerg?0xFFFF453A:Color.argb(140,255,255,255));
+        g.setStroke(Math.max(1,dp(1)),emerg?0xFFFF453A:0xFF262626);
         return g;
     }
     GradientDrawable glassBg(){ // Apple glassy blur look: translucent, hairline edge
@@ -189,6 +194,7 @@ public class MainActivity extends Activity{
         Typeface tf=TF_CACHE.get(tk);
         if(tf==null){ tf=Typeface.create(fam,weight==3?Typeface.BOLD:Typeface.NORMAL); TF_CACHE.put(tk,tf); }
         t.setTypeface(tf);
+        t.setFontFeatureSettings("tnum"); // v4.74 tabular numerals
         t.setLineSpacing(dp(2),1.0f);
         return t;
     }
@@ -354,12 +360,121 @@ public class MainActivity extends Activity{
     }
     String uvLevel(double uv){
         if(uv<3)return "Low"; if(uv<6)return "Moderate"; if(uv<8)return "High";
-        if(uv<11)return "Very High"; return "Extreme";
+        if(uv<11)return "Very high"; return "Extreme";
     }
     String aqiShort(int aqi){
         if(aqi<0)return "No data"; if(aqi<=50)return "Good"; if(aqi<=100)return "Moderate";
         if(aqi<=150)return "Sensitive"; if(aqi<=200)return "Unhealthy";
         if(aqi<=300)return "Very Unhealthy"; return "Hazardous";
+    }
+    // v4.74 Home human micro-cues (real values only)
+    String beaufort(double kmh){
+        if(kmh<1)return "Calm"; if(kmh<=5)return "Light air";
+        if(kmh<=11)return "Light breeze"; if(kmh<=19)return "Gentle breeze";
+        if(kmh<=28)return "Moderate breeze"; if(kmh<=38)return "Fresh breeze";
+        if(kmh<=49)return "Strong breeze"; return "Near gale";
+    }
+    String humidityCue(double h){
+        if(h>=80)return "High \u00B7 Dewy"; if(h>=61)return "Humid";
+        if(h>=40)return "Comfortable"; return "Dry";
+    }
+    String visibilityCue(double km){
+        if(km>=30)return "Clear"; if(km>=10)return "Moderate";
+        if(km>=2)return "Hazy"; return "Poor / Fog";
+    }
+    String dewCue(double d){
+        if(d<13)return "Comfortable"; if(d<=15)return "Slightly humid";
+        if(d<=18)return "Sticky"; return "Muggy";
+    }
+    String pressureCue(double hpa){
+        if(hpa<=0)return "No data";
+        if(hpa<1000)return "Low"; if(hpa>1025)return "High";
+        return "Normal range";
+    }
+    // v4.74 smooth right-edge fade over a horizontal strip,
+    // matching flat card #0A0A0A (no hard clipped column).
+    View fadeRight(HorizontalScrollView hs){
+        FrameLayout wrap=new FrameLayout(this);
+        wrap.addView(hs,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        View fade=new View(this);
+        GradientDrawable fg=new GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{Color.argb(0,10,10,10),0xFF0A0A0A});
+        fade.setBackground(fg); fade.setClickable(false);
+        FrameLayout.LayoutParams flp=new FrameLayout.LayoutParams(dp(36),
+            ViewGroup.LayoutParams.MATCH_PARENT);
+        flp.gravity=Gravity.RIGHT;
+        wrap.addView(fade,flp);
+        return wrap;
+    }
+    // v4.74 Home metric card: equal height, value/unit split
+    // (unit ~60% scale, #949494), aligned baselines.
+    LinearLayout homeDetailCard(String title,String big,String sub,boolean compact){
+        return homeDetailCard(title,big,sub,compact,-1);
+    }
+    LinearLayout homeDetailCard(String title,String big,String sub,boolean compact,int aqi){
+        LinearLayout c=new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(glassCardBg());
+        c.setPadding(dp(compact?9:14),dp(12),dp(compact?9:14),dp(12));
+        c.setMinimumHeight(dp(98));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
+            0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
+        lp.setMargins(dp(3),dp(3),dp(3),dp(3));
+        c.setLayoutParams(lp);
+        TextView lab=tv(title.toUpperCase(Locale.ENGLISH),compact?10:12,HOME_SEC,3);
+        lab.setLetterSpacing(compact?0.01f:0.12f);
+        lab.setSingleLine(true); lab.setEllipsize(TextUtils.TruncateAt.END);
+        lab.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));
+        c.addView(lab);
+        String val=big,unit="";
+        String[] units={" km/h"," hPa"," mm"," km","%","\u00B0"};
+        for(String u:units) if(big.endsWith(u)&&big.length()>u.length()){
+            val=big.substring(0,big.length()-u.length()); unit=u.trim(); break; }
+        LinearLayout vrow=new LinearLayout(this);
+        vrow.setOrientation(LinearLayout.HORIZONTAL);
+        vrow.setGravity(Gravity.BOTTOM);
+        vrow.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(32)));
+        int size=compact?22:26;
+        TextView b=tv(val,size,HOME_PRI,2);
+        b.setSingleLine(true); b.setEllipsize(TextUtils.TruncateAt.END);
+        vrow.addView(b);
+        if(unit.length()>0){
+            TextView un=tv(unit,Math.round(size*0.6f),HOME_SEC,2);
+            un.setPadding(dp(3),0,0,dp(3)); un.setSingleLine(true);
+            vrow.addView(un);
+        }
+        c.addView(vrow);
+        if(aqi>=0){
+            // v4.74 AQI 6-segment EPA hairline bar; coral
+            // #E05B5B active segment ONLY at AQI >= 151.
+            LinearLayout bar=new LinearLayout(this);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(8)));
+            bar.setPadding(0,dp(3),0,dp(2));
+            int seg=aqi<=50?0:aqi<=100?1:aqi<=150?2:aqi<=200?3:aqi<=300?4:5;
+            for(int i=0;i<6;i++){
+                View sv=new View(this);
+                int col=i!=seg?0xFF222222:(aqi>=151?HOME_CORAL:HOME_PRI);
+                GradientDrawable sg=new GradientDrawable();
+                sg.setColor(col); sg.setCornerRadius(dp(2));
+                sv.setBackground(sg);
+                LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(0,dp(3),1);
+                if(i>0)slp.setMargins(dp(2),0,0,0);
+                sv.setLayoutParams(slp); bar.addView(sv);
+            }
+            c.addView(bar);
+        }
+        TextView s=tv(sub!=null?sub:"",compact?11:13,HOME_SEC,2);
+        s.setSingleLine(true); s.setEllipsize(TextUtils.TruncateAt.END);
+        s.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(18)));
+        c.addView(s);
+        return c;
     }
     String aqiAdvice(int aqi){
         if(aqi<0)return "";
@@ -5162,24 +5277,25 @@ public class MainActivity extends Activity{
         if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
         addAddress(uiPlace);
         long fetchedAtMs=ui.optLong("fetchedAt",0);
-        String staleLabel=fetchedAtMs>0?WeatherEngine.staleAgeLabel(
-            System.currentTimeMillis()-fetchedAtMs):null;
-        if(pr.getBoolean("offline",false)||staleLabel!=null){
-            String pillText=pr.getBoolean("offline",false)
-                ?(staleLabel!=null?"Offline \u00B7 "+staleLabel:"Offline")
-                :staleLabel;
-            TextView off=tv(pillText,12,MUTED,2);
-            off.setGravity(Gravity.CENTER);
-            off.setPadding(dp(12),dp(3),dp(12),dp(3));
-            GradientDrawable og=new GradientDrawable();
-            og.setColor(0xFF161616); og.setCornerRadius(dp(12));
-            og.setStroke(hairline(),Color.argb(70,255,255,255));
-            off.setBackground(og);
-            LinearLayout.LayoutParams olp=new LinearLayout.LayoutParams(
+        // v4.74 quiet freshness caption under location.
+        if(fetchedAtMs>0){
+            long ageMs=Math.max(0,System.currentTimeMillis()-fetchedAtMs);
+            long ageMin=ageMs/60000L;
+            String staleLabel=WeatherEngine.staleAgeLabel(ageMs);
+            String fresh;
+            if(pr.getBoolean("offline",false))
+                fresh="Offline"+(ageMin>=120?" \u00B7 Stale \u00B7 "+(ageMin/60)+"h ago"
+                    :ageMin>=1?" \u00B7 "+ageMin+"m ago":"");
+            else if(ageMin<1) fresh="Updated just now";
+            else if(ageMin<120) fresh="Updated "+ageMin+"m ago";
+            else fresh=staleLabel!=null?"Stale \u00B7 "+(ageMin/60)+"h ago":"Updated "+ageMin+"m ago";
+            TextView cap=tv(fresh,11,HOME_DIM,2);
+            cap.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams clp2=new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-            olp.gravity=Gravity.CENTER_HORIZONTAL; olp.setMargins(0,dp(2),0,dp(4));
-            off.setLayoutParams(olp);
-            content.addView(off);
+            clp2.gravity=Gravity.CENTER_HORIZONTAL; clp2.setMargins(0,0,0,dp(2));
+            cap.setLayoutParams(clp2);
+            content.addView(cap);
         }
         content.addView(ringSection(ui,code,isDay,temp));
 
@@ -5197,12 +5313,13 @@ public class MainActivity extends Activity{
         String aqiAge=aqi>=0?aqiAgeText(ui.optLong("aqiAt",0)):"";
         float screenDp2=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        View cAqi=mainGlass(detailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true));
-        View cUv=mainGlass(detailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true));
-        View cWind=mainGlass(detailCard("Wind",Math.round(ui.optDouble("wind",0))+" km/h",
-            windDir(ui.optDouble("windDir",0)),true));
-        View cHum=mainGlass(detailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
-            "Relative",true));
+        double windKmh=ui.optDouble("wind",0);
+        View cAqi=homeDetailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true,aqi);
+        View cUv=homeDetailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
+        View cWind=homeDetailCard("Wind",Math.round(windKmh)+" km/h",
+            windDir(ui.optDouble("windDir",0))+" \u00B7 "+beaufort(windKmh),true);
+        View cHum=homeDetailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
+            humidityCue(ui.optDouble("humidity",0)),true);
         if(screenDp2<340){
             LinearLayout r1=new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
             r1.addView(cAqi); r1.addView(cUv); content.addView(r1);
@@ -5221,14 +5338,19 @@ public class MainActivity extends Activity{
         double pressure=ui.optDouble("pressure",0);
         double rainToday=today!=null?today.optDouble("rainSum",0):0;
         content.addView(pressureCard(pressure));
+        double gustKmh=ui.optDouble("gust",0);
+        long gustDiff=Math.round(gustKmh-windKmh);
         content.addView(rowOf(
-            mainGlass(detailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--","",false)),
-            mainGlass(detailCard("Precipitation",String.format(Locale.ENGLISH,"%.1f mm",rainToday),
-                shortCond(code)+" \u00B7 Next 2h "+ui.optInt("rainProb",0)+"%",false))));
+            homeDetailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--",
+                vis>=0?visibilityCue(vis/1000.0):"No data",false),
+            homeDetailCard("Precipitation",ui.optInt("rainProb",0)+"%",
+                "Next 2h \u00B7 "+String.format(Locale.ENGLISH,"%.1f mm",rainToday)+" today",false)));
         content.addView(rowOf(
-            mainGlass(detailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--","",false)),
-            mainGlass(detailCard("Wind Gusts",Math.round(ui.optDouble("gust",0))+" km/h",
-                "Current gusts",false))));
+            homeDetailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--",
+                ui.has("dew")?dewCue(ui.optDouble("dew",0)):"No data",false),
+            homeDetailCard("Wind Gusts",Math.round(gustKmh)+" km/h",
+                (gustDiff>0?"+"+gustDiff+" vs wind":gustDiff<0?gustDiff+" vs wind":"Same as wind")
+                +" \u00B7 "+beaufort(gustKmh),false)));
 
         // Sunrise / sunset arc
         if(today!=null) content.addView(sunCard(daily,isDay));
@@ -5255,10 +5377,17 @@ public class MainActivity extends Activity{
         LinearLayout left=new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        left.addView(label("Pressure"));
-        TextView big=tv(pressure>0?Math.round(pressure)+" hPa":"--",26,Color.WHITE,3);
-        big.setPadding(0,dp(4),0,0);
-        left.addView(big);
+        TextView plab=tv("PRESSURE",12,HOME_SEC,3); plab.setLetterSpacing(0.12f);
+        left.addView(plab);
+        LinearLayout prow=new LinearLayout(this);
+        prow.setOrientation(LinearLayout.HORIZONTAL); prow.setGravity(Gravity.BOTTOM);
+        prow.setPadding(0,dp(4),0,0);
+        prow.addView(tv(pressure>0?String.valueOf(Math.round(pressure)):"--",26,HOME_PRI,2));
+        if(pressure>0){ TextView pu=tv("hPa",16,HOME_SEC,2);
+            pu.setPadding(dp(4),0,0,dp(3)); prow.addView(pu); }
+        left.addView(prow);
+        // No real 3h history in payload: neutral cue, never fake trend.
+        left.addView(tv(pressureCue(pressure),13,HOME_SEC,2));
         c.addView(left);
         LinearLayout right=new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
@@ -5268,9 +5397,9 @@ public class MainActivity extends Activity{
         right.addView(gauge);
         LinearLayout scale=new LinearLayout(this);
         scale.setOrientation(LinearLayout.HORIZONTAL);
-        TextView sLo=tv("980",10,SUB,1);
+        TextView sLo=tv("980",11,0xFF888888,2);
         sLo.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-        TextView sHi=tv("1040",10,SUB,1); sHi.setGravity(Gravity.RIGHT);
+        TextView sHi=tv("1040",11,0xFF888888,2); sHi.setGravity(Gravity.RIGHT);
         sHi.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         scale.addView(sLo); scale.addView(sHi);
         right.addView(scale);
@@ -5285,10 +5414,11 @@ public class MainActivity extends Activity{
         PremiumViews.TopIconView pin=new PremiumViews.TopIconView(this,PremiumViews.TopIconView.PIN);
         LinearLayout.LayoutParams pinLp=new LinearLayout.LayoutParams(dp(20),dp(20));
         pinLp.setMargins(0,0,dp(6),0); // normal white pin 20dp, 6dp gap to text
+        pin.setTint(HOME_PRI);
         pin.setLayoutParams(pinLp);
         placeRow.addView(pin);
         int ps=place.length()>26?17:place.length()>19?19:21;
-        TextView placeTv=tv(place,ps,Color.WHITE,3); // pure white, clear
+        TextView placeTv=tv(place,ps,HOME_PRI,3); // v4.74 off-white, no halation
         placeTv.setSingleLine(true);
         placeTv.setEllipsize(TextUtils.TruncateAt.END);
         placeTv.setGravity(Gravity.CENTER_VERTICAL);
@@ -5343,19 +5473,23 @@ public class MainActivity extends Activity{
         iconTemp.setOrientation(LinearLayout.HORIZONTAL);
         iconTemp.setGravity(Gravity.CENTER_VERTICAL);
         heroIcon=new PremiumViews.IconView(this);
+        heroIcon.setHeroNight(true); // balanced moon-cloud at night
         heroIcon.set(code,isDay);
-        heroIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(56),dp(56))); // ring icon 56dp
+        heroIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(52)));
         iconTemp.addView(heroIcon);
-        TextView bigTemp=tv(Math.round(temp)+"\u00B0",46,Color.WHITE,2);
+        TextView bigTemp=tv(Math.round(temp)+"\u00B0",46,HOME_PRI,2);
         bigTemp.setPadding(dp(6),0,0,0);
         iconTemp.addView(bigTemp);
         center.addView(iconTemp);
-        TextView detail=tv("H "+Math.round(ui.optDouble("tmax",temp))+"\u00B0  L "
-            +Math.round(ui.optDouble("tmin",temp))+"\u00B0   "+shortCond(code),15,0xFFE8E8E8,1);
+        // v4.74 condition named once (pill below); dial line
+        // is Feels/H/L only, clear of inner ticks.
+        TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0  \u00B7  H "
+            +Math.round(ui.optDouble("tmax",temp))+"\u00B0  L "
+            +Math.round(ui.optDouble("tmin",temp))+"\u00B0",15,HOME_SEC,2);
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
         detail.setEllipsize(TextUtils.TruncateAt.END);
-        detail.setMaxWidth(dp(ringDp-24));
+        detail.setMaxWidth(dp(ringDp-64));
         center.addView(detail);
         FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5373,14 +5507,14 @@ public class MainActivity extends Activity{
         // even when no rain is coming).
         emergPillNormal=code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
         String situation=emerg?"EMERGENCY":emergPillNormal;
-        TextView pill=tv(situation,12,emerg?0xFFFF453A:Color.WHITE,3);
+        TextView pill=tv(situation,12,emerg?0xFFFF453A:HOME_PRI,3);
         emergPillTv=pill;
         pill.setLetterSpacing(0.08f);
         pill.setBackground(pillGlassBg(emerg));
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
         // Legend bars only: brighter = heavier rain next 60 min.
-        String[] cols={"#3A3A3A","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"};
+        String[] cols={"#2A2A2A","#6E6E6E","#949494","#C4C4C4","#EDEDED"};
         boolean firstBar=true;
         for(String col:cols){
             View p=new View(this);
@@ -5397,14 +5531,14 @@ public class MainActivity extends Activity{
         LinearLayout col=new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView t=tv(top,12,MUTED,1);
+        TextView t=tv(top,12,HOME_SEC,2);
         t.setGravity(Gravity.CENTER); t.setSingleLine(true);
         col.addView(t);
         return col;
     }
     View hourlyCard(JSONArray hourly,JSONArray daily){
         LinearLayout c=card(); c.setBackground(glassCardBg());
-        TextView title=tv("24-hour forecast",20,Color.WHITE,3);
+        TextView title=tv("24-hour forecast",20,HOME_PRI,3);
         c.addView(title);
         HorizontalScrollView hs=new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -5443,6 +5577,7 @@ public class MainActivity extends Activity{
             LinearLayout col=forecastCol(fmtTime(o.optString("time","")),null,false);
             col.setLayoutParams(new LinearLayout.LayoutParams(dp(60),ViewGroup.LayoutParams.WRAP_CONTENT));
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
+            iv.setHomeNight(true); // v4.74 all night hours night icons
             // Current hour: real day/night now. Other hours: middle of the
             // hour vs sunrise/sunset (17:00 column, sunset 17:15 = moon).
             long probe=(hourMs<=nowMs&&nowMs<hourMs+3600*1000L)
@@ -5450,7 +5585,7 @@ public class MainActivity extends Activity{
             iv.set(o.optInt("code",1),isDayAt(probe,daily,o.optInt("isDay",1)));
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // hourly icon 28dp
             col.addView(iv);
-            TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,Color.WHITE,3);
+            TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,HOME_PRI,2);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
             strip.addView(col);
@@ -5460,7 +5595,7 @@ public class MainActivity extends Activity{
             sunIdx++;
         }
         hs.addView(strip);
-        c.addView(hs);
+        c.addView(fadeRight(hs)); // v4.74 smooth right fade
         return c;
     }
     View sunEventCol(String iso,boolean isSunset){
@@ -5470,7 +5605,7 @@ public class MainActivity extends Activity{
         if(isSunset) iv.setSunset(); else iv.setSunrise();
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // sun event icon 28dp
         col.addView(iv);
-        TextView tt=tv(isSunset?"Sunset":"Sunrise",15,Color.WHITE,3);
+        TextView tt=tv(isSunset?"Sunset":"Sunrise",15,HOME_PRI,2);
         tt.setGravity(Gravity.CENTER);
         col.addView(tt);
         return col;
@@ -5549,8 +5684,8 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,dp(68)));
         LinearLayout titleBox=new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        titleBox.addView(tv("Multi-day forecast",20,Color.WHITE,3));
-        TextView tapHint=tv("Tap a day for full-day detail",12,MUTED,1);
+        titleBox.addView(tv("Multi-day forecast",20,HOME_PRI,3));
+        TextView tapHint=tv("Tap a day for full-day detail",12,HOME_SEC,2);
         tapHint.setPadding(0,dp(2),0,0); titleBox.addView(tapHint);
         head.addView(titleBox,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -5608,12 +5743,20 @@ public class MainActivity extends Activity{
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
             col.setLayoutParams(new LinearLayout.LayoutParams(colW,ViewGroup.LayoutParams.WRAP_CONTENT));
-            TextView day=tv(dayLabel(o.optString("date",""),i),i==1?12:15,Color.WHITE,3);
+            // v4.74 fixed-height slots: Tomorrow never shifts
+            // its column; every row shares one baseline.
+            TextView day=tv(dayLabel(o.optString("date",""),i),15,HOME_PRI,2);
             day.setGravity(Gravity.CENTER); day.setSingleLine(true);
-            day.setEllipsize(TextUtils.TruncateAt.END);
+            day.setMaxLines(1);
+            day.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+            day.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(20)));
             col.addView(day);
-            TextView date=tv(dateLabel(o.optString("date","")),12,MUTED,1);
-            date.setGravity(Gravity.CENTER);
+            TextView date=tv(dateLabel(o.optString("date","")),12,HOME_SEC,2);
+            date.setGravity(Gravity.CENTER); date.setSingleLine(true);
+            date.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));
             col.addView(date);
             PremiumViews.IconView iv=new PremiumViews.IconView(this);
             // Today follows the real day/night now; future days are daytime.
@@ -5624,13 +5767,15 @@ public class MainActivity extends Activity{
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // daily icon 28dp
             col.addView(iv);
             String dc=shortCond(o.optInt("code",1));
-            if(dc.equals("Partly Cloudy"))dc="Partly";
-            if(dc.equals("Mostly Clear"))dc="Clear";
+            if(dc.equals("Partly Cloudy"))dc="P. Cloudy";
+            if(dc.equals("Mostly Clear"))dc="M. Clear";
             if(dc.equals("Thunderstorm"))dc="Storm";
             if(dc.equals("Freezing Rain"))dc="Frz. Rain";
-            TextView cond=tv(dc,12,MUTED,1);
+            TextView cond=tv(dc,12,HOME_SEC,2);
             cond.setGravity(Gravity.CENTER); cond.setSingleLine(true);
-            cond.setEllipsize(TextUtils.TruncateAt.END);
+            cond.setMaxLines(1); cond.setEllipsize(TextUtils.TruncateAt.END);
+            cond.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));
             col.addView(cond);
             PremiumViews.RangeBarView bar=new PremiumViews.RangeBarView(this);
             bar.set(o.optDouble("min",0),o.optDouble("max",0),wMin,wMax);
@@ -5641,9 +5786,9 @@ public class MainActivity extends Activity{
             LinearLayout loHi=new LinearLayout(this);
             loHi.setOrientation(LinearLayout.HORIZONTAL);
             loHi.setGravity(Gravity.CENTER);
-            TextView lo=tv(Math.round(o.optDouble("min",0))+"\u00B0",13,SUB,1);
+            TextView lo=tv(Math.round(o.optDouble("min",0))+"\u00B0",13,HOME_SEC,2);
             loHi.addView(lo);
-            TextView hi=tv("  "+Math.round(o.optDouble("max",0))+"\u00B0",14,Color.WHITE,3);
+            TextView hi=tv("  "+Math.round(o.optDouble("max",0))+"\u00B0",14,HOME_PRI,2);
             loHi.addView(hi);
             col.addView(loHi);
             final JSONObject dayObj=o; final int dayIdx=i;
@@ -5654,7 +5799,7 @@ public class MainActivity extends Activity{
             strip.addView(col);
         }
         hs.addView(strip);
-        c.addView(hs);
+        c.addView(fadeRight(hs)); // v4.74 smooth right fade
         return c;
     }
 
@@ -5933,47 +6078,63 @@ public class MainActivity extends Activity{
         return -1; // stale cached daily: no entry is really today
     }
     View sunCard(JSONArray daily,int isDay){
-        // Next sun event, truthfully: before sunrise -> today's sunrise;
-        // daytime -> today's sunset; after sunset -> TOMORROW's sunrise
-        // (never today's past sunrise). Arc = progress through the
-        // current day (sun) or night (moon) period.
+        // v4.74 dynamic solar state: daytime SUNSET hero,
+        // night NEXT SUNRISE hero with swapped endpoint
+        // labels, SemiBold hero, real countdown.
         int ti=todayIndex(daily);
         JSONObject today=ti>=0?daily.optJSONObject(ti):null;
         JSONObject tomorrow=ti>=0&&daily.length()>ti+1?daily.optJSONObject(ti+1):null;
+        JSONObject yesterday=ti>0?daily.optJSONObject(ti-1):null;
         if(today==null) return new View(this);
         String riseIso=today.optString("sunrise",""), setIso=today.optString("sunset","");
         long rise=parseIso(riseIso), set=parseIso(setIso), now=System.currentTimeMillis();
-        String title, bigIso; float frac; boolean day;
+        String title,bigIso,leftLabel,rightLabel; long bigMs; float frac; boolean day;
         if(now<rise){
-            title="Sunrise"; bigIso=riseIso; day=false;
-            long prevSet=set-24*3600*1000L;
+            title="NEXT SUNRISE"; bigIso=riseIso; bigMs=rise; day=false;
+            String prevSetIso=yesterday!=null?yesterday.optString("sunset",""):setIso;
+            long prevSet=yesterday!=null?parseIso(prevSetIso):set-24*3600*1000L;
             frac=rise>prevSet?(float)(now-prevSet)/(float)(rise-prevSet):0f;
+            leftLabel="Sunset "+fmtTime(prevSetIso);
+            rightLabel="Sunrise "+fmtTime(riseIso);
         }else if(now<set){
-            title="Sunset"; bigIso=setIso; day=true;
+            title="SUNSET"; bigIso=setIso; bigMs=set; day=true;
             frac=set>rise?(float)(now-rise)/(float)(set-rise):0f;
+            leftLabel="Sunrise "+fmtTime(riseIso);
+            rightLabel="Sunset "+fmtTime(setIso);
         }else{
-            title="Sunrise"; day=false;
+            title="NEXT SUNRISE"; day=false;
             String tRiseIso=tomorrow!=null?tomorrow.optString("sunrise",""):"";
             long tRise=parseIso(tRiseIso);
             bigIso=tRiseIso.length()>0?tRiseIso:riseIso;
-            frac=tRise>set?(float)(now-set)/(float)(tRise-set):0f;
+            bigMs=tRise>0?tRise:rise+24*3600*1000L;
+            frac=bigMs>set?(float)(now-set)/(float)(bigMs-set):0f;
+            leftLabel="Sunset "+fmtTime(setIso);
+            rightLabel="Sunrise "+fmtTime(bigIso);
         }
         LinearLayout c=card(); c.setBackground(glassCardBg());
-        c.addView(label(title));
-        TextView big=tv(fmtTime(bigIso),30,Color.WHITE,0);
+        LinearLayout.LayoutParams clp=(LinearLayout.LayoutParams)c.getLayoutParams();
+        clp.setMargins(0,dp(6),0,dp(32)); // 32dp bottom breathing room
+        c.setLayoutParams(clp);
+        TextView lab=tv(title,12,HOME_SEC,3); lab.setLetterSpacing(0.12f);
+        c.addView(lab);
+        TextView big=tv(fmtTime(bigIso),30,HOME_PRI,2); // SemiBold/Medium, never thin
         big.setPadding(0,dp(4),0,dp(2));
         c.addView(big);
+        long diffMin=Math.max(0,(bigMs-now)/60000L);
+        String count=diffMin>=60?"In "+(diffMin/60)+"h "+(diffMin%60)+"m"
+            :"In "+diffMin+"m";
+        c.addView(tv(count,13,HOME_SEC,2));
         PremiumViews.SunArcView arc=new PremiumViews.SunArcView(this);
-        arc.set(frac,day);
+        arc.set(Math.max(0f,Math.min(1f,frac)),day);
         arc.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(96)));
         c.addView(arc);
         LinearLayout times=new LinearLayout(this);
         times.setOrientation(LinearLayout.HORIZONTAL);
-        TextView a=tv("Sunrise "+fmtTime(riseIso),13,MUTED,1);
+        TextView a=tv(leftLabel,13,HOME_SEC,2);
         a.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         times.addView(a);
-        TextView b=tv("Sunset "+fmtTime(setIso),13,MUTED,1);
+        TextView b=tv(rightLabel,13,HOME_SEC,2);
         b.setGravity(Gravity.RIGHT);
         b.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         times.addView(b);

@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.73 Calendar icon nudged up 5dp in Multi-day header (asset unchanged, top margin 2dp to -3dp, ~11dp gap below card top border, rings clear, more breathing room above Tue, right alignment and DEC/day text size untouched); everything else exact.",
- "versionCode": 193,
- "versionName": "4.73"
+ "notes": "v4.74 Home flagship polish: flat neutral AMOLED cards #0A0A0A/#242424, #EDEDED/#949494/#6E6E6E text, tnum, freshness caption, hero Feels/H/L single condition pill, all-night icons, right fade, Tomorrow fixed alignment, AQI 6-segment coral only >=151, Beaufort/humidity/visibility/dew/gust cues, pressure pin + neutral cue, dynamic SUNSET/NEXT SUNRISE with countdown and swapped labels, 32dp bottom padding; locked 3D calendar icon untouched.",
+ "versionCode": 194,
+ "versionName": "4.74"
 }

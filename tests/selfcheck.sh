@@ -1251,7 +1251,7 @@ echo "PASS v4.69 calendar cross tick smaller present"
 for pat in 'v4.70 Calendar cross/tick bold a bit less' 'box*(tick?0.17f:0.11f)' 'float box=15.84f'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.70 cross/tick: $pat"; exit 1; }
 done
-for pat in 'v4.70 main page light glass card' 'GradientDrawable glassCardBg()' '0xFF212121,0xFF101010' 'v4.70 condition pill glass' 'pill.setBackground(pillGlassBg(emerg))' 'emergPillTv.setBackground(pillGlassBg(ge))' 'mainGlass(detailCard("AQI"' 'c.setBackground(glassCardBg())'; do
+for pat in 'v4.74 Home flagship' 'GradientDrawable glassCardBg()' '0xFF0A0A0A' 'v4.74 condition pill' 'pill.setBackground(pillGlassBg(emerg))' 'emergPillTv.setBackground(pillGlassBg(ge))' 'homeDetailCard("AQI"' 'c.setBackground(glassCardBg())'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.70 main glass: $pat"; exit 1; }
 done
 echo "PASS v4.70 cross tick bold less main glass present"
@@ -1279,5 +1279,15 @@ for pat in 'v4.73 icon nudged up 5dp' 'head.setClipChildren(false)' 'c.setClipTo
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.73 icon nudge: $pat"; exit 1; }
 done
 echo "PASS v4.73 calendar icon nudged up present"
+
+# v4.74 Home flagship polish (locked calendar icon untouched)
+for pat in 'HOME_PRI=0xFFEDEDED' 'HOME_SEC=0xFF949494' 'HOME_DIM=0xFF6E6E6E' 'HOME_CORAL=0xFFE05B5B' 'setFontFeatureSettings("tnum")' 'Updated just now' 'Feels ' 'fadeRight(hs)' 'P. Cloudy' 'setAutoSizeTextTypeUniformWithConfiguration' 'beaufort(windKmh)' 'humidityCue' 'visibilityCue' 'dewCue' 'pressureCue(pressure)' 'aqi>=151?HOME_CORAL' 'NEXT SUNRISE' 'dp(32)' 'setHomeNight(true)' 'setHeroNight(true)' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.74 home: $pat"; exit 1; }
+done
+for pat in 'setHeroNight' 'setHomeNight' 'crisp pin dot at exact current hPa'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.74 premium: $pat"; exit 1; }
+done
+if grep -qF '0xFF212121,0xFF101010' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.74 glossy gradient back"; exit 1; fi
+echo "PASS v4.74 home flagship polish present"
 
 echo ALL_SELFCHECKS_OK
