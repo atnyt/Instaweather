@@ -11,6 +11,8 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.56 Calendar pure circle fix: square cell measured from
+// actual column width, glass paint reset every draw (stable).
 // v4.55 Calendar glass + pure circle: today circle drawn as an
 // exact equal-diameter glass circle (never stretched by the cell),
 // light glass on the Year/Month/Week/Day tabs and agenda card,
@@ -81,6 +83,11 @@ public class CalendarActivity extends Activity{
             this.stroke=stroke; this.strokeW=strokeW;
         }
         public void draw(Canvas c){
+            // v4.56 stable glass: reset paint every draw -- the
+            // stroke/highlight alpha must never leak into the
+            // next redraw and fade the glass away
+            paint.reset(); paint.setAntiAlias(true);
+            paint.setAlpha(255);
             Rect b=getBounds();
             float d=Math.min(b.width(),b.height());
             float cx=b.exactCenterX(), cy=b.exactCenterY(), r=d/2f;
@@ -372,6 +379,14 @@ public class CalendarActivity extends Activity{
         int lead=first.get(Calendar.DAY_OF_WEEK)-1;
         int dim=cursor.getActualMaximum(Calendar.DAY_OF_MONTH);
         int cells=((lead+dim+6)/7)*7;
+        // v4.56 exact square: circle side = actual column width
+        // (screen - root padding 32 - week gutter 20, over 7),
+        // capped at 50dp, same value for width AND height, so
+        // the cell can never clamp one side and stretch the other
+        float widthDp=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int circleDp=Math.max(40,Math.min(50,
+            (int)Math.floor((widthDp-32-20)/7f)));
         for(int r=0;r<cells/7;r++){
             LinearLayout rw=row();
             Calendar wkCal=(Calendar)first.clone();
@@ -394,7 +409,7 @@ public class CalendarActivity extends Activity{
                 cell.setPadding(0,dp(3),0,dp(3));
                 LinearLayout inner=col();
                 inner.setGravity(Gravity.CENTER_HORIZONTAL);
-                inner.setPadding(0,dp(3),0,dp(2));
+                inner.setPadding(0,dp(2),0,dp(1));
                 // v4.55 pure full circle: GlassCircle diameter is
                 // exactly min(width,height) -- never stretched.
                 // today+holiday: dark premium grey glass, white number;
@@ -428,7 +443,7 @@ public class CalendarActivity extends Activity{
                 if(evn>3) dots.addView(tv("+",8,tod?(hol!=null?WHITE:BLACK):WHITE,3));
                 if(dots.getChildCount()==0) dots.addView(tv(" ",6,DIM,1));
                 inner.addView(dots);
-                cell.addView(inner,new LinearLayout.LayoutParams(dp(50),dp(50)));
+                cell.addView(inner,new LinearLayout.LayoutParams(dp(circleDp),dp(circleDp)));
                 cell.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){
                         selected=(Calendar)day.clone();

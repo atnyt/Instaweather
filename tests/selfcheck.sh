@@ -1147,4 +1147,11 @@ for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.heig
 done
 echo "PASS v4.55 calendar glass present"
 
+# Calendar pure circle v4.56: exact square from column width,
+# glass paint reset every draw (stable, never fades).
+for pat in 'v4.56 Calendar pure circle' 'paint.reset(); paint.setAntiAlias(true);' 'int circleDp=Math.max(40,Math.min(50,' 'dp(circleDp),dp(circleDp)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.56 pure circle: $pat"; exit 1; }
+done
+echo "PASS v4.56 calendar pure circle present"
+
 echo ALL_SELFCHECKS_OK
