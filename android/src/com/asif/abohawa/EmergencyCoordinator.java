@@ -64,6 +64,11 @@ public class EmergencyCoordinator {
             Context app = ctx.getApplicationContext();
             SharedPreferences pr = prefs(app);
             long now = System.currentTimeMillis();
+            // Empty id gets a unique synthetic id: an empty
+            // stored id broke ack matching and the sound
+            // deadline (deadlineAppliesPure needs a real id).
+            if (alertId == null || alertId.length() == 0)
+                alertId = "sev3-" + now;
             String existing = pr.getString("emergAlertId", "");
             long until = pr.getLong("emergWindowUntil", 0);
             if (!shouldRenew(existing, alertId, until, now)) {
@@ -185,15 +190,22 @@ public class EmergencyCoordinator {
 
     // v3.77 Emergency test OFF: window clear shudhu test ID
     // mille, asol emergency window chhowa hobe na.
-    public static void clearIfTest(Context ctx, String testId) {
+    public static synchronized void clearIfTest(Context ctx, String testId) {
         try {
             SharedPreferences pr = prefs(ctx);
             if (testId != null && testId.length() > 0
-                    && testId.equals(pr.getString("emergAlertId","")))
+                    && testId.equals(pr.getString("emergAlertId",""))) {
+                // Stop the test sound too: clearing only the
+                // window left the sev3 loop playing.
+                try {
+                    if (!DirectSound.stopIfOwner(testId))
+                        DirectSound.stopSev3Loop();
+                } catch (Exception ignored) {}
                 pr.edit().putLong("emergWindowUntil", 0)
                     .putLong("emergSoundUntil", 0)
                     .putBoolean("emergAcked", true)
                     .putString("emergAckHow", "test-off").apply();
+            }
         } catch (Exception ignored) {}
     }
 
@@ -226,11 +238,25 @@ public class EmergencyCoordinator {
             int max = am != null ? am.getStreamMaxVolume(
                 AudioManager.STREAM_ALARM) : -1;
             String fname = filter==1?"off":filter==2?"priority-only":filter==3?"total-silence":filter==4?"alarms-only":"unknown";
-            String verdict = filter==3 ? "sev3 sound may be blocked (total silence)"
-                : (vol==0 && !minVolumeEnabled(app)) ? "sev3 silent (alarm volume 0, min volume OFF - your choice)"
-                : "sev3 sound will play at your alarm volume";
+            String verdict;
+            if (filter == 3)
+                verdict = "sev3 sound may be blocked (total silence)";
+            else if (vol == 0 && !minVolumeEnabled(app))
+                verdict = "sev3 silent (alarm volume 0, min volume OFF - your choice)";
+            else if (filter == 2 && !bypass)
+                verdict = "priority-only without channel bypass: "
+                    + "notification may stay silent/hidden; direct "
+                    + "sev3 sound uses alarm volume, grant DND "
+                    + "policy access + bypass for full popup";
+            else if (filter == 2 || filter == 4)
+                verdict = "sev3 sound will play at your alarm volume"
+                    + (bypass ? " (channel bypasses DND)" : " (alarms allowed)");
+            else if (filter == 1)
+                verdict = "sev3 sound will play at your alarm volume";
+            else
+                verdict = "unknown filter - sev3 sound not guaranteed";
             return "DND: " + fname + " - " + verdict + "\nDND detail: "
-                + ", policy access " + (policy ? "GRANTED" : "not granted")
+                + "policy access " + (policy ? "GRANTED" : "not granted")
                 + ", emergency channel bypass "
                 + (bypass ? "yes" : "no")
                 + "\nAlarm volume: " + vol + "/" + max
@@ -264,7 +290,10 @@ public class EmergencyCoordinator {
                 sb.append("Emergency window: off (normal)");
             }
             long hb = pr.getLong("listenerHeartbeatAt", 0);
-            if (heartbeatStalePure(hb, now))
+            if (hb <= 0)
+                sb.append("\nWARNING: listener heartbeat none"
+                    + " yet (never beaten) - listener grant check koro");
+            else if (heartbeatStalePure(hb, now))
                 sb.append("\nWARNING: listener heartbeat stale ")
                   .append((now - hb) / 1000)
                   .append("s - listener grant check koro");

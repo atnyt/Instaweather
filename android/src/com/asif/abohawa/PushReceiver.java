@@ -880,8 +880,8 @@ public class PushReceiver extends BroadcastReceiver {
                     cTitle == null || cTitle.length() == 0
                         ? "Calendar" : cTitle,
                     cBody == null ? "" : cBody,
-                    740000 + Math.abs((eventKey == null ? ""
-                        : eventKey).hashCode() % 9000), 2);
+                    740000 + ((eventKey == null ? ""
+                        : eventKey).hashCode() & Integer.MAX_VALUE) % 90000, 2);
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -974,10 +974,10 @@ public class PushReceiver extends BroadcastReceiver {
                     if (title == null || title.length() == 0)
                         title = "Instaweather";
                     if (body == null) body = "";
-                    int nid = 6000 + (controlId != null
+                    int nid = 300000 + (controlId != null
                         && controlId.length() > 0
-                        ? Math.abs(controlId.hashCode() % 900)
-                        : (int) (now % 900));
+                        ? (controlId.hashCode() & Integer.MAX_VALUE) % 90000
+                        : (int) (now % 90000));
                     // Mark control seen ONLY after confirmed
                     // delivery (main-thread notify is async and
                     // returns false until then); a failed notify
@@ -1205,7 +1205,7 @@ public class PushReceiver extends BroadcastReceiver {
         return idSetSeen(pr.getString("trayAlertIds", ""),
             alertId, now, TRAY_DEDUPE_MS);
     }
-    static void recordTrayAlert(Context ctx, String alertId,
+    static synchronized void recordTrayAlert(Context ctx, String alertId,
             long now) {
         if (alertId == null || alertId.length() == 0) return;
         SharedPreferences pr = prefs(ctx);
@@ -1217,10 +1217,10 @@ public class PushReceiver extends BroadcastReceiver {
         pr.edit()
             .putString("trayAlertIds", idSetAdd(
                 pr.getString("trayAlertIds", ""), alertId, now,
-                TRAY_DEDUPE_MS, 12))
+                TRAY_DEDUPE_MS, 64))
             .putString("serverAlertIds", idSetAdd(
                 pr.getString("serverAlertIds", ""), alertId, now,
-                ALERT_ID_DEDUPE_MS, 12))
+                ALERT_ID_DEDUPE_MS, 64))
             .commit();
     }
 
@@ -1257,7 +1257,7 @@ public class PushReceiver extends BroadcastReceiver {
         int kept = 1;
         for (String e : (all == null ? "" : all).split(";")) {
             String[] f = e.split("@");
-            if (f.length != 3 || kept >= 12) continue;
+            if (f.length != 3 || kept >= 64) continue;
             if (f[0].equals(encId(tag))
                     && f[1].equals(String.valueOf(nid))) continue;
             try {
@@ -1269,7 +1269,7 @@ public class PushReceiver extends BroadcastReceiver {
         }
         return sb.toString();
     }
-    static void recordOwnNotif(Context ctx, String tag, int nid) {
+    static synchronized void recordOwnNotif(Context ctx, String tag, int nid) {
         if (tag == null || tag.length() == 0) return;
         try {
             SharedPreferences pr = prefs(ctx);
@@ -1293,7 +1293,7 @@ public class PushReceiver extends BroadcastReceiver {
     // Records EVERY bundle key (not only the first) plus the
     // eventId, so a local check minutes later suppresses each
     // covered key and the same event never sounds twice.
-    static void recordServerAlert(Context ctx, String alertId,
+    static synchronized void recordServerAlert(Context ctx, String alertId,
             String serverType, String bundleKeys, String eventId,
             long now, boolean delivered) {
         SharedPreferences.Editor ed = prefs(ctx).edit();
@@ -1305,7 +1305,7 @@ public class PushReceiver extends BroadcastReceiver {
                 int kept = 1;
                 for (String e : prefs(ctx).getString("serverAlertIds", "").split(";")) {
                     int at = e.lastIndexOf('@');
-                    if (at <= 0 || kept >= 12) continue;
+                    if (at <= 0 || kept >= 64) continue;
                     if (e.substring(0, at).equals(encId(alertId))) continue;
                     try {
                         long ts = Long.parseLong(e.substring(at + 1));
@@ -1332,7 +1332,7 @@ public class PushReceiver extends BroadcastReceiver {
         if (delivered && eventId != null && eventId.length() > 0) {
             ed.putString("serverEventIds", eventSetAdd(
                 prefs(ctx).getString("serverEventIds", ""),
-                eventId, now, 24));
+                eventId, now, 64));
             ed.putString("serverEventId", eventId);
         }
         ed.commit();

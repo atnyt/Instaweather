@@ -791,9 +791,10 @@ public class PendingAlerts {
                 a.put("eventId", eventId == null ? "" : eventId);
                 a.put("title", title); a.put("body", body);
                 a.put("sev", sev);
-                a.put("nid", 5000 + (alertId != null
+                a.put("nid", 200000 + (alertId != null
                     && alertId.length() > 0
-                    ? Math.abs(alertId.hashCode() % 4000) : 1098));
+                    ? (alertId.hashCode() & Integer.MAX_VALUE) % 90000
+                    : 1098));
                 a.put("createdAt", createdAt);
                 a.put("queuedAt", now);
                 a.put("hold", hold && sev < 3);
@@ -842,12 +843,15 @@ public class PendingAlerts {
         } catch (Exception ignored) {}
     }
 
-    // Local queue show. SHOW_LOCK + commit-before-show:
-    // eligible entries are removed from prefs BEFORE notify,
-    // so parallel paths (push/prefetch/screen-on) can never
-    // buzz the same alertId twice. Ack only after delivered;
-    // undelivered entries are re-queued (hold released) and
-    // the server copy stays unacked. Held sev1/2 entries wait
+    // Local queue show. SHOW_LOCK serialises parallel paths
+    // (push/prefetch/screen-on) so the same alertId never
+    // buzzes twice in-process. Entries STAY in prefs until
+    // delivery is confirmed, then are removed one by one:
+    // removing the whole claim before showing lost every
+    // not-yet-shown alert on process death / exception.
+    // Ack only after delivered; undelivered entries stay
+    // queued (hold released), server copy stays unacked.
+    // Held sev1/2 entries wait
     // for screen-on (or MAX_HOLD) unless screenOn is true.
     // No 2-arg flushLocal: screenOn must always be explicit,
     // or screen-off sound OFF could be bypassed by a default.
@@ -876,7 +880,7 @@ public class PendingAlerts {
                     ed.putLong("proofPendingThunderAt", now);
                 String ev = PushReceiver.eventIdFor(key, now);
                 localEvents = PushReceiver.eventSetAdd(
-                    localEvents, ev, now, 24);
+                    localEvents, ev, now, 64);
                 Outage.journalAdd(app, "alert", key, ksev, ev,
                     a.optString("body", ""));
             }
@@ -889,6 +893,36 @@ public class PendingAlerts {
                   a.optLong("queuedAt", now))
               .putLong("lastAlertShownAt", now)
               .apply();
+        } catch (Exception ignored) {}
+    }
+    static boolean samePendingEntry(JSONObject x, JSONObject a) {
+        if (x == null || a == null) return false;
+        String xid = x.optString("alertId", "");
+        String aid = a.optString("alertId", "");
+        if (xid.length() > 0 || aid.length() > 0)
+            return xid.equals(aid);
+        return x.optLong("createdAt", 0) == a.optLong("createdAt", 0)
+            && x.optString("title", "").equals(a.optString("title", ""))
+            && x.optString("body", "").equals(a.optString("body", ""));
+    }
+    // Caller holds SHOW_LOCK.
+    static void removePendingEntry(Context app, JSONObject a) {
+        try {
+            SharedPreferences pr = prefs(app);
+            JSONArray arr = new JSONArray(
+                pr.getString("localPending", "[]"));
+            JSONArray keep = new JSONArray();
+            boolean removed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject x = arr.optJSONObject(i);
+                if (x == null) continue;
+                if (!removed && samePendingEntry(x, a)) {
+                    removed = true; continue;
+                }
+                keep.put(x);
+            }
+            pr.edit().putString("localPending", keep.toString())
+                .commit();
         } catch (Exception ignored) {}
     }
     static int flushLocal(Context app, long now, boolean screenOn) {
@@ -942,9 +976,10 @@ screenOffSoundOn(app))) claim.add(a);
                     return 0;
                 }
                 // v4.54: normal weather collapses to the
-                // latest only — older normal weather rows in
-                // this flush are acked and dropped, never
-                // shown. Emergency/calendar/moon untouched.
+                // latest only. Older rows are acked/dropped
+                // only AFTER the latest is confirmed shown;
+                // if it fails they stay queued, never lost.
+                // Emergency/calendar/moon untouched.
                 long latestNormalAt=-1;
                 for (JSONObject a : claim) {
                     if (WeatherEngine.isNormalWeather(
@@ -953,6 +988,8 @@ screenOffSoundOn(app))) claim.add(a);
                         latestNormalAt = Math.max(latestNormalAt,
                             a.optLong("createdAt", 0));
                 }
+                java.util.List<JSONObject> collapsed =
+                    new java.util.ArrayList<>();
                 if (latestNormalAt >= 0) {
                     java.util.List<JSONObject> keptClaim =
                         new java.util.ArrayList<>();
@@ -962,29 +999,49 @@ screenOffSoundOn(app))) claim.add(a);
                                 a.optInt("sev", 1))
                                 && a.optLong("createdAt", 0)
                                     < latestNormalAt) {
-                            String oldId = a.optString("alertId", "");
-                            if (oldId.length() > 0)
-                                ackAlertAsync(app, oldId);
+                            collapsed.add(a);
                             continue;
                         }
                         keptClaim.add(a);
                     }
                     claim = keptClaim;
                 }
-                // Commit before show.
+                // Claim stays in prefs until each delivery is
+                // confirmed (see header note).
+                JSONArray stillQueued = new JSONArray();
+                for (int i = 0; i < keep.length(); i++)
+                    stillQueued.put(keep.optJSONObject(i));
+                for (JSONObject a : claim) stillQueued.put(a);
+                for (JSONObject a : collapsed) stillQueued.put(a);
                 pr.edit().putString("localPending",
-                    keep.toString()).commit();
-                JSONArray requeue = new JSONArray();
+                    stillQueued.toString()).commit();
+                boolean normalDelivered = false;
                 for (JSONObject a : claim) {
                     int sev = a.optInt("sev", 1);
                     String alertId = a.optString("alertId", "");
-                    boolean delivered = WeatherEngine.notifyAlertSev(
-                        app, a.optString("title", "Instaweather"),
-                        a.optString("body", ""),
-                        a.optInt("nid", 1098), sev, alertId, null,
-                        a.optLong("createdAt", 0));
-                    if (delivered) {
+                    boolean delivered = false;
+                    try {
+                        delivered = WeatherEngine.notifyAlertSev(
+                            app, a.optString("title", "Instaweather"),
+                            a.optString("body", ""),
+                            a.optInt("nid", 1098), sev, alertId, null,
+                            a.optLong("createdAt", 0));
+                    } catch (Exception ignored) {
+                        delivered = false; // stays queued below
+                    }
+                    boolean hashConfirmed = !delivered
+                        && WeatherEngine.notifyHashSeen(
+                            prefs(app), WeatherEngine.alertHashFor(
+                                a.optString("title", ""),
+                                a.optString("body", ""), alertId),
+                            System.currentTimeMillis(), sev);
+                    if (delivered || hashConfirmed) {
+                        // Confirmed: remove first, then ack.
+                        removePendingEntry(app, a);
                         shown++;
+                        if (WeatherEngine.isNormalWeather(
+                                a.optString("title", ""), sev))
+                            normalDelivered = true;
                         recordAlertShown(app,
                             a.optString("body", ""),
                             a.optLong("createdAt", 0),
@@ -999,41 +1056,29 @@ screenOffSoundOn(app))) claim.add(a);
                                 a.optString("eventId", ""), now, true);
                             ackAlertAsync(app, alertId);
                         }
-                    } else if (WeatherEngine.notifyHashSeen(
-                            prefs(app), WeatherEngine.alertHash(
-                                a.optString("title", ""),
-                                a.optString("body", "")),
-                            System.currentTimeMillis(), sev)) {
-                        // Async main-thread delivery already
-                        // confirmed (hash claimed): ack, no requeue.
-                        shown++;
-                        recordAlertShown(app,
-                            a.optString("body", ""),
-                            a.optLong("createdAt", 0),
-                            a.optLong("queuedAt", 0), now);
-                        burnLocalDedupe(app, a, now);
-                        if (alertId.length() > 0) {
-                            PushReceiver.recordServerAlert(app,
-                                alertId, a.optString("key", "alert"),
-                                a.optString("keys", ""),
-                                a.optString("eventId", ""), now, true);
-                            ackAlertAsync(app, alertId);
-                        }
                     } else {
-                        try { a.put("hold", false); }
-                        catch (Exception ignored) {}
-                        requeue.put(a);
+                        // Undelivered: stays in prefs, hold off.
+                        try {
+                            a.put("hold", false);
+                            JSONArray cur = new JSONArray(
+                                pr.getString("localPending", "[]"));
+                            for (int i = 0; i < cur.length(); i++) {
+                                JSONObject x = cur.optJSONObject(i);
+                                if (samePendingEntry(x, a))
+                                    x.put("hold", false);
+                            }
+                            pr.edit().putString("localPending",
+                                cur.toString()).commit();
+                        } catch (Exception ignored) {}
                     }
                 }
-                if (requeue.length() > 0) {
-                    JSONArray cur;
-                    try { cur = new JSONArray(
-                        pr.getString("localPending", "[]")); }
-                    catch (Exception e) { cur = new JSONArray(); }
-                    for (int i = 0; i < requeue.length(); i++)
-                        cur.put(requeue.optJSONObject(i));
-                    pr.edit().putString("localPending",
-                        cur.toString()).apply();
+                if (normalDelivered) {
+                    for (JSONObject a : collapsed) {
+                        removePendingEntry(app, a);
+                        String oldId = a.optString("alertId", "");
+                        if (oldId.length() > 0)
+                            ackAlertAsync(app, oldId);
+                    }
                 }
             } catch (Exception ignored) {}
             return shown;

@@ -95,7 +95,7 @@ public class SecretStore {
                     // Keystore key invalidated etc: keep the
                     // ciphertext (may recover), report missing
                     // so the user can re-save in Safe.
-                    pr.edit().putString("secretStoreError",
+                    pr.edit().putString(errorKey(name),
                         e.getClass().getSimpleName()).apply();
                     return "";
                 }
@@ -106,10 +106,10 @@ public class SecretStore {
             try {
                 String migrated = encrypt(plain);
                 pr.edit().putString(name + "_enc", migrated)
-                    .remove(name).remove("secretStoreError")
+                    .remove(name).remove(errorKey(name))
                     .commit();
             } catch (Exception e) {
-                pr.edit().putString("secretStoreError",
+                pr.edit().putString(errorKey(name),
                     e.getClass().getSimpleName()).apply();
                 // Keep working with the existing value rather
                 // than silently losing the user's key.
@@ -133,20 +133,29 @@ public class SecretStore {
             try {
                 String enc = encrypt(value);
                 return pr.edit().putString(name + "_enc", enc)
-                    .remove(name).remove("secretStoreError")
+                    .remove(name).remove(errorKey(name))
                     .commit();
             } catch (Exception e) {
-                pr.edit().putString("secretStoreError",
+                pr.edit().putString(errorKey(name),
                     e.getClass().getSimpleName()).apply();
                 return false;
             }
         } catch (Exception e) { return false; }
     }
 
+    // Per-secret error key: one secret's success must not
+    // clear another secret's recorded failure.
+    static String errorKey(String name) {
+        return "secretStoreError_" + name;
+    }
+
     public static synchronized void remove(SharedPreferences pr,
             String name) {
         try {
-            pr.edit().remove(name).remove(name + "_enc").apply();
+            // Commit: a removed secret must not resurrect
+            // after process death.
+            pr.edit().remove(name).remove(name + "_enc")
+                .remove(errorKey(name)).commit();
         } catch (Exception ignored) {}
     }
 
@@ -157,7 +166,26 @@ public class SecretStore {
     // Last Keystore failure, for Safe status lines. Empty
     // when the last encrypt/decrypt/migrate succeeded.
     public static String statusError(SharedPreferences pr) {
+        return statusError(pr, null);
+    }
+    // name != null: that secret's error only. Null: first
+    // per-secret error found (legacy single key included).
+    public static String statusError(SharedPreferences pr,
+            String name) {
         try {
+            if (name != null) {
+                String e = pr.getString(errorKey(name), "");
+                return e == null ? "" : e;
+            }
+            for (java.util.Map.Entry<String, ?> en
+                    : pr.getAll().entrySet()) {
+                if (en.getKey().startsWith("secretStoreError_")
+                        && en.getValue() instanceof String
+                        && ((String) en.getValue()).length() > 0)
+                    return en.getKey().substring(
+                        "secretStoreError_".length())
+                        + ": " + en.getValue();
+            }
             String e = pr.getString("secretStoreError", "");
             return e == null ? "" : e;
         } catch (Exception e) { return ""; }

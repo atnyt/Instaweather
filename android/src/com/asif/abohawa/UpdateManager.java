@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=210;
-    static final String SELF_NAME="4.90";
+    static final int SELF_CODE=211;
+    static final String SELF_NAME="4.91";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -120,6 +120,10 @@ public class UpdateManager {
         SharedPreferences pr=p(ctx);
         long now=System.currentTimeMillis();
         if(!force && now-pr.getLong("lastUpdateCheck",0)<CHECK_INTERVAL) return "skip";
+        // Error backoff: a failed check must not refire 4 mirror
+        // requests on every resume/alarm. Exponential 5m..6h,
+        // cleared on success; force (manual/installer) bypasses.
+        if(!force && now<pr.getLong("updateNextCheckAt",0)) return "skip";
         pr.edit().putLong("lastUpdateAttempt",now).apply();
         try{
             // Take the HIGHEST versionCode across all sources: a stale
@@ -167,7 +171,8 @@ public class UpdateManager {
             }
             if(j==null) throw last!=null?last:new Exception("no server answered");
             int code=j.getInt("versionCode");
-            pr.edit().putLong("lastUpdateCheck",now).apply();
+            pr.edit().putLong("lastUpdateCheck",now)
+                .remove("updateErrorCount").remove("updateNextCheckAt").apply();
             // Monotonic pending: a stale mirror must never downgrade the
             // banner (e.g. v2.6 shown while v2.7 was already known).
             int prevPending=pr.getInt("pendingCode",0);
@@ -203,7 +208,15 @@ public class UpdateManager {
                 pr.edit().remove("notifiedUpdateCode").apply();
             lastError="";
             return "latest";
-        }catch(Exception e){ lastError=e.getClass().getSimpleName()+": "+e.getMessage(); return "error"; }
+        }catch(Exception e){
+            lastError=e.getClass().getSimpleName()+": "+e.getMessage();
+            int fails=pr.getInt("updateErrorCount",0)+1;
+            long delay=Math.min(CHECK_INTERVAL,
+                5*60*1000L<<Math.min(6,fails-1));
+            pr.edit().putInt("updateErrorCount",fails)
+                .putLong("updateNextCheckAt",now+delay).apply();
+            return "error";
+        }
     }
     public static boolean hasPending(Context ctx){
         clearStalePending(ctx);

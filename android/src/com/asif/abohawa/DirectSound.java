@@ -41,6 +41,13 @@ public class DirectSound {
     // COPY_LOCK serialises chosen-copy file work only.
     private static final Object COPY_LOCK=new Object();
     private static final Object TONE_LOCK=new Object();
+    // Deferred sev1/2: a normal alert arriving while another
+    // sound plays/prepares used to return "played" and stay
+    // silent on the silent channel. Latest one is queued and
+    // played when playback frees up (bounded wait).
+    private static int deferredSev=0;
+    private static String deferredOwner="";
+    private static long deferredGen=0;
     private static int pendingSev=0;
     private static String pendingOwner="";
     private static boolean pendingPaused=false;
@@ -80,6 +87,44 @@ public class DirectSound {
             } else emergWakeLock=null;
         }catch(Exception ignored){ emergWakeLock=null; }
     }
+    // Caller holds the class lock. Queue latest sev1/2 only.
+    static void deferLocked(final Context app,int sev,String owner){
+        deferredSev=sev;
+        deferredOwner=owner==null?"":owner;
+        final long gen=++deferredGen;
+        final int fSev=sev; final String fOwner=deferredOwner;
+        Thread t=new Thread(new Runnable(){public void run(){
+            long deadline=System.currentTimeMillis()+180*1000L;
+            while(System.currentTimeMillis()<deadline){
+                try{ Thread.sleep(400); }
+                catch(InterruptedException e){ return; }
+                synchronized(DirectSound.class){
+                    if(gen!=deferredGen) return; // superseded
+                    boolean busy=pendingSev!=0
+                        ||(player!=null&&(player.isPlaying()||paused));
+                    if(busy) continue;
+                    deferredSev=0; deferredOwner="";
+                }
+                play(app,fSev,fOwner);
+                return;
+            }
+            synchronized(DirectSound.class){
+                if(gen==deferredGen){
+                    deferredSev=0; deferredOwner="";
+                    try{ record(app,fSev,"deferred-expired",-1,
+                        System.currentTimeMillis(),""); }
+                    catch(Exception ignored){}
+                }
+            }
+        }});
+        t.setDaemon(true); t.start();
+    }
+    static void cancelDeferredLocked(String owner){
+        if(owner!=null&&owner.length()>0
+                &&owner.equals(deferredOwner)){
+            deferredGen++; deferredSev=0; deferredOwner="";
+        }
+    }
     public static synchronized String currentOwner(){
         return player!=null?playingOwner:"";
     }
@@ -108,6 +153,7 @@ public class DirectSound {
     }
     public static synchronized boolean stopIfOwner(String owner){
         if(owner==null||owner.length()==0) return false;
+        cancelDeferredLocked(owner);
         boolean did=false;
         if(pendingSev!=0&&owner.equals(pendingOwner)){
             cancelPendingLocked(); did=true;
@@ -245,7 +291,12 @@ public class DirectSound {
                 }
                 // Paused sev3 also protected from sev2 (review).
                 if(!shouldInterrupt(playingSev,sev)){
-                    record(app,playingSev,
+                    if(sev<3){
+                        deferLocked(app,sev,owner);
+                        record(app,sev,"deferred-sev"+sev
+                            +"-behind-sev"+playingSev,vol,t0,
+                            playingSource);
+                    }else record(app,playingSev,
                         "already-playing-sev"+playingSev,
                         audioMgr!=null?audioMgr.getStreamVolume(
                             directStream(playingSev)):-1,t0,
@@ -258,8 +309,23 @@ public class DirectSound {
                 // only until the failure path below.
             }
             if(pendingBlocksPure(pendingSev,sev)){
-                record(app,pendingSev,
+                if(sev<3){
+                    deferLocked(app,sev,owner);
+                    record(app,sev,"deferred-sev"+sev
+                        +"-behind-preparing-sev"+pendingSev,vol,t0,
+                        playingSource);
+                }else record(app,pendingSev,
                     "already-preparing-sev"+pendingSev,vol,t0,
+                    playingSource);
+                return true;
+            }
+            if(sev<3&&pendingSev!=0&&pendingSev<3
+                    &&!(owner!=null&&owner.equals(pendingOwner))){
+                // A sev1/2 is already preparing: queue behind
+                // it instead of superseding (which lost it).
+                deferLocked(app,sev,owner);
+                record(app,sev,"deferred-sev"+sev
+                    +"-behind-preparing-sev"+pendingSev,vol,t0,
                     playingSource);
                 return true;
             }
@@ -989,6 +1055,7 @@ public class DirectSound {
     // v3.80 last play details history thake, screenshot-e
     // karon bojha jay; stop-e muche fela hoy na.
     public static synchronized void stopAndReset(Context ctx){
+        deferredGen++; deferredSev=0; deferredOwner="";
         cancelPendingLocked();
         stopLocked();
         try{

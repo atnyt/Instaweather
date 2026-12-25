@@ -684,7 +684,12 @@ public class ListenerProbeService extends NotificationListenerService {
             .append(", ").append(pr.getString("prefetchResult", ""));
         long hbAge = hb > 0
             ? (System.currentTimeMillis() - hb) / 1000 : -1;
-        if (EmergencyCoordinator.heartbeatStalePure(hb,
+        if (hb <= 0)
+            sb.append("\nWARNING: listener heartbeat none yet"
+                + " (never beaten), self-heal rebind cholche (")
+              .append(pr.getLong("listenerRebindCount", 0))
+              .append(" tries). Grant ON ache kina dekho.");
+        else if (EmergencyCoordinator.heartbeatStalePure(hb,
                 System.currentTimeMillis()))
             sb.append("\nWARNING: listener heartbeat stale ")
               .append(hbAge)

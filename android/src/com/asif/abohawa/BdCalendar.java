@@ -128,6 +128,20 @@ public class BdCalendar{
     public static boolean moonDependent(String name){
         return name!=null&&name.trim().endsWith("*");
     }
+    // Display name: moon-dependent marker is data, not display
+    // (footnote removed), so strip a trailing " *" everywhere shown.
+    public static String displayHoliday(String name){
+        if(name==null) return "";
+        String n=name.trim();
+        if(n.endsWith("*")) n=n.substring(0,n.length()-1).trim();
+        return n;
+    }
+    public static boolean isRegional(Calendar c,String name){
+        if(name!=null&&(name.contains("Hill Districts only")
+                ||name.contains("Chaitra Sankranti"))) return true;
+        return c!=null&&c.get(Calendar.MONTH)==Calendar.APRIL
+            &&c.get(Calendar.DAY_OF_MONTH)==13;
+    }
     public static String holiday(Calendar c){
         return HOLIDAYS.get(String.format(Locale.ENGLISH,"%04d-%02d-%02d",
             c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH)));
@@ -147,11 +161,140 @@ public class BdCalendar{
     }
 
     // ---- events (local store; backup/restore = own local sync) ----
+    // Corrupt store is quarantined verbatim (never silently
+    // dropped) and sync is paused until a restore/server set
+    // replaces it, so an empty/corrupt local set can never
+    // overwrite the server backup.
+    static void quarantine(Context ctx,String raw){
+        if(raw==null||raw.length()==0||"[]".equals(raw)) return;
+        SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+        if(raw.equals(pr.getString("eventsQuarantine",""))) return;
+        pr.edit().putString("eventsQuarantine",raw)
+            .putLong("eventsQuarantineAt",System.currentTimeMillis())
+            .putBoolean("eventsQuarantined",true).apply();
+    }
+    public static boolean eventsQuarantined(Context ctx){
+        return ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+            .getBoolean("eventsQuarantined",false);
+    }
+    public static void clearQuarantine(Context ctx){
+        ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .putBoolean("eventsQuarantined",false).apply();
+    }
     public static JSONArray events(Context ctx){
-        try{ return new JSONArray(ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-            .getString("events","[]")); }catch(Exception e){ return new JSONArray(); }
+        SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+        String raw=pr.getString("events","[]");
+        try{
+            JSONArray a=new JSONArray(raw); JSONArray out=new JSONArray();
+            boolean bad=false;
+            for(int i=0;i<a.length();i++){
+                JSONObject e=a.optJSONObject(i);
+                if(e==null) bad=true; else out.put(e);
+            }
+            if(bad) quarantine(ctx,raw);
+            return out;
+        }catch(Exception e){
+            quarantine(ctx,raw);
+            pr.edit().putString("events","[]")
+                .putBoolean("eventsQuarantined",true).apply();
+            return new JSONArray();
+        }
+    }
+    // Unique id even for several creates/duplicates in the
+    // same millisecond: millis scaled + counter, checked
+    // against the live set.
+    private static final java.util.concurrent.atomic.AtomicInteger ID_SEQ=
+        new java.util.concurrent.atomic.AtomicInteger(
+            new java.util.Random().nextInt(1024));
+    public static synchronized long newEventId(JSONArray a){
+        java.util.HashSet<Long> used=new java.util.HashSet<>();
+        if(a!=null) for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i);
+            if(e!=null) used.add(e.optLong("id"));
+        }
+        long cand=System.currentTimeMillis()*1024L
+            +(ID_SEQ.getAndIncrement()&1023);
+        while(used.contains(cand)) cand++;
+        return cand;
+    }
+    // Persisted, locally-unique alarm request code per event
+    // (legacy id&mask collided). Range avoids reserved codes.
+    static int derivedAlarmCode(long id,java.util.HashSet<Integer> used){
+        long h=id^(id>>>33); h*=0xff51afd7ed558ccdL; h^=h>>>33;
+        int code=1000000+(int)Math.floorMod(h,900000L);
+        while(used.contains(code)){
+            code++; if(code>=1900000) code=1000000;
+        }
+        return code;
+    }
+    static boolean ensureAlarmCodes(JSONArray a){
+        java.util.HashSet<Integer> used=new java.util.HashSet<>();
+        boolean changed=false;
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i); if(e==null) continue;
+            int code=e.optInt("alarmCode",0);
+            if(code<1000000||code>=1900000||used.contains(code)){
+                code=derivedAlarmCode(e.optLong("id"),used);
+                try{ e.put("alarmCode",code); }catch(Exception ignored){}
+                changed=true;
+            }
+            used.add(code);
+        }
+        return changed;
+    }
+    static void cancelCode(Context ctx,int code){
+        try{
+            AlarmManager am=(AlarmManager)ctx.getSystemService(
+                Context.ALARM_SERVICE);
+            if(am==null) return;
+            Intent in=new Intent(ctx,CalendarReminderReceiver.class);
+            PendingIntent pi=PendingIntent.getBroadcast(ctx,code,in,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                |PendingIntent.FLAG_IMMUTABLE);
+            am.cancel(pi);
+        }catch(Exception ignored){}
+    }
+    // Cancel an event's reminder (new persisted code + legacy
+    // code, unless the legacy code now belongs to a survivor).
+    public static void cancelReminder(Context ctx,JSONObject e){
+        if(e==null) return;
+        java.util.HashSet<Integer> survivorCodes=new java.util.HashSet<>();
+        JSONArray cur=events(ctx);
+        for(int i=0;i<cur.length();i++){
+            JSONObject x=cur.optJSONObject(i);
+            if(x!=null&&x.optLong("id")!=e.optLong("id"))
+                survivorCodes.add(x.optInt("alarmCode",0));
+        }
+        int code=e.optInt("alarmCode",0);
+        if(code>=1000000&&code<1900000) cancelCode(ctx,code);
+        int legacy=(int)(e.optLong("id")&0x3fffffff);
+        if(legacy!=code&&!survivorCodes.contains(legacy))
+            cancelCode(ctx,legacy);
+    }
+    static void cancelRemoved(Context ctx,JSONArray oldA,JSONArray newA){
+        java.util.HashMap<Long,Integer> newCodes=new java.util.HashMap<>();
+        java.util.HashSet<Integer> newCodeSet=new java.util.HashSet<>();
+        for(int i=0;i<newA.length();i++){
+            JSONObject e=newA.optJSONObject(i); if(e==null) continue;
+            newCodes.put(e.optLong("id"),e.optInt("alarmCode",0));
+            newCodeSet.add(e.optInt("alarmCode",0));
+        }
+        for(int i=0;i<oldA.length();i++){
+            JSONObject e=oldA.optJSONObject(i); if(e==null) continue;
+            Integer nc=newCodes.get(e.optLong("id"));
+            if(nc!=null&&nc.intValue()==e.optInt("alarmCode",0)) continue;
+            int code=e.optInt("alarmCode",0);
+            if(code>=1000000&&code<1900000&&!newCodeSet.contains(code))
+                cancelCode(ctx,code);
+            int legacy=(int)(e.optLong("id")&0x3fffffff);
+            if(legacy!=code&&!newCodeSet.contains(legacy))
+                cancelCode(ctx,legacy);
+        }
     }
     public static void saveEvents(Context ctx,JSONArray a){
+        JSONArray old=events(ctx);
+        ensureAlarmCodes(a);
+        cancelRemoved(ctx,old,a); // delete/restore: no orphan alarms
         long now=System.currentTimeMillis();
         ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
             .putString("events",a.toString())
@@ -160,9 +303,13 @@ public class BdCalendar{
         syncAsync(ctx,null); // own server backup, quota-safe: on change only
     }
     static void applyServerEvents(Context ctx,JSONArray a,long updatedAt){
+        JSONArray old=events(ctx);
+        ensureAlarmCodes(a);
+        cancelRemoved(ctx,old,a);
         ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
             .putString("events",a.toString())
-            .putLong("eventsUpdatedAt",updatedAt).apply();
+            .putLong("eventsUpdatedAt",updatedAt)
+            .putBoolean("eventsQuarantined",false).apply();
         rescheduleAll(ctx);
     }
     // One-sound dedupe between phone alarm and server FCM copy.
@@ -202,10 +349,19 @@ public class BdCalendar{
     // returns its set + holiday list. Runs on change and on
     // calendar open only (no polling, quota-safe). Failure is
     // silent: phone calendar keeps working fully offline.
+    public interface SyncDone{ void done(boolean ok); }
+    // Legacy callback fires ONLY on success ("Sync done"
+    // must never show for a failed sync).
     public static void syncAsync(final Context ctx0,final Runnable done){
+        syncAsyncResult(ctx0,new SyncDone(){ public void done(boolean ok){
+            if(ok&&done!=null) done.run(); }});
+    }
+    public static void syncAsyncResult(final Context ctx0,final SyncDone done){
         final Context ctx=ctx0.getApplicationContext();
         new Thread(new Runnable(){ public void run(){
+            boolean ok=false;
             try{
+                if(eventsQuarantined(ctx)) return; // never push corrupt/empty set
                 SharedPreferences pr=ctx.getSharedPreferences(PREFS,
                     Context.MODE_PRIVATE);
                 JSONObject body=new JSONObject();
@@ -232,32 +388,52 @@ public class BdCalendar{
                 br.close();
                 JSONObject r=new JSONObject(sb.toString());
                 if(!r.optBoolean("ok")) return;
-                pr.edit().putLong("lastSyncAt",System.currentTimeMillis()).apply();
+                JSONArray srvEvents=null;
+                if(r.has("events")&&!r.isNull("events")){
+                    srvEvents=r.optJSONArray("events");
+                    if(srvEvents==null) return; // malformed: not success
+                    for(int i=0;i<srvEvents.length();i++)
+                        if(srvEvents.optJSONObject(i)==null) return;
+                }
                 long srvAt=r.optLong("updatedAt",0);
                 if(srvAt>pr.getLong("eventsUpdatedAt",0)
-                        && r.optJSONArray("events")!=null)
-                    applyServerEvents(ctx,r.optJSONArray("events"),srvAt);
+                        && srvEvents!=null)
+                    applyServerEvents(ctx,srvEvents,srvAt);
                 JSONObject hol=r.optJSONObject("holidays");
-                if(hol!=null) mergeServerHolidays(ctx,hol);
+                if(hol!=null&&hol.length()>0) // empty list never wipes local
+                    mergeServerHolidays(ctx,hol);
+                pr.edit().putLong("lastSyncAt",System.currentTimeMillis()).apply();
+                ok=true;
             }catch(Exception ignored){}
-            finally{ if(done!=null) done.run(); }
+            finally{ if(done!=null) done.done(ok); }
         }}).start();
     }
     // Store server holidays; a new/changed upcoming holiday
     // (sudden govt holiday) is told once, same alert sound/popup.
     static void mergeServerHolidays(Context ctx,JSONObject hol){
         try{
+            if(hol==null||hol.length()==0) return; // empty = ignore
+            JSONObject clean=new JSONObject();
+            java.util.Iterator<String> kit=hol.keys();
+            while(kit.hasNext()){
+                String k=kit.next(); Object v=hol.opt(k);
+                if(v instanceof String&&((String)v).trim().length()>0)
+                    clean.put(k,((String)v).trim());
+            }
+            if(clean.length()==0) return; // all-empty = ignore
             SharedPreferences pr=ctx.getSharedPreferences(PREFS,
                 Context.MODE_PRIVATE);
-            JSONObject prev=new JSONObject(pr.getString("serverHolidays","{}"));
+            JSONObject prev;
+            try{ prev=new JSONObject(pr.getString("serverHolidays","{}")); }
+            catch(Exception e){ prev=new JSONObject(); }
             boolean first=prev.length()==0;
-            pr.edit().putString("serverHolidays",hol.toString()).apply();
+            pr.edit().putString("serverHolidays",clean.toString()).apply();
             if(first) return; // first sync: list is not news
             if(!pr.getBoolean("holidayNotify",true)) return;
             long now=System.currentTimeMillis();
-            java.util.Iterator<String> it=hol.keys();
+            java.util.Iterator<String> it=clean.keys();
             while(it.hasNext()){
-                String date=it.next(); String name=hol.optString(date,"");
+                String date=it.next(); String name=clean.optString(date,"");
                 if(name.length()==0) continue;
                 if(name.equals(prev.optString(date,""))) continue;
                 if(name.equals(HOLIDAYS.get(date))) continue;
@@ -268,10 +444,12 @@ public class BdCalendar{
                 if(at<now-86400000L||at>now+60*86400000L) continue;
                 String key="holiday-new:"+date;
                 if(wasShown(ctx,key)) continue;
-                markShown(ctx,key);
-                WeatherEngine.notifyAlertSev(ctx,"Govt holiday",
-                    name.replace(" *","")+" \u00b7 "+date,
-                    730000+Math.abs(date.hashCode()%9000),2);
+                boolean delivered=false;
+                try{ delivered=WeatherEngine.notifyAlertSev(ctx,
+                    "Govt holiday",displayHoliday(name)+" \u00b7 "+date,
+                    730000+Math.abs(date.hashCode()%9000),2); }
+                catch(Exception ignored){}
+                if(delivered) markShown(ctx,key); // only after notify
             }
         }catch(Exception ignored){}
     }
@@ -287,16 +465,31 @@ public class BdCalendar{
                 return x.optInt("startMin")-y.optInt("startMin"); }});
         return out;
     }
+    // All-day / important-day reminders anchor at 09:00
+    // regardless of any legacy stored startMin.
+    static int anchorMin(JSONObject e){
+        if(e.optBoolean("allDay")||e.optBoolean("importantDay")) return 540;
+        return Math.max(0,Math.min(1439,e.optInt("startMin",540)));
+    }
+    // Monthly/yearly clamp: Jan 31 -> Feb 28/29 -> Mar 31;
+    // Feb 29 yearly -> Feb 28 in non-leap years. occursOn and
+    // nextStart use this same rule, so they always agree.
     static boolean occursOn(JSONObject e,Calendar day){
         Calendar s=Calendar.getInstance(); s.setTimeInMillis(e.optLong("date"));
+        Calendar d=strip(day), base=strip(s);
+        if(d.before(base)) return false;
         int rep=e.optInt("repeat",0);
-        if(sameDay(s,day)) return true;
-        if(day.before(strip(s))) return false;
+        if(rep==0) return sameDay(base,d);
         if(rep==1) return true;
-        if(rep==2) return s.get(Calendar.DAY_OF_WEEK)==day.get(Calendar.DAY_OF_WEEK);
-        if(rep==3) return s.get(Calendar.DAY_OF_MONTH)==day.get(Calendar.DAY_OF_MONTH);
-        if(rep==4) return s.get(Calendar.MONTH)==day.get(Calendar.MONTH)
-            &&s.get(Calendar.DAY_OF_MONTH)==day.get(Calendar.DAY_OF_MONTH);
+        if(rep==2) return base.get(Calendar.DAY_OF_WEEK)
+            ==d.get(Calendar.DAY_OF_WEEK);
+        if(rep==3) return d.get(Calendar.DAY_OF_MONTH)==Math.min(
+            base.get(Calendar.DAY_OF_MONTH),
+            d.getActualMaximum(Calendar.DAY_OF_MONTH));
+        if(rep==4) return base.get(Calendar.MONTH)==d.get(Calendar.MONTH)
+            &&d.get(Calendar.DAY_OF_MONTH)==Math.min(
+                base.get(Calendar.DAY_OF_MONTH),
+                d.getActualMaximum(Calendar.DAY_OF_MONTH));
         return false;
     }
     static Calendar strip(Calendar c){
@@ -309,21 +502,67 @@ public class BdCalendar{
             &&a.get(Calendar.MONTH)==b.get(Calendar.MONTH)
             &&a.get(Calendar.DAY_OF_MONTH)==b.get(Calendar.DAY_OF_MONTH);
     }
+    static Calendar clampedMonth(Calendar base,int monthsLater,int mins){
+        int total=base.get(Calendar.YEAR)*12+base.get(Calendar.MONTH)
+            +monthsLater;
+        Calendar c=Calendar.getInstance();
+        c.set(total/12,total%12,1,mins/60,mins%60,0);
+        c.set(Calendar.MILLISECOND,0);
+        c.set(Calendar.DAY_OF_MONTH,Math.min(
+            base.get(Calendar.DAY_OF_MONTH),
+            c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        return c;
+    }
     // Next occurrence start millis strictly after 'after', or -1.
+    // Arithmetic jump (no 400-step cap): a daily event created
+    // years ago still resolves.
     static long nextStart(JSONObject e,long after){
-        Calendar s=Calendar.getInstance(); s.setTimeInMillis(e.optLong("date"));
-        s.set(Calendar.HOUR_OF_DAY,e.optInt("startMin")/60);
-        s.set(Calendar.MINUTE,e.optInt("startMin")%60);
-        s.set(Calendar.SECOND,0); s.set(Calendar.MILLISECOND,0);
+        Calendar base0=Calendar.getInstance();
+        base0.setTimeInMillis(e.optLong("date"));
+        Calendar base=strip(base0);
+        int mins=anchorMin(e);
         int rep=e.optInt("repeat",0);
-        for(int i=0;i<400;i++){
-            if(s.getTimeInMillis()>after) return s.getTimeInMillis();
-            if(rep==0) return -1;
-            if(rep==1) s.add(Calendar.DAY_OF_YEAR,1);
-            else if(rep==2) s.add(Calendar.DAY_OF_YEAR,7);
-            else if(rep==3) s.add(Calendar.MONTH,1);
-            else if(rep==4) s.add(Calendar.YEAR,1);
-            else return -1;
+        Calendar afterCal=Calendar.getInstance();
+        afterCal.setTimeInMillis(after);
+        if(rep==0){
+            Calendar c=(Calendar)base.clone();
+            c.set(Calendar.HOUR_OF_DAY,mins/60);
+            c.set(Calendar.MINUTE,mins%60);
+            return c.getTimeInMillis()>after?c.getTimeInMillis():-1;
+        }
+        if(rep==1||rep==2){
+            long stepDays=rep==1?1:7;
+            long diffDays=(strip(afterCal).getTimeInMillis()
+                -base.getTimeInMillis())/86400000L;
+            long k=Math.max(0,diffDays/stepDays-1);
+            for(int i=0;i<4;i++,k++){
+                Calendar c=(Calendar)base.clone();
+                c.add(Calendar.DAY_OF_YEAR,(int)(k*stepDays));
+                c.set(Calendar.HOUR_OF_DAY,mins/60);
+                c.set(Calendar.MINUTE,mins%60);
+                c.set(Calendar.SECOND,0); c.set(Calendar.MILLISECOND,0);
+                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+            }
+            return -1;
+        }
+        if(rep==3){
+            int diff=(afterCal.get(Calendar.YEAR)-base.get(Calendar.YEAR))*12
+                +afterCal.get(Calendar.MONTH)-base.get(Calendar.MONTH);
+            int k=Math.max(0,diff-1);
+            for(int i=0;i<4;i++,k++){
+                Calendar c=clampedMonth(base,k,mins);
+                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+            }
+            return -1;
+        }
+        if(rep==4){
+            int diff=afterCal.get(Calendar.YEAR)-base.get(Calendar.YEAR);
+            int k=Math.max(0,diff-1);
+            for(int i=0;i<4;i++,k++){
+                Calendar c=clampedMonth(base,k*12,mins);
+                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+            }
+            return -1;
         }
         return -1;
     }
@@ -404,14 +643,25 @@ public class BdCalendar{
             AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
             if(am==null) return;
             JSONArray a=events(ctx); long now=System.currentTimeMillis();
+            if(ensureAlarmCodes(a)) // persist codes quietly, no sync churn
+                ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+                    .putString("events",a.toString()).apply();
+            java.util.HashSet<Integer> usedCodes=new java.util.HashSet<>();
+            for(int i=0;i<a.length();i++){
+                JSONObject e=a.optJSONObject(i);
+                if(e!=null) usedCodes.add(e.optInt("alarmCode",0));
+            }
             for(int i=0;i<a.length();i++){
                 JSONObject e=a.optJSONObject(i); if(e==null) continue;
-                int id=(int)(e.optLong("id")&0x3fffffff);
+                int code=e.optInt("alarmCode",0);
                 Intent in=new Intent(ctx,CalendarReminderReceiver.class);
                 in.putExtra("id",e.optLong("id"));
-                PendingIntent pi=PendingIntent.getBroadcast(ctx,id,in,
+                PendingIntent pi=PendingIntent.getBroadcast(ctx,code,in,
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 am.cancel(pi);
+                int legacy=(int)(e.optLong("id")&0x3fffffff);
+                if(legacy!=code&&!usedCodes.contains(legacy))
+                    cancelCode(ctx,legacy); // clear pre-fix alarm
                 int rem=e.optInt("reminderMin",-1);
                 if(rem<0) continue;
                 long start=nextStart(e,now+rem*60000L);

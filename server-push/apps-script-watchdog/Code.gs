@@ -6,9 +6,9 @@
  *     health endpoint:
  *       https://instaweather-push.pallobhasan62.workers.dev/health
  *     Public answer shape (worker/src/index.js health()):
- *       {ok, down, heartbeatAgeSec, lastRunAgeSec}
- *     down = both ages missing, heartbeatAgeSec > 90, or
- *     lastRunAgeSec > 720.
+ *       {ok, down, heartbeatAgeSec, lastRunAgeSec} with
+ *     ok = !down. down = both ages missing,
+ *     heartbeatAgeSec > 90, or lastRunAgeSec > 720.
  *   - 2 consecutive failed checks = one down episode: ONE fixed-template
  *     FCM HTTP v1 control push pair (type=server_down) to the single
  *     device token in Script Properties, plus ONE fixed-template email
@@ -283,6 +283,25 @@ function selfTest() {
   expect('small clock skew still healthy',
     decideHealth_(200, {ok: true, down: false,
       heartbeatAgeSec: -5, lastRunAgeSec: 60}).healthy);
+  expect('ok false + down true = fail (ok is !down)',
+    !decideHealth_(200, {ok: false, down: true,
+      heartbeatAgeSec: 200, lastRunAgeSec: 60}).healthy);
+  expect('controlId valid shapes',
+    validControlId_('server_down', 'down-abc-123') &&
+    validControlId_('server_ok', 'ok-abc-123') &&
+    validControlId_('server_down', 'sim-abc-123'));
+  expect('controlId invalid shapes rejected',
+    !validControlId_('server_down', null) &&
+    !validControlId_('server_down', '') &&
+    !validControlId_('server_down', 'ok-abc-123') &&
+    !validControlId_('server_ok', 'down-abc-123') &&
+    !validControlId_('server_down', 'down-bad id!') &&
+    !validControlId_('bogus', 'down-abc-123'));
+  expect('state sanitize: invalid controlIds nulled',
+    sanitizeState_({controlId: 'junk',
+      recoveryControlId: 42}).controlId === null &&
+    sanitizeState_({controlId: 'junk',
+      recoveryControlId: 42}).recoveryControlId === null);
   expect('http 500 = fail',
     !decideHealth_(500, null).healthy);
   expect('bad json = fail',
@@ -448,6 +467,26 @@ function runCheck_() {
       state.lastReminderAttemptAt = 0;
     }
   }
+  // Corrupt/missing controlIds are repaired with a fresh id
+  // (and fresh attempt counters) instead of burning every
+  // attempt on FCM-invalid pushes with a null/garbage id.
+  if (state.alertedDown &&
+      !validControlId_('server_down', state.controlId)) {
+    state.controlId = 'down-' + Utilities.getUuid();
+    state.downPushOk = false;
+    state.downPushAttempts = 0;
+    state.downPushLastAttemptAt = 0;
+    state.reminderCount = 0;
+    state.reminderAttempts = 0;
+    state.lastReminderAttemptAt = 0;
+  }
+  if (state.pendingRecovery &&
+      !validControlId_('server_ok', state.recoveryControlId)) {
+    state.recoveryControlId = 'ok-' + Utilities.getUuid();
+    state.recoveryPushOk = false;
+    state.recoveryPushAttempts = 0;
+    state.recoveryPushLastAttemptAt = 0;
+  }
   state.lastCheckAt = now;
   state.lastHealthOk = health.healthy;
   state.lastReason = health.reason;
@@ -544,6 +583,15 @@ function retryWindowReopen_(attempts, max, lastAttemptAt, now) {
 }
 
 function attemptDownAlert_(state, now, health) {
+  // Exhausted counters with no last-attempt time (corrupt /
+  // legacy state) reopen immediately: retryWindowReopen_ needs
+  // a timestamp and would otherwise silence the episode forever.
+  if (!state.downPushOk &&
+      state.downPushAttempts >= MAX_PUSH_ATTEMPTS &&
+      !state.downPushLastAttemptAt) state.downPushAttempts = 0;
+  if (!state.downEmailOk &&
+      state.downEmailAttempts >= MAX_EMAIL_ATTEMPTS &&
+      !state.downEmailLastAttemptAt) state.downEmailAttempts = 0;
   // Attempt exhaustion must not permanently silence the
   // episode: after 6h the counters reopen for a fresh window.
   if (!state.downPushOk && retryWindowReopen_(
@@ -612,6 +660,16 @@ function attemptDownAlert_(state, now, health) {
 }
 
 function attemptRecovery_(state, now) {
+  // Same exhausted-without-timestamp repair as the down path:
+  // the recovery notice must always be retryable.
+  if (!state.recoveryPushOk &&
+      state.recoveryPushAttempts >= MAX_PUSH_ATTEMPTS &&
+      !state.recoveryPushLastAttemptAt)
+    state.recoveryPushAttempts = 0;
+  if (!state.recoveryEmailOk &&
+      state.recoveryEmailAttempts >= MAX_EMAIL_ATTEMPTS &&
+      !state.recoveryEmailLastAttemptAt)
+    state.recoveryEmailAttempts = 0;
   if (!state.recoveryPushOk && retryWindowReopen_(
         state.recoveryPushAttempts, MAX_PUSH_ATTEMPTS,
         state.recoveryPushLastAttemptAt, now)) {
@@ -723,7 +781,10 @@ function decideHealth_(status, body) {
   }
   if (status !== 200) return fail('http_' + status);
   if (!body || typeof body !== 'object') return fail('bad_json');
-  if (body.ok !== true) return fail('ok_not_true');
+  // Worker health ok is !down: ok:false with down:true is a
+  // truthful down answer, not a malformed one.
+  if (body.ok !== true && body.down !== true)
+    return fail('ok_not_true');
   if (hb === null && run === null) return fail('no_ages');
   // Negative age = future timestamp on the Worker (corruption):
   // it must never read as fresh. Small skew (<=60s) is tolerated.
@@ -808,8 +869,28 @@ function buildNotificationMessage_(type, controlId, token,
  * every sent part was accepted by FCM, so a partial failure is
  * retried by the episode logic (same controlId/tag dedupes).
  */
+/** Pure: controlId must match its transition type. */
+function validControlId_(type, controlId) {
+  if (typeof controlId !== 'string' || controlId.length > 128) {
+    return false;
+  }
+  if (type === 'server_down') {
+    return /^(down|sim)-[A-Za-z0-9-]{1,120}$/.test(controlId);
+  }
+  if (type === 'server_ok') {
+    return /^(ok|sim)-[A-Za-z0-9-]{1,120}$/.test(controlId);
+  }
+  return false;
+}
+
 function sendControlPush_(type, controlId, tsMs, title, body,
                           companion) {
+  if (!validControlId_(type, controlId) ||
+      typeof tsMs !== 'number' || !isFinite(tsMs) || tsMs <= 0 ||
+      typeof title !== 'string' || !title ||
+      typeof body !== 'string' || !body) {
+    return {ok: false, error: 'invalid control push arguments'};
+  }
   var props = PropertiesService.getScriptProperties();
   var projectId = props.getProperty('FCM_PROJECT_ID');
   var token = props.getProperty('DEVICE_TOKEN');
@@ -1044,6 +1125,16 @@ function sanitizeState_(state) {
   ];
   boolFields.forEach(function (name) {
     if (typeof state[name] !== 'boolean') state[name] = false;
+  });
+  if (!validControlId_('server_down', state.controlId)) {
+    state.controlId = null;
+  }
+  if (!validControlId_('server_ok', state.recoveryControlId)) {
+    state.recoveryControlId = null;
+  }
+  ['emailDay', 'lastReason', 'lastFailReason', 'lastPushError',
+   'lastHealthcheckPingError'].forEach(function (name) {
+    if (typeof state[name] !== 'string') state[name] = '';
   });
   return state;
 }

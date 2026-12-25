@@ -522,7 +522,7 @@ public class PremiumViews {
         boolean emergencyNow=false; // storm / heavy wind / sudden temp: changed ticks premium red
         float progress=1f;
         float sheenDeg=0f; // rotating 3D light layer
-        float ringDeg=0f; // whole graph rotates very slowly, data rotates together
+        float ringDeg=0f; // ticks NEVER rotate: NOW stays at top (sheen only)
         ValueAnimator anim, rotAnim;
         long lastRotDraw=0;
         final Paint p=paint();
@@ -557,7 +557,7 @@ public class PremiumViews {
             rotAnim.setInterpolator(new android.view.animation.LinearInterpolator());
             rotAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
-                    sheenDeg=(Float)a.getAnimatedValue(); ringDeg=sheenDeg/3f; // 180s per full turn, premium slow
+                    sheenDeg=(Float)a.getAnimatedValue(); ringDeg=0f; // sheen rotates, ticks/NOW fixed at top
                     long now=System.currentTimeMillis();
                     if(now-lastRotDraw>=50){ lastRotDraw=now; invalidate(); } // ~20fps, no lag/battery drain
                 }
@@ -612,7 +612,7 @@ public class PremiumViews {
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             for(int i=0;i<60;i++){
-                double a=Math.toRadians(-90+ringDeg+i*6.0); // NOW tick + data rotate together, clockwise order true
+                double a=Math.toRadians(-90+i*6.0); // NOW tick fixed at top, clockwise minute order true
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
@@ -621,7 +621,7 @@ public class PremiumViews {
                 // rain minutes; if none, the current 15-min bucket.
                 boolean anyRain=false;
                 for(double v:buckets) if(v>=0.05) anyRain=true;
-                if(mm>=1.0 || (emergencyNow && (mm>=0.05 || (!anyRain && i<15))))
+                if(emergencyNow && (mm>=0.05 || (!anyRain && i<15))) // red ticks: emergency only
                     col=0xFFFF453A; // premium red
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
                 // NOW marker = longer tick only; colour stays the TRUE rain
@@ -640,12 +640,12 @@ public class PremiumViews {
             // text height fits within the tick width, written along the
             // tick length. No rain icon inside the tick.
             {
-                double a0=Math.toRadians(-90+ringDeg);
+                double a0=Math.toRadians(-90);
                 float cos0=(float)Math.cos(a0), sin0=(float)Math.sin(a0);
                 float len0=tickLen*1.45f;
                 float mx=cx+cos0*(rOut-len0/2f), my=cy+sin0*(rOut-len0/2f);
                 float tw=Math.max(3f,rOut*0.034f); // tick stroke width
-                cv.save(); cv.rotate(ringDeg,mx,my);
+                cv.save(); // NOW tick fixed: no rotation
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
@@ -662,11 +662,11 @@ public class PremiumViews {
             // white water-drop (panir fota) icon, same place, same size,
             // tip pointing outward along the tick.
             {
-                double na=Math.toRadians(-90+ringDeg);
+                double na=Math.toRadians(-90);
                 float dx=cx+(float)Math.cos(na)*(rOut+6f);
                 float dy=cy+(float)Math.sin(na)*(rOut+6f);
                 float dr=Math.max(4.5f,rOut*0.032f); // bigger, like the old dot
-                cv.save(); cv.rotate(ringDeg,dx,dy);
+                cv.save(); // NOW drop fixed at top
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 Path drop=new Path();
                 drop.moveTo(dx,dy-dr); // tip outward (up at ringDeg=0)

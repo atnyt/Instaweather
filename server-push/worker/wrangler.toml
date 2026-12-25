@@ -16,7 +16,8 @@ database_name = "instaweather-state"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 
 # Secrets are NOT here. Set in dashboard -> Worker -> Settings -> Variables and Secrets:
-# FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY, DEVICE_TOKEN, TEST_SECRET
+# FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY, DEVICE_TOKEN, TEST_SECRET,
+# APP_SECRET (REQUIRED app auth; same value in watchdog worker + app Safe field)
 
 [[durable_objects.bindings]]
 name = "HEARTBEAT"

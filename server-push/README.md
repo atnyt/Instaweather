@@ -19,7 +19,9 @@ only one. No Telegram/ntfy extra apps.
   down = heartbeat >90 s or weather check >12 min. Direct FCM
   control push (data-only, `collapse_key: "control"`, HIGH for
   server_down / NORMAL for server_ok), main-worker fallback with the
-  same controlId. Ack-resend: same controlId after ~3 min, max 3.
+  same controlId (the fallback reply is verified to name that
+  controlId/type before it counts as delivered). Ack-resend: same
+  controlId after ~3 min, max 3 resends on every road.
 - State in D1 (`kv` table + `pending_alerts`), Cache API fallback.
 - `app-scaffolding/PushService.java` — early scaffolding, kept for
   reference; the live receiver is in the app source tree.
@@ -35,7 +37,13 @@ soft 20 unacked, sev3 overflow to hard 50, lowest severity evicted
 first). Unacked repush: sev3 at +1/+3/+10 min stages, sev2 at
 +2/+5 min, capped per invocation, highest severity first.
 Sev2/sev3 pushes are dual-track (notification + data, tag =
-alertId); app dedupe prevents double buzz.
+alertId, separate collapse keys per track so FCM offline queueing
+cannot collapse the pair into one); app dedupe prevents double
+buzz. Normal-weather rows collapse to the latest only when the
+newer row is equal-or-higher severity. Calendar backup: reminder
+catch-up until the event starts, govt-holiday notice at 08:00
+Dhaka with catch-up to 20:00, monthly/yearly repeats clamp to
+the month's last day (Jan 31 -> Feb 28 -> Mar 31).
 
 Sources, tiered with a quota ledger (server share of each free
 limit, so app + server stay inside it):
@@ -52,9 +60,12 @@ limit, so app + server stay inside it):
   5 min rain risk, daily cap 30 (emergency 60 only if monthly
   use <70%), server cap 900 polls/mo; Google Weather hourly if
   key set (server 45/day + app guard 45/day).
-- Quota burn-rate guard: >=70% non-essential tiers slow x2 and
-  pace-over-cap pauses non-emergency calls; >=90% essential only;
-  last 20% (>=80%) essential emergency only. Ledger check-and-
+- Quota burn-rate guard: >=70% non-essential tiers slow x2;
+  non-emergency calls pause when pace projects over the cap
+  (>=50% spent at >105% pace, protecting the emergency reserve);
+  >=90% essential only; last 20% (>=80%) essential emergency
+  only, emergency itself pace-capped. Optional sources fail
+  closed when the ledger cannot count them. Ledger check-and-
   increment is atomic (D1 conditional update + retry, in-isolate
   mutex), so concurrent invocations cannot lose counts or
   overshoot a cap; the same CAS guards the risk/xweather/push-
@@ -64,8 +75,11 @@ limit, so app + server stay inside it):
   hit-miss and temp error, alert counts; summary in authed
   /health `calibration`, ages/agreement/shadow in lastrun sources.
 - Tier cache: last-success timestamp never advances on failure;
-  stale data serves only within 2xTTL and is reported `degraded:*`
-  in source status; beyond the guard it is not used for alerts.
+  stale data serves only within 2x the base TTL (the burn-rate
+  slow doubling does not extend the stale window) and is reported
+  `degraded:*` in source status; beyond the guard it is not used
+  for alerts. Fog votes additionally need a fresh observation
+  (METAR <=60 min, BMD <=2 h, other sky sources <=45 min).
 - Night 02:00-04:00 Asia/Dhaka: non-urgent sources slow down
   (15->60 min, WeatherAPI/OpenWeather 10->30, Rainbow 20/10->30/15,
   Google 60->120), never stop.
@@ -73,39 +87,61 @@ limit, so app + server stay inside it):
   persisted GUID queue — a warning is marked seen only after it
   validates and is enqueued; fetch failures retry with backoff,
   max 3 CAP documents per invocation, single-flight lock.
+  Geometry (polygon/circle) decides relevance when present;
+  Cancel acks the referenced warning's pending row, Update acks
+  the superseded one. State-save failures propagate, never read
+  as success.
 
 ## Endpoints
+Test/simulate/alert endpoints are POST-only. App endpoints
+authenticate with `x-app-secret` = **APP_SECRET** (required, see
+Configuration); the device token is only the FCM delivery
+address in the body, never auth, and no secret is in the APK.
 Main worker:
 - `GET /health` — public: `{ok, down, heartbeatAgeSec,
-  lastRunAgeSec}` only. With `x-test-secret` or `x-app-secret`
-  (device token): sources, BMD state, delivery summary, quota
-  report, healthcheck configured flag.
+  lastRunAgeSec}` only, with `ok = !down`. With `x-test-secret`
+  or `x-app-secret` (APP_SECRET): sources, BMD state, delivery
+  summary, quota report, calendar/lastrun errors.
 - `POST /test`, `/wake-test`, `/simulate` — `x-test-secret` header.
 - `POST /alert-down`, `/alert-ok` — watchdog control push
   (`x-test-secret`, data-only).
-- `POST /ack` — app ack, `x-app-secret` = device token.
+- `POST /ack` — app ack (control or alert), APP_SECRET auth.
 - `POST /pending-alerts`, `/pending-test`, `/pending-test-delayed`,
-  `/delivery-stats` — device-token auth.
+  `/push-test-delayed`, `/delivery-stats` — APP_SECRET auth.
 - `POST /sync` — app sends `{lat, lon, name, token, route,
-  departure}`; header `x-app-secret` = current device token (on
-  rotation: OLD token in header, NEW in body). No app secret in APK.
+  departure, places, locationOff}`; APP_SECRET header. Invalid
+  route/token is rejected (400), never silently cleared/stored;
+  the write is a CAS merge. A journal in the sync body is acked
+  (`journalAckEpoch`) only when handover fully accepted it.
+- `POST /handover` — outage journal, APP_SECRET auth. Partial
+  processing replies `accepted:false, ack:false` (503) for
+  retry; only successfully suppressed keys are listed.
+- `POST /calendar-sync` — whole event set, APP_SECRET auth,
+  CAS version guard by `updatedAt` (future `updatedAt` rejected,
+  stale/conflicting set replies `accepted:false`).
 
 Watchdog:
-- `GET /status` — public `{ok, down}`; detail behind
-  `x-test-secret` or device token.
-- `POST /ack`, `POST /simulate-down` (`x-test-secret`).
+- `GET /status` — public `{ok, down}` with `ok = !down`; detail
+  behind `x-test-secret` or APP_SECRET.
+- `POST /ack` (APP_SECRET), `POST /simulate-down`
+  (`x-test-secret`).
 
 ## Configuration (env/secrets only — nothing personal in repo)
+**APP_SECRET is required** on both workers: set the same value
+in the main worker, the watchdog worker, and the app's Safe
+field. Without it every app-auth endpoint (`/sync`, `/ack`,
+`/handover`, `/calendar-sync`, `/pending-*`) returns 403.
 Main worker secrets: `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`,
-`FCM_PRIVATE_KEY`, `DEVICE_TOKEN`, `TEST_SECRET`. Optional source
+`FCM_PRIVATE_KEY`, `DEVICE_TOKEN`, `TEST_SECRET`, `APP_SECRET`.
+Optional source
 keys: `WEATHERAPI_KEY`, `OPENWEATHER_KEY`, `RAINBOW_KEY`,
 `XWEATHER_CLIENT_ID`, `XWEATHER_CLIENT_SECRET`,
 `GOOGLE_WEATHER_KEY`, `HEALTHCHECK_URL`. Optional vars: `LAT`,
 `LON`, `PLACE_NAME` (fallback place until app /sync; code default
 is generic Dhaka centre), `BMD_EXTRA_LAT`, `BMD_EXTRA_LON` (second
 BMD relevance point).
-Watchdog: same FCM secrets + `TEST_SECRET`, var `MAIN_URL`
-(main worker URL). `wrangler.toml` files carry a
+Watchdog: same FCM secrets + `TEST_SECRET` + `APP_SECRET`,
+var `MAIN_URL` (main worker URL). `wrangler.toml` files carry a
 `REPLACE_WITH_D1_DATABASE_ID` placeholder — fill in locally before
 deploy, do not commit the real id or account subdomain.
 

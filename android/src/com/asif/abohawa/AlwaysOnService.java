@@ -59,6 +59,7 @@ public class AlwaysOnService extends Service {
     private Thread thread;
     private Thread bgBeatThread;
     private Thread heartbeatThread;
+    private volatile int heartbeatGen = -1;
     private PowerManager.WakeLock wakeLock;
     private long wakeLockAcquiredAt = 0;
     private BroadcastReceiver screenReceiver;
@@ -165,8 +166,10 @@ public class AlwaysOnService extends Service {
         SharedPreferences pr = prefs(ctx);
         long keep = Math.max(until,
             pr.getLong("alwaysOnEmergencyUntil", 0));
-        pr.edit().putString("alwaysOnReason",
-                ServerWatch.isServerDown(ctx) ? "server" : "test")
+        // Reason is always "test": "server" here made
+        // manualOrTestOpen() false, so the test window was
+        // cleared and the service stopped itself at once.
+        pr.edit().putString("alwaysOnReason", "test")
             .putLong("alwaysOnEmergencyUntil", keep).commit();
         ensureDeadline(ctx);
         syncUntil(ctx);
@@ -302,10 +305,16 @@ public class AlwaysOnService extends Service {
             .putLong("alwaysOnWakeLockAt", System.currentTimeMillis()).apply(); }
         catch (Exception ignored) {}
     }
-    private void startHeartbeatThread() {
-        if (heartbeatThread != null && heartbeatThread.isAlive()) return;
+    private synchronized void startHeartbeatThread() {
+        // A live heartbeat from an older generation exits on its
+        // own (gen mismatch); returning here left the new loop
+        // with no heartbeat at all. Restart on generation change.
+        if (heartbeatThread != null && heartbeatThread.isAlive()
+                && heartbeatGen == generation) return;
+        if (heartbeatThread != null) heartbeatThread.interrupt();
         final Context app = getApplicationContext();
         final int gen = generation;
+        heartbeatGen = gen;
         heartbeatThread = new Thread(new Runnable() { public void run() {
             while (running && gen == generation) {
                 // v3.61 auto-off at deadline even if the loop

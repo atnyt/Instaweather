@@ -334,20 +334,18 @@ public class MainActivity extends Activity{
             return new SimpleDateFormat("dd/MM",Locale.ENGLISH).format(in.parse(date)); // v4.75 Bangladesh DD/MM
         }catch(Exception e){ return ""; }
     }
+    // Single shared condition naming (WeatherEngine table).
     String shortCond(int code){
-        if(code==0)return "Clear";
-        if(code==1)return "Mostly Clear";
-        if(code==2)return "Partly Cloudy";
-        if(code==3)return "Cloudy";
-        if(code==45||code==48)return "Fog";
-        if(code>=51&&code<=57)return "Drizzle";
-        if(code==61||code==80)return "Light Rain";
-        if(code==63||code==81)return "Rain";
-        if(code==65||code==82)return "Heavy Rain";
-        if(code==66||code==67)return "Freezing Rain";
-        if((code>=71&&code<=77)||code==85||code==86)return "Snow";
-        if(code>=95)return "Thunderstorm";
-        return "Changing";
+        return WeatherEngine.conditionName(code,true);
+    }
+    // Safe hour parse from an ISO time; -1 on any bad input
+    // (a malformed cached time must never crash rendering).
+    static int hourOf(String tm){
+        try{
+            if(tm==null||tm.length()<13) return -1;
+            int hh=Integer.parseInt(tm.substring(11,13));
+            return hh>=0&&hh<=23?hh:-1;
+        }catch(Exception e){ return -1; }
     }
     // v4.40: summary from actual daytime hours (7 AM-3 PM), so a
     // sunny day never summarises as solid Cloudy.
@@ -358,7 +356,7 @@ public class MainActivity extends Activity{
         int clear=0,partly=0,cloudy=0,precip=0,n=0,precipCode=fallback;
         for(JSONObject h:hours){
             String tm=h.optString("time","");
-            int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):-1;
+            int hh=hourOf(tm);
             if(hh<7||hh>15) continue;
             int c=h.optInt("code",1); n++;
             if(c<=1)clear++; else if(c==2)partly++; else if(c==3||c==45||c==48)cloudy++;
@@ -394,14 +392,19 @@ public class MainActivity extends Activity{
         if(kmh<1)return "Calm"; if(kmh<=5)return "Light air";
         if(kmh<=11)return "Light breeze"; if(kmh<=19)return "Gentle breeze";
         if(kmh<=28)return "Moderate breeze"; if(kmh<=38)return "Fresh breeze";
-        if(kmh<=49)return "Strong breeze"; return "Near gale";
+        if(kmh<=49)return "Strong breeze"; if(kmh<=61)return "Near gale";
+        if(kmh<=74)return "Gale"; if(kmh<=88)return "Strong gale";
+        if(kmh<=102)return "Storm"; if(kmh<=117)return "Violent storm";
+        return "Hurricane";
     }
     // v4.75 short Beaufort for compact cards: zero ellipsis.
     String beaufortShort(double kmh){
         if(kmh<1)return "Calm"; if(kmh<=11)return "Light";
         if(kmh<=19)return "Gentle"; if(kmh<=28)return "Moderate";
         if(kmh<=38)return "Fresh"; if(kmh<=49)return "Strong";
-        return "Near gale";
+        if(kmh<=61)return "Near gale"; if(kmh<=74)return "Gale";
+        if(kmh<=88)return "Strong gale"; if(kmh<=102)return "Storm";
+        if(kmh<=117)return "Violent storm"; return "Hurricane";
     }
     String humidityCue(double h){
         if(h>=80)return "High \u00B7 Dewy"; if(h>=61)return "Humid";
@@ -1472,7 +1475,7 @@ public class MainActivity extends Activity{
             +"Do not send a manual alert first.\n"
             +"6. At 3 minutes a scheduled test alert must arrive "
             +"with sound while locked. Note if you hear it. "
-            +"Wait 5 minutes total. "
+            +"Wait 6 minutes total. "
             +"Do not touch the screen during the wait. "
             +"Open the app and check this page: heartbeat must "
             +"still be fresh.\n\n"
@@ -1496,12 +1499,12 @@ public class MainActivity extends Activity{
         statusBox.addView(channelStatusTv);
         page.addView(statusBox);
         LinearLayout actionBox=card();
-        actionBox.addView(menuRow("Start Always-on (5 min test)",new View.OnClickListener(){
+        actionBox.addView(menuRow("Start Always-on (6 min test)",new View.OnClickListener(){
             public void onClick(View v){
                 ApiTest.start(MainActivity.this);
                 AlwaysOnService.startTest(MainActivity.this,
                     System.currentTimeMillis()+6*60*1000L);
-                showPopup("Test started. Remove the app and lock now. Scheduled alert sound should come at 3 minutes. Wait 5 minutes, do not touch.");
+                showPopup("Test started. Remove the app and lock now. Scheduled alert sound should come at 3 minutes. Wait 6 minutes, do not touch.");
                 refreshChannelStatus();
             }}));
         actionBox.addView(menuDivider());
@@ -1685,11 +1688,11 @@ public class MainActivity extends Activity{
                 :"\u00B7 AQI not checked yet");
             long laAt=pr.getLong("lastAlertAt",0);
             String laTx=pr.getString("lastAlertText","");
-            if(laAt>0&&laTx.length()>0)
+            if(laAt>0&&laTx.length()>0){
                 sb.append("\n\u00B7 Last alert ").append(new SimpleDateFormat("dd MMM, hh:mm a",Locale.ENGLISH).format(new java.util.Date(laAt))).append(": ").append(laTx.replace("\n"," "));
                 String laDiag=PendingAlerts.lastAlertDiagText(MainActivity.this);
                 if(laDiag.length()>0) sb.append("\n\u00B7 Last alert times: ").append(laDiag);
-            else sb.append("\n\u00B7 Last alert: none yet");
+            }else sb.append("\n\u00B7 Last alert: none yet");
             // ON only when the loop heartbeat is fresh (<7 min);
             // a stale flag says starting/stale, never ON.
             boolean ao=AlwaysOnService.isReallyOn(MainActivity.this);
@@ -2579,7 +2582,7 @@ public class MainActivity extends Activity{
     // free). Stored encrypted (Keystore) on this phone only,
     // read by WeatherEngine; no key = that vote silently stays off.
     String apiKeyStatusText(String label,String pref,String statusPref){
-        String secErr=SecretStore.statusError(pr);
+        String secErr=SecretStore.statusError(pr,pref);
         if(SecretStore.get(pr,pref).length()==0)
             return label+": off (optional key)"
                 +(secErr.length()>0?" - secure save failed ("+secErr+"), key not saved":"");
@@ -2649,8 +2652,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,pref,label,
             new Runnable(){public void run(){ SecretStore.remove(pr,pref); pr.edit().remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply(); status.setText(apiKeyStatusText(label,pref,statusPref)); showPopup(label+" key removed"); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
                 if(!SecretStore.put(pr,pref,key)){
@@ -2668,9 +2671,13 @@ public class MainActivity extends Activity{
                     .postDelayed(new Runnable(){public void run(){
                         status.setText(apiKeyStatusText(label,pref,statusPref));
                     }},12000);
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
 
     // Xweather (lightning) credentials: Client ID + Client Secret,
@@ -2718,8 +2725,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,pref,label,
             new Runnable(){public void run(){ SecretStore.remove(pr,pref); pr.edit().remove("xweatherStatus").remove("lightningLastPollAt").remove("alert_lightning").remove("alertsev_lightning").apply(); status.setText(xweatherStatusText()); showPopup(label+" removed"); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Looks too short"); return; }
                 if(!SecretStore.put(pr,pref,key)){
@@ -2743,9 +2750,13 @@ public class MainActivity extends Activity{
                 }else{
                     status.setText(xweatherStatusText());
                 }
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
     // One lightning query (limit=1) purely to verify the saved pair.
     void xweatherCheck(){
@@ -2871,7 +2882,7 @@ public class MainActivity extends Activity{
         return "Server push: registering, tap to check"+ao;
     }
     String appSecretStatusText(){
-        String secErr=SecretStore.statusError(pr);
+        String secErr=SecretStore.statusError(pr,"appSecret");
         String base=SecretStore.get(pr,"appSecret").length()>=16
             ? "Server secret: set on this phone (same APP_SECRET must be in both Cloudflare workers)"
             : "Server secret: not set (server sync will not work)";
@@ -2896,8 +2907,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"appSecret","Server secret",
             new Runnable(){public void run(){ SecretStore.remove(pr,"appSecret"); status.setText(appSecretStatusText()); showPopup("Server secret removed"); PushReceiver.syncAsync(MainActivity.this,true,false); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 String key=input.getText().toString().trim();
                 if(key.length()<16){ showPopup("Secret too short - use at least 16 characters"); return; }
                 if(!SecretStore.put(pr,"appSecret",key)){
@@ -2908,9 +2919,13 @@ public class MainActivity extends Activity{
                 status.setText(appSecretStatusText());
                 showPopup("Server secret saved - syncing");
                 PushReceiver.syncAsync(MainActivity.this,true,false);
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
     void showPushDialog(final TextView status){
         final String token=pr.getString("fcmToken","");
@@ -2966,13 +2981,13 @@ public class MainActivity extends Activity{
         if(SecretStore.get(pr,"googleDemoKey").length()==0)
             return "Google: off (optional Demo Key)";
         String st=pr.getString("googleStatus","");
-        if("cap".equals(st)) return "Google: app quota cap reached, other sources used"+statusAge("googleStatus");
+        if("cap".equals(st)&&statusFresh("googleStatus",3600*1000L)) return "Google: app quota cap reached, other sources used"+statusAge("googleStatus");
         if("ok".equals(st)) return "Google: working (Weather "
             +WeatherEngine.googleCallsToday(pr,"googleWeatherCalls")
             +"/"+WeatherEngine.GOOGLE_DAY_CAP+" today)"+statusAge("googleStatus");
         if("400".equals(st)||"401".equals(st)||"403".equals(st))
             return "Google: key not accepted"+statusAge("googleStatus");
-        if("429".equals(st)) return "Google: daily demo limit used"+statusAge("googleStatus");
+        if("429".equals(st)&&statusFresh("googleStatus",6*3600*1000L)) return "Google: daily demo limit used"+statusAge("googleStatus");
         if(st!=null&&st.length()>0) return "Google: not answering"+statusAge("googleStatus");
         return "Google: on, not checked yet";
     }
@@ -2995,8 +3010,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"googleDemoKey","Google Demo Key",
             new Runnable(){public void run(){ SecretStore.remove(pr,"googleDemoKey"); pr.edit().remove("googleStatus").remove("googleVoteAt").remove("googleVoteCache").remove("extraVoteAt").remove("extraVoteCache").remove("searchCache").apply(); status.setText(googleStatusText()); showPopup("Google Demo Key removed"); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
                 if(!SecretStore.put(pr,"googleDemoKey",key)){
@@ -3017,9 +3032,13 @@ public class MainActivity extends Activity{
                         status.setText(googleStatusText());
                     }});
                 }}).start();
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
 
     // Barikoi key entry: Bangladesh place search. Stored only in this
@@ -3043,8 +3062,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"barikoiKey","Barikoi key",
             new Runnable(){public void run(){ SecretStore.remove(pr,"barikoiKey"); pr.edit().remove("barikoiStatus").remove("searchCache").apply(); status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus")); showPopup("Barikoi key removed"); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 final String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
                 if(!SecretStore.put(pr,"barikoiKey",key)){
@@ -3062,9 +3081,13 @@ public class MainActivity extends Activity{
                         status.setText(apiKeyStatusText("Barikoi","barikoiKey","barikoiStatus"));
                     }});
                 }}).start();
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
     void showRainbowKeyDialog(final TextView status){
         final EditText input=new EditText(this);
@@ -3083,8 +3106,8 @@ public class MainActivity extends Activity{
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,"rainbowKey","Rainbow key",
             new Runnable(){public void run(){ SecretStore.remove(pr,"rainbowKey"); pr.edit().remove("rainbowCacheAt").remove("rainbowCache").remove("rainbowStatus").remove("rainbowStatusAt").apply(); status.setText(rainbowStatusText()); showPopup("Rainbow key removed"); }},holder));
-        b.setPositiveButton("Save",new DialogInterface.OnClickListener(){
-            public void onClick(DialogInterface d,int w){
+        b.setPositiveButton("Save",null); // overridden below: invalid input keeps dialog + text
+        final Runnable saveAction=new Runnable(){public void run(){
                 String key=input.getText().toString().trim();
                 if(key.length()<8){ showPopup("Key looks too short"); return; }
                 if(!SecretStore.put(pr,"rainbowKey",key)){
@@ -3103,9 +3126,13 @@ public class MainActivity extends Activity{
                     .postDelayed(new Runnable(){public void run(){
                         status.setText(rainbowStatusText());
                     }},12000);
-            }});
+            holder[0].dismiss();
+        }};
         b.setNegativeButton("Cancel",null);
         holder[0]=b.show();
+        holder[0].getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(new View.OnClickListener(){
+                public void onClick(View v){ saveAction.run(); }});
     }
     // Prayer times for the saved location, refreshed daily (cache key =
     // date + place). Aladhan Karachi method, Hanafi Asr (Bangladesh
@@ -3330,6 +3357,7 @@ public class MainActivity extends Activity{
         double latForRings=23.56; int zoomForRings=7;
         double centreLat=23.56, centreLon=90.53; // v4.23 BD outline/labels projection
         float lastTx=0,lastTy=0,downTx=0,downTy=0; long downAt=0; boolean touchMoved=false;
+        boolean mapIntent=false, scrollIntent=false; int activePointerId=-1;
         RadarView(Context c){ super(c); } // pinch zoom OFF: Zoom 5/6/7 buttons only
         void clampPan(){
             float mx=(viewScale-1f)*getWidth()/2f, my=(viewScale-1f)*getHeight()/2f;
@@ -3337,18 +3365,61 @@ public class MainActivity extends Activity{
             viewOy=Math.max(-my,Math.min(my,viewOy));
         }
         public boolean onTouchEvent(MotionEvent e){
-            if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
+            // Scroll trap fix: only a horizontal / multi-touch
+            // (map) intent disallows parent intercept. A vertical
+            // drag stays the page ScrollView's, so the radar page
+            // can always be scrolled past the map.
             int act=e.getActionMasked();
             if(act==MotionEvent.ACTION_DOWN){
                 lastTx=downTx=e.getX(); lastTy=downTy=e.getY();
                 downAt=System.currentTimeMillis(); touchMoved=false;
-            }else if(act==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){
-                float dx=e.getX()-lastTx, dy=e.getY()-lastTy;
-                if(Math.abs(e.getX()-downTx)>dp(8)||Math.abs(e.getY()-downTy)>dp(8))
+                mapIntent=false; scrollIntent=false;
+                activePointerId=e.getPointerId(0);
+            }else if(act==MotionEvent.ACTION_POINTER_DOWN){
+                // Second finger = map intent; re-anchor so the
+                // pan does not jump to the new pointer.
+                mapIntent=true; touchMoved=true;
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
+                int pi=e.getActionIndex();
+                activePointerId=e.getPointerId(pi);
+                lastTx=downTx=e.getX(pi); lastTy=downTy=e.getY(pi);
+            }else if(act==MotionEvent.ACTION_POINTER_UP){
+                // Re-anchor to the remaining pointer: without
+                // this the next MOVE jumps by the finger gap.
+                int upId=e.getPointerId(e.getActionIndex());
+                touchMoved=true;
+                for(int i=0;i<e.getPointerCount();i++){
+                    if(e.getPointerId(i)!=upId){
+                        activePointerId=e.getPointerId(i);
+                        lastTx=downTx=e.getX(i); lastTy=downTy=e.getY(i);
+                        break;
+                    }
+                }
+            }else if(act==MotionEvent.ACTION_MOVE){
+                int pi=activePointerId>=0?e.findPointerIndex(activePointerId):0;
+                if(pi<0) pi=0;
+                float x=e.getX(pi), y=e.getY(pi);
+                float dx=x-lastTx, dy=y-lastTy;
+                float totalDx=x-downTx, totalDy=y-downTy;
+                if(Math.abs(totalDx)>dp(8)||Math.abs(totalDy)>dp(8))
                     touchMoved=true;
-                if(touchMoved){ viewOx+=dx; viewOy+=dy; clampPan(); invalidate(); }
-                lastTx=e.getX(); lastTy=e.getY();
+                if(!mapIntent&&!scrollIntent&&touchMoved){
+                    if(Math.abs(totalDx)>Math.abs(totalDy)){
+                        mapIntent=true;
+                        if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
+                    }else{
+                        scrollIntent=true;
+                        if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                }
+                if(mapIntent&&touchMoved){ viewOx+=dx; viewOy+=dy; clampPan(); invalidate(); }
+                lastTx=x; lastTy=y;
+            }else if(act==MotionEvent.ACTION_CANCEL){
+                mapIntent=false; scrollIntent=false; activePointerId=-1;
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
             }else if(act==MotionEvent.ACTION_UP){
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
+                activePointerId=-1;
                 if(!touchMoved&&System.currentTimeMillis()-downAt<350){
                     float tile=Math.max(getWidth(),getHeight())/3f;
                     float ox=(getWidth()-3*tile)/2f, oy=(getHeight()-3*tile)/2f;
@@ -4775,10 +4846,12 @@ public class MainActivity extends Activity{
             closePanels();
             statusTv.setText("Route set to "+place+". Checking route weather...");
             new Thread(new Runnable(){public void run(){
-                WeatherEngine.check(MainActivity.this);
+                final String r=WeatherEngine.check(MainActivity.this);
                 runOnUiThread(new Runnable(){public void run(){
                     refreshUi();
-                    statusTv.setText("Route to "+place+" is on. Emergency updates will come first.");
+                    statusTv.setText("error".equals(r)
+                        ?"Route to "+place+" is set, but weather check failed. Check internet."
+                        :"Route to "+place+" is on. Emergency updates will come first.");
                 }});
             }}).start();
             return;
@@ -4787,10 +4860,12 @@ public class MainActivity extends Activity{
         closePanels();
         statusTv.setText("Place set: "+place+". Loading weather...");
         new Thread(new Runnable(){public void run(){
-            WeatherEngine.check(MainActivity.this);
+            final String r=WeatherEngine.check(MainActivity.this);
             runOnUiThread(new Runnable(){public void run(){
                 refreshUi();
-                statusTv.setText("Showing weather for "+place+". Pull down to go back to your own place.");
+                statusTv.setText("error".equals(r)
+                    ?"Place set: "+place+", but weather check failed. Check internet."
+                    :"Showing weather for "+place+". Pull down to go back to your own place.");
             }});
         }}).start();
     }
@@ -5153,16 +5228,34 @@ public class MainActivity extends Activity{
             searchResults.addView(b);
         }
     }
+    // Status still inside its cooldown window? A future
+    // timestamp (clock moved) counts as expired, not fresh.
+    boolean statusFresh(String statusPref,long windowMs){
+        long at=pr.getLong(statusPref+"At",0);
+        long now=System.currentTimeMillis();
+        return at>0&&now>=at&&now-at<windowMs;
+    }
     void searchPlace(final boolean live){
         final String q=searchInput.getText().toString().trim();
         if(q.length()==0){ if(!live) showPopup("Type a place name first"); return; }
         final String key=SecretStore.get(pr,"barikoiKey");
         final String gkey=SecretStore.get(pr,"googleDemoKey");
+        // 429 = cooldown, not forever: Google daily demo
+        // limit retries after 6h, Barikoi rate limit after
+        // 1h; 401/403 stay off until the key is re-saved
+        // (saving clears the status). googleStatusAt is the
+        // cap clock, so an old "cap"/"429" cannot block search
+        // for days.
         final boolean useGoogle=gkey.length()>=8&&q.length()>=3
             &&!"403".equals(pr.getString("googleStatus",""))
-            &&!"429".equals(pr.getString("googleStatus",""));
+            &&!("429".equals(pr.getString("googleStatus",""))
+                &&statusFresh("googleStatus",6*3600*1000L))
+            &&!("cap".equals(pr.getString("googleStatus",""))
+                &&statusFresh("googleStatus",3600*1000L));
         final boolean useBarikoi=key.length()>=8&&q.length()>=3
-            &&!"401".equals(pr.getString("barikoiStatus",""));
+            &&!"401".equals(pr.getString("barikoiStatus",""))
+            &&!("429".equals(pr.getString("barikoiStatus",""))
+                &&statusFresh("barikoiStatus",3600*1000L));
         final String mode=useGoogle?"g":(useBarikoi?"b":"o");
         JSONArray cached=searchCacheGet(mode,q);
         if(cached!=null){ ++searchGen; showSearchResults(cached,live); return; }
@@ -5472,12 +5565,12 @@ public class MainActivity extends Activity{
         ringView.setBuckets(vals);
         // Emergency = storm, heavy rain code, gust >=40, or sudden temp
         // jump next hour. Only changed graph ticks turn premium red.
-        boolean emerg=ui.optBoolean("emergency",false)||code>=95||code==65||code==82||ui.optDouble("gust",0)>=40;
+        boolean emerg=ui.optBoolean("emergency",false)||WeatherEngine.isThunder(code)||code==65||code==82||ui.optDouble("gust",0)>=40;
         JSONArray hr=ui.optJSONArray("hourly");
         if(hr!=null&&hr.length()>1){
             JSONObject h0=hr.optJSONObject(0), h1=hr.optJSONObject(1);
             if(h0!=null&&h1!=null){
-                if(h1.optInt("code",0)>=95) emerg=true;
+                if(WeatherEngine.isThunder(h1.optInt("code",0))) emerg=true;
                 if(Math.abs(h1.optDouble("temp",temp)-h0.optDouble("temp",temp))>=3) emerg=true;
             }
         }
@@ -5507,9 +5600,16 @@ public class MainActivity extends Activity{
         // is Feels/H/L only, clear of inner ticks.
         // v4.76 compact H/L + autosize: full line always fits,
         // zero ellipsis, clear of inner ticks even negative.
+        // H/L from TODAY's daily entry (cached ui may be from
+        // yesterday; its tmax/tmin are then yesterday's).
+        JSONArray hlDaily=ui.optJSONArray("daily");
+        int hlTi=todayIndex(hlDaily);
+        JSONObject hlToday=hlTi>=0?hlDaily.optJSONObject(hlTi):null;
+        double hlMax=hlToday!=null&&hlToday.has("max")?hlToday.optDouble("max",temp):ui.optDouble("tmax",temp);
+        double hlMin=hlToday!=null&&hlToday.has("min")?hlToday.optDouble("min",temp):ui.optDouble("tmin",temp);
         TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0 \u00B7 H"
-            +Math.round(ui.optDouble("tmax",temp))+"\u00B0 \u00B7 L"
-            +Math.round(ui.optDouble("tmin",temp))+"\u00B0",13,HOME_SEC,2); // v4.83 exact 13sp subtitle
+            +Math.round(hlMax)+"\u00B0 \u00B7 L"
+            +Math.round(hlMin)+"\u00B0",13,HOME_SEC,2); // v4.83 exact 13sp subtitle
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
         detail.setEllipsize(null);
@@ -5533,7 +5633,7 @@ public class MainActivity extends Activity{
         double maxBucket=0; for(double v:vals) maxBucket=Math.max(maxBucket,v);
         // Live status pill: real current condition (Cloudy stays Cloudy
         // even when no rain is coming).
-        emergPillNormal=code>=95?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
+        emergPillNormal=WeatherEngine.isThunder(code)?"STORM":shortCond(code).toUpperCase(Locale.ENGLISH);
         String situation=emerg?"EMERGENCY":emergPillNormal;
         TextView pill=tv(situation,12,emerg?0xFFFF453A:HOME_PRI,3);
         emergPillTv=pill;
@@ -5942,7 +6042,7 @@ public class MainActivity extends Activity{
                 java.util.List<JSONObject> ph=new java.util.ArrayList<>();
                 for(JSONObject h:hours){
                     String tm=h.optString("time","");
-                    int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):-1;
+                    int hh=hourOf(tm);
                     if(hh>=h0&&hh<=h1) ph.add(h);
                 }
                 if(ph.isEmpty()) continue;
@@ -5964,7 +6064,7 @@ public class MainActivity extends Activity{
                     cell.setPadding(dp(1),dp(4),dp(1),dp(4));
                     cell.setLayoutParams(new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
                     String tm=h.optString("time","");
-                    int hh=tm.length()>=13?Integer.parseInt(tm.substring(11,13)):0;
+                    int hh=Math.max(0,hourOf(tm));
                     String hl=hh==0?"12 AM":hh<12?hh+" AM":hh==12?"12 PM":(hh-12)+" PM";
                     TextView ct=tv(hl,10,MUTED,2); ct.setGravity(Gravity.CENTER); cell.addView(ct);
                     PremiumViews.IconView hiv=new PremiumViews.IconView(this);
@@ -6087,7 +6187,7 @@ public class MainActivity extends Activity{
                     if(bh>dpf(1)) cv.drawRoundRect(x-step*0.30f,base-bh,x+step*0.30f,base,dpf(3),dpf(3),bar);
                 }
                 String time=o.optString("time","");
-                int hh=time.length()>=13?Integer.parseInt(time.substring(11,13)):-1;
+                int hh=hourOf(time);
                 if(hh>=0&&hh%3==0){
                     String lab=hh==0?"12 AM":hh<12?hh+" AM":hh==12?"12 PM":(hh-12)+" PM";
                     cv.drawText(lab,x,hgt-dpf(6),txt);
@@ -6127,6 +6227,9 @@ public class MainActivity extends Activity{
         if(today==null) return new View(this);
         String riseIso=today.optString("sunrise",""), setIso=today.optString("sunset","");
         long rise=parseIso(riseIso), set=parseIso(setIso), now=System.currentTimeMillis();
+        // No-data guard: missing/bad sunrise/sunset must not
+        // render a fake NEXT SUNRISE card with blank times.
+        if(rise<=0||set<=rise) return new View(this);
         String title,bigIso,leftLabel,rightLabel; long bigMs; float frac; boolean day;
         if(now<rise){
             title="NEXT SUNRISE"; bigIso=riseIso; bigMs=rise; day=false;

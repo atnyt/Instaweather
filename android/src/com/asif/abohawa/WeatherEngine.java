@@ -23,28 +23,40 @@ public class WeatherEngine {
     public static final String EMERGENCY_DIRECT_CHANNEL="emergency_direct_v1";
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
-    public static String conditionBn(int code){
-        if(code==0)return "Clear Sky";
+    // Single shared condition naming table: long (alerts/UI
+    // payload) and short (home pill/day summary) can never
+    // drift apart. Unknown codes stay honestly "Changing".
+    public static String conditionName(int code,boolean shortForm){
+        if(code==0)return shortForm?"Clear":"Clear Sky";
         if(code==1)return "Mostly Clear";
         if(code==2)return "Partly Cloudy";
         if(code==3)return "Cloudy";
         if(code==45||code==48)return "Fog";
         if(code==51||code==53||code==55)return "Drizzle";
-        if(code==56||code==57)return "Freezing Drizzle";
+        if(code==56||code==57)return shortForm?"Drizzle":"Freezing Drizzle";
+        if(shortForm&&code>=51&&code<=57)return "Drizzle";
         if(code==61)return "Light Rain";
-        if(code==63)return "Moderate Rain";
+        if(code==63)return shortForm?"Rain":"Moderate Rain";
         if(code==65)return "Heavy Rain";
         if(code==66||code==67)return "Freezing Rain";
-        if(code==71||code==73||code==75||code==77)return "Snow";
-        if(code==80)return "Light Rain Showers";
-        if(code==81)return "Rain Showers";
-        if(code==82)return "Violent Rain Showers";
-        if(code==85||code==86)return "Snow Showers";
+        if((code>=71&&code<=77))return "Snow";
+        if(code==80)return shortForm?"Light Rain":"Light Rain Showers";
+        if(code==81)return shortForm?"Rain":"Rain Showers";
+        if(code==82)return shortForm?"Heavy Rain":"Violent Rain Showers";
+        if(code==85||code==86)return shortForm?"Snow":"Snow Showers";
         if(code==95)return "Thunderstorm";
-        if(code==96||code==99)return "Thunderstorm with Hail";
-        return "Changing Weather";
+        if(code==96||code==99)return shortForm?"Thunderstorm":"Thunderstorm with Hail";
+        return shortForm?"Changing":"Changing Weather";
     }
-    static boolean isRainCode(int c){return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;}
+    public static String conditionBn(int code){
+        return conditionName(code,false);
+    }
+    // Bounded WMO rain codes only: an unknown code above 99
+    // is not rain/thunder by default.
+    static boolean isRainCode(int c){
+        return (c>=51&&c<=67)||(c>=80&&c<=82)
+            ||c==95||c==96||c==99;
+    }
     // Moon phase by calculation (no API), Meeus low-precision series
     // (Astronomical Algorithms ch. 25 Sun + ch. 47 Moon, largest terms).
     // The old mean-synodic age was up to ~2 percent off (21 Dec 2026 it
@@ -178,17 +190,20 @@ public class WeatherEngine {
         return diff>180?diff-360:diff;
     }
     // Full/new moon notification decision (pure): evening only
-    // (17:00-21:59 local, no night spam), event within +-30h so the
-    // evening the moon actually looks full/new is the one told, and
-    // never twice for the same event (dedupe key = event hour).
+    // (17:00-21:59 local, no night spam), and only on the
+    // evening NEAREST the event (event within 12h of tonight
+    // 20:00), so "tonight" is true and the dedupe key cannot
+    // burn the correct night a day early. Never twice for the
+    // same event (dedupe key = event hour).
     // Returns 0 none, 1 full, 2 new.
     static int moonNotifyKind(long nowMs,int localHour,
                               long lastFullKey,long lastNewKey){
         if(localHour<17||localHour>21) return 0;
+        long tonight20=nowMs+(20-localHour)*3600*1000L;
         for(int kind=1;kind<=2;kind++){
             long ev=moonEventInstantNear(nowMs,kind);
             if(ev==0) continue;
-            if(Math.abs(ev-nowMs)>30L*3600*1000) continue;
+            if(Math.abs(ev-tonight20)>12L*3600*1000) continue;
             long key=ev/3600000L;
             if(kind==1&&key==lastFullKey) continue;
             if(kind==2&&key==lastNewKey) continue;
@@ -214,9 +229,10 @@ public class WeatherEngine {
             long ev=moonEventInstantNear(now,kind);
             if(ev==0) return;
             String title=kind==1?"Full Moon tonight":"New Moon tonight";
+            int pct=moonPercent(now);
             String body=kind==1
-                ?"Tonight the Moon is full (100% lit). Look up after sunset."
-                :"Tonight is the new moon (0% lit). The Moon will not be visible.";
+                ?"Tonight the Moon is full ("+pct+"% lit). Look up after sunset."
+                :"Tonight is the new moon ("+pct+"% lit). The Moon will not be visible.";
             if(notifyAlert(ctx,title,body,kind==1?1201:1202)){
                 SharedPreferences.Editor ed=pr.edit()
                     .putLong("lastAlertAt",now).putString("lastAlertText",body);
@@ -529,9 +545,10 @@ public class WeatherEngine {
     // Free plan: 15,000 accesses/month and the lightning endpoint costs
     // 10x, so one poll is 10 accesses and the whole month allows about
     // 1,500 polls. Polling all day would burn that in days, so the app
-    // polls ONLY when there is thunderstorm/rain risk, at most every
-    // 5 minutes in thunder risk (the free data covers the past
-    // 5 minutes) and every 10 minutes in rain-only risk, with a hard
+    // polls ONLY when there is thunderstorm/rain risk, gated at
+    // 5 minutes in thunder risk (effective ~6 minutes on the
+    // 3-minute check chain; the free data covers the past
+    // 5 minutes) and 10 minutes in rain-only risk, with a hard
     // in-app cap of 1,300 polls a month (13,000 accesses, leaving room
     // for Safe status checks). No retry: a retried poll would cost
     // another 10 accesses. Alert: a real strike within 15 km, deduped
@@ -790,6 +807,25 @@ public class WeatherEngine {
         }catch(Exception e){}
         return pts.toArray(new double[0][]);
     }
+    // Names matching relevancePoints, for BMD areaDesc text
+    // relevance (saved place + dual + route).
+    static String[] relevancePlaceNames(Context ctx){
+        java.util.List<String> names=new java.util.ArrayList<>();
+        try{
+            SharedPreferences pr=p(ctx);
+            String place=pr.getString("place","");
+            if(place!=null&&place.length()>0) names.add(place);
+            if(pr.contains("lat")&&pr.contains("lon")){
+                double la=pr.getFloat("lat",0), lo=pr.getFloat("lon",0);
+                if(validLatLon(la,lo)&&dualTarget(ctx,la,lo)!=null)
+                    names.add(dualTargetName(ctx,la,lo));
+            }
+            String route=pr.getString("routeName","");
+            if(route!=null&&route.length()>0
+                    &&pr.contains("routeLat")) names.add(route);
+        }catch(Exception e){}
+        return names.toArray(new String[0]);
+    }
     static Alert dualPlaceAlert(Context ctx,double lat,double lon){
         try{
             if(!locationOff(ctx)) return null;
@@ -853,7 +889,21 @@ public class WeatherEngine {
             SharedPreferences pr=p(ctx);
             int mk=lightningMonthKey(System.currentTimeMillis());
             String k="ledger_"+name+"_"+mk;
-            pr.edit().putInt(k,pr.getInt(k,0)+n).commit();
+            SharedPreferences.Editor ed=pr.edit()
+                .putInt(k,pr.getInt(k,0)+n);
+            // Prune old monthly ledger keys (keep this month
+            // and last): they otherwise accumulate forever.
+            int prevMk=mk%100==0?(mk/100-1)*100+11:mk-1;
+            for(String key:pr.getAll().keySet()){
+                if(!key.startsWith("ledger_")) continue;
+                int us=key.lastIndexOf('_');
+                if(us<0) continue;
+                try{
+                    int kmk=Integer.parseInt(key.substring(us+1));
+                    if(kmk!=mk&&kmk!=prevMk) ed.remove(key);
+                }catch(Exception ignored){}
+            }
+            ed.commit();
         }catch(Exception e){}
     }
     // Pure: n more calls fit only if the whole batch stays in cap.
@@ -872,7 +922,7 @@ public class WeatherEngine {
         if("openweather".equals(name)) return 40000;
         if("openmeteo".equals(name)) return 250000;
         if("rainviewer".equals(name)) return 20000;
-        return 0; // unknown provider: no cap claimed
+        return 1000; // unknown provider: finite safety cap, never unlimited
     }
     static int ledgerUsed(Context ctx,String name){
         try{
@@ -1173,7 +1223,18 @@ public class WeatherEngine {
     static final long DUPLICATE_WINDOW_MS=30*60*1000L;
     static String alertHash(String title,String body){
         String s=(title==null?"":title)+"\n"+(body==null?"":body);
-        return s.length()+":"+s.hashCode();
+        // Two independent hashes: length+hashCode alone let a
+        // distinct alert collide and be suppressed as duplicate.
+        long h2=1469598103934665603L;
+        for(int i=0;i<s.length();i++){ h2^=s.charAt(i); h2*=1099511628211L; }
+        return s.length()+":"+s.hashCode()+":"+h2;
+    }
+    // Distinct alerts (different canonical id) with identical
+    // text are NOT duplicates; the same id repeating is.
+    static String alertHashFor(String title,String body,String canonicalId){
+        String h=alertHash(title,body);
+        return canonicalId!=null&&canonicalId.length()>0
+            ?h+"|"+canonicalId:h;
     }
     static boolean duplicateSuppressed(String lastHash,long lastAt,
             String hash,long now){
@@ -1281,7 +1342,12 @@ public class WeatherEngine {
                         &&keepTag.equals(sbn.getTag())) continue;
                 CharSequence t=sbn.getNotification().extras
                     .getCharSequence(Notification.EXTRA_TITLE);
-                if(t!=null&&isNormalWeather(t.toString(),1))
+                // Real severity: stored extra when ours, else
+                // infer emergency from the title. A sev3 must
+                // never be cancelled as "older normal weather".
+                int sev=sbn.getNotification().extras.getInt("sev",-1);
+                if(sev<0) sev=isEmergencyNotif(t==null?"":t.toString(),1)?3:1;
+                if(t!=null&&isNormalWeather(t.toString(),sev))
                     nm.cancel(sbn.getTag(),sbn.getId());
             }
         }catch(Exception ignored){}
@@ -1353,7 +1419,7 @@ public class WeatherEngine {
                 notifBlocked=true;
         }
         long nowMs=System.currentTimeMillis();
-        String hash=alertHash(title,body);
+        String hash=alertHashFor(title,body,canonicalId);
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
         if(!testAlert&&notifyHashSeen(pr,hash,nowMs,sev))
@@ -1432,16 +1498,19 @@ public class WeatherEngine {
         // v4.19: record (alertId, own nid) BEFORE posting, so
         // the listener never cancels this own notification
         // thinking it is the tray copy (same tag, other nid).
-        // v4.54: latest normal weather replaces every older
-        // normal weather notification still in the tray.
-        if(isNormalWeather(title,sev))
-            cancelOlderNormalWeather(ctx,nm,
-                canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
+        b.getExtras().putInt("sev",sev);
         if(canonicalId!=null&&canonicalId.length()>0){
             PushReceiver.recordOwnNotif(ctx,canonicalId,id);
             nm.notify(canonicalId,id,b.build());
         }
         else nm.notify(id,b.build());
+        // v4.54: latest normal weather replaces every older
+        // normal weather notification still in the tray.
+        // AFTER posting: cancelling first lost the older alert
+        // when this post then failed.
+        if(isNormalWeather(title,sev))
+            cancelOlderNormalWeather(ctx,nm,
+                canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
         // Confirmed posted: now claim the dedupe hash.
         if(!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
         return true;
@@ -2865,11 +2934,24 @@ public class WeatherEngine {
             if(daily==null) daily=new JSONObject();
             JSONArray dMaxArr=daily.optJSONArray("temperature_2m_max");
             JSONArray dMinArr=daily.optJSONArray("temperature_2m_min");
-            double tmax=(dMaxArr!=null&&dMaxArr.length()>0&&!dMaxArr.isNull(0))?dMaxArr.optDouble(0,temp):temp;
-            double tmin=(dMinArr!=null&&dMinArr.length()>0&&!dMinArr.isNull(0))?dMinArr.optDouble(0,temp):temp;
+            // H/L from TODAY's daily index (matched by date),
+            // never blindly index 0.
+            JSONArray dTimeArr=daily.optJSONArray("time");
+            int todayIdx=0;
+            if(dTimeArr!=null&&curTime.length()>=10)
+                for(int i=0;i<dTimeArr.length();i++)
+                    if(curTime.substring(0,10).equals(
+                            dTimeArr.optString(i,""))){ todayIdx=i; break; }
+            double tmax=(dMaxArr!=null&&todayIdx<dMaxArr.length()&&!dMaxArr.isNull(todayIdx))?dMaxArr.optDouble(todayIdx,temp):temp;
+            double tmin=(dMinArr!=null&&todayIdx<dMinArr.length()&&!dMinArr.isNull(todayIdx))?dMinArr.optDouble(todayIdx,temp):temp;
 
-            joinUntil(aqiThread,Math.min(deadline,System.currentTimeMillis()+1000));
-            int aqi=aqiBox[0]; double pm25=pmBox[0];
+            // Only read the boxes when the join actually
+            // finished (happens-before); a still-running fetch
+            // is treated as failed, baseline kept below.
+            boolean aqiJoined=joinUntil(aqiThread,
+                Math.min(deadline,System.currentTimeMillis()+1000));
+            int aqi=aqiJoined?aqiBox[0]:-1;
+            double pm25=aqiJoined?pmBox[0]:-1;
             // A failed AQI fetch must not erase the baseline (false alerts).
             // v4.13 M13: AQI age travels with the value; a
             // fallback lastAqi is never re-stamped as fresh.
@@ -2900,6 +2982,7 @@ public class WeatherEngine {
             // Pressure hint only while fresh (6h): a stale
             // stored hint must not raise cadence forever.
             if(riskLvl<1&&pr.getBoolean("pressureDropHint",false)
+                    &&pr.getLong("pressureAt",0)<=System.currentTimeMillis()
                     &&System.currentTimeMillis()
                         -pr.getLong("pressureAt",0)<6*3600*1000L
                     &&pr.getLong("pressureAt",0)>0) riskLvl=1;
@@ -3131,7 +3214,7 @@ public class WeatherEngine {
                 StringBuilder body=new StringBuilder();
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
                 body.append("\n").append(place).append(" - now ").append(Math.round(temp)).append("°C, ").append(conditionBn(code));
-                int nid=1001+Math.abs(fresh.get(0).key.hashCode()%100);
+                int nid=100000+(fresh.get(0).key.hashCode()&Integer.MAX_VALUE)%90000;
                 boolean anyEmerg=false;
                 for(Alert a:fresh) if(a.sev>=3) anyEmerg=true;
                 int maxSev0=1; for(Alert a:fresh) if(a.sev>maxSev0) maxSev0=a.sev;

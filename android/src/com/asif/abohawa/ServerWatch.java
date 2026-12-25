@@ -50,7 +50,8 @@ public class ServerWatch {
     static int healthStatePure(boolean reachable, int httpCode,
             long heartbeatAgeSec, long lastRunAgeSec) {
         if (!reachable || httpCode != 200) return UNKNOWN;
-        if (heartbeatAgeSec < 0 && lastRunAgeSec < 0) return UNKNOWN;
+        // Missing heartbeat = stale, never healthy on lastRun alone.
+        if (heartbeatAgeSec < 0) return DOWN;
         if (heartbeatAgeSec > 90) return DOWN;
         if (lastRunAgeSec > 720) return DOWN;
         return HEALTHY;
@@ -64,7 +65,10 @@ public class ServerWatch {
         if (!reachable || httpCode != 200) return PROBE_UNREACHABLE;
         if (heartbeatAgeSec < 0 && lastRunAgeSec < 0)
             return PROBE_UNKNOWN_BODY;
-        if (heartbeatAgeSec > 90 || lastRunAgeSec > 720)
+        // Missing heartbeat alone is stale (cron dead / old
+        // worker), even when lastRun still looks fresh.
+        if (heartbeatAgeSec < 0 || heartbeatAgeSec > 90
+                || lastRunAgeSec > 720)
             return PROBE_STALE;
         return PROBE_HEALTHY;
     }
@@ -73,9 +77,8 @@ public class ServerWatch {
     static boolean isDown(boolean reachable, long heartbeatAgeSec,
             long lastRunAgeSec) {
         if (!reachable) return true;
-        if (heartbeatAgeSec < 0 && lastRunAgeSec < 0) return true;
+        if (heartbeatAgeSec < 0) return true; // missing = stale
         if (heartbeatAgeSec > 90) return true;
-        if (heartbeatAgeSec < 0 && lastRunAgeSec > 720) return true;
         if (lastRunAgeSec > 720) return true;
         return false;
     }
@@ -203,10 +206,16 @@ public class ServerWatch {
 
     // Internet proof through a non-Cloudflare endpoint, cached
     // 60 s. True only on a real 204/200 answer.
+    // Cache age clamped: a future timestamp (clock moved
+    // back) is stale, never fresh forever.
+    static boolean freshWithin(long at, long now, long windowMs) {
+        return at > 0 && now >= at && now - at < windowMs;
+    }
     static boolean internetProof(Context ctx) {
         SharedPreferences pr = prefs(ctx);
         long now = System.currentTimeMillis();
-        if (now - pr.getLong("internetProofAt", 0) < 60 * 1000L)
+        if (freshWithin(pr.getLong("internetProofAt", 0), now,
+                60 * 1000L))
             return pr.getBoolean("internetProofOk", false);
         boolean ok = false;
         try {
@@ -305,7 +314,8 @@ public class ServerWatch {
         long now = System.currentTimeMillis();
         isServerDown(app); // upgrade migration, if any
         long interval = probeIntervalMsPure(Outage.state(app));
-        if (now - pr.getLong("bgServerHealthAt", 0) < interval)
+        if (freshWithin(pr.getLong("bgServerHealthAt", 0), now,
+                interval))
             return;
         if (!CHECKING.compareAndSet(false, true)) return;
         try {
@@ -325,8 +335,9 @@ public class ServerWatch {
         final Context app = ctx.getApplicationContext();
         SharedPreferences pr = prefs(app);
         long now = System.currentTimeMillis();
-        if (!force && now - pr.getLong("outageLastProbeAt", 0)
-                < probeIntervalMsPure(Outage.state(app)))
+        if (!force && freshWithin(
+                pr.getLong("outageLastProbeAt", 0), now,
+                probeIntervalMsPure(Outage.state(app))))
             return;
         if (!CHECKING.compareAndSet(false, true)) return;
         try { evaluateOnce(app, source); }
@@ -349,7 +360,8 @@ public class ServerWatch {
         // App open: probe unless one just ran; in any non-NORMAL
         // state always probe (recovery/confirm must not wait).
         if (Outage.state(app) == Outage.NORMAL
-                && now - pr.getLong("serverCheckAt", 0) < THROTTLE_MS)
+                && freshWithin(pr.getLong("serverCheckAt", 0),
+                    now, THROTTLE_MS))
             return;
         if (!CHECKING.compareAndSet(false, true)) return;
         try {

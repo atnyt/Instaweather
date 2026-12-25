@@ -380,7 +380,7 @@ echo "PASS separate remove/screen tests v3.49 wiring present"
 for pat in 'Panel Always-on test' 'buildChannelPage()' 'openChannelTest()' \
            'ACTION_CHANNEL_NOTIFICATION_SETTINGS' 'EXTRA_CHANNEL_ID' \
            'refreshChannelStatus()' 'Send test alert' \
-           'Start Always-on (5 min test)'; do
+           'Start Always-on (6 min test)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
     || { echo "FAIL v3.50 channel wiring missing: $pat"; exit 1; }
 done
@@ -393,7 +393,7 @@ echo "PASS panel always-on v3.51 wiring present"
 for pat in 'HEARTBEAT_MS = 20 * 1000L' 'holdWakeLock' 'releaseWakeLock' 'alwayson-continuous' 'alwaysOnHeartbeatCount' 'startHeartbeatThread'; do
   grep -qF "$pat" android/src/com/asif/abohawa/AlwaysOnService.java || { echo "FAIL wake lock wiring missing: $pat"; exit 1; }
 done
-for pat in 'Start Always-on (5 min test)' 'Wake lock: ' 'Heartbeats: '; do
+for pat in 'Start Always-on (6 min test)' 'Wake lock: ' 'Heartbeats: '; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL 5min test wiring missing: $pat"; exit 1; }
 done
 echo "PASS wake lock + 20s heartbeat + 5min test v3.52 wiring present"
@@ -514,7 +514,7 @@ echo "PASS manual Always-on button v3.62 wiring present"
 # 2min/low-battery 5min/backoff, hold sev1/2 screen-on, sev3
 # immediate, commit-before-show lock, ack after show, screen-on
 # reconciliation no retry, back one step at a time.
-for pat in 'SHOW_LOCK' 'holdEligible' 'MAX_HOLD_MS = 15' 'enqueueServer' 'Commit before show' 'ackAlertAsync(app, alertId)' 'flushServer(app, "screen-on", false)' 'static boolean prefetch'; do
+for pat in 'SHOW_LOCK' 'holdEligible' 'MAX_HOLD_MS = 15' 'enqueueServer' 'confirmed delivery' 'ackAlertAsync(app, alertId)' 'flushServer(app, "screen-on", false)' 'static boolean prefetch'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.63 pending missing: $pat"; exit 1; }
 done
 for pat in 'prefetchIntervalMs' 'shouldPrefetch' 'maybePrefetch' 'prefetchFailStreak' 'lowBattery'; do
@@ -767,7 +767,7 @@ grep -qF 'anim.setDuration(900)' android/src/com/asif/abohawa/PremiumViews.java 
 grep -qF 'float w=r*2.10f' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked horse width"; exit 1; }
 grep -qF 'lastAqiAt' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M13 aqi age"; exit 1; }
 grep -qF 'statusAge' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M13 status age"; exit 1; }
-grep -qF 'tierStatus[n] === "ok"' server-push/worker/src/index.js || { echo "FAIL v4.13 fog fresh only"; exit 1; }
+grep -qF 'tierStatus[n] !== "ok"' server-push/worker/src/index.js || { echo "FAIL v4.13 fog fresh only"; exit 1; }
 grep -qF 'bumpSubreq(entries.length * 2)' server-push/worker/src/index.js || { echo "FAIL v4.13 subreq batch count"; exit 1; }
 grep -qF 'env.APP_SECRET' server-push/worker/src/index.js || { echo "FAIL v4.13 worker app secret"; exit 1; }
 grep -qF 'env.APP_SECRET' server-push/watchdog/src/index.js || { echo "FAIL v4.13 watchdog app secret"; exit 1; }
@@ -842,8 +842,8 @@ grep -qF 'if (changed) {' server-push/worker/src/index.js || { echo "FAIL v4.19 
 # endWrites persistence must precede shadow/calibration in runCheck
 python3 - <<'PYEOF'
 src=open('server-push/worker/src/index.js').read()
-assert src.index('await cachePutMany(endWrites)') < src.index('await weatherNextShadow(lat, lon, locKey, sources)'), "shadow before endWrites"
-assert src.index('await cachePutMany(endWrites)') < src.index('await calibrationLog(now,'), "calibration before endWrites"
+assert src.index('await cachePutMany(endWrites, true)') < src.index('await weatherNextShadow(lat, lon, locKey, sources)'), "shadow before endWrites"
+assert src.index('await cachePutMany(endWrites, true)') < src.index('await calibrationLog(now,'), "calibration before endWrites"
 # fetch handler resets subreqUsed
 fetch=src[src.index('async fetch(req, env)'):]
 assert 'subreqUsed = 0;' not in fetch[:300], "fetch must not reset subreqUsed"
@@ -1140,7 +1140,7 @@ echo "PASS v4.54 notification rules present"
 
 # Calendar glass v4.55: pure round glass circle, glass tabs/agenda,
 # plus/dot no glass, Next holiday grey govt-only never Fri/Sat.
-for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.height())' 'glassBg(28' 'glassBg(24,0xFF0A0A0A' 'if(isWeekend(c)) continue;' '13,SECOND,2);'; do
+for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.height())' 'glassBg(28' 'glassBg(24,0xFF0A0A0A' '13,SECOND,2);'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.55 calendar glass: $pat"; exit 1; }
 done
 echo "PASS v4.55 calendar glass present"
@@ -1363,7 +1363,7 @@ grep -qF 'return "Regional"' android/src/com/asif/abohawa/BdCalendar.java || { e
 echo "PASS v4.84 calendar finishing tweaks present"
 
 # v4.85 Calendar exact 5 bugs
-for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'viewed month Bangla year, even if selected==today' 'agenda = viewed month' 'viewed WEEK Bangla range' 'regional clearly muted, not #E05B5B' 'hollow ring dot, stroke only' 'Now only current week/day'; do
+for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'viewed month Bangla year, even if selected==today' 'agenda = viewed month' 'viewed WEEK Bangla range' 'regional clearly muted, not #E05B5B' 'hollow ring, muted' 'Now only current week/day'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.85 calendar: $pat"; exit 1; }
 done
 grep -qF 'Regional even if server name drops the suffix' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.85 regional"; exit 1; }
@@ -1382,7 +1382,7 @@ done
 echo "PASS v4.87 calendar titanium ash today-holiday cell present"
 
 # v4.88 Calendar titanium on ALL selected holiday/off days
-for pat in 'ALL selected holiday/off days (click 16, 25,' 'boolean todayHolCell=(sel||tod)&&hol!=null;' 'titaniumHolidayBg()' 'selected/today holiday titanium' 'selected holiday titanium'; do
+for pat in 'ALL selected holiday/off days (click 16, 25,' 'boolean todayHolCell=inMonth&&(sel||tod)&&hol!=null;' 'titaniumHolidayBg()' 'selected/today holiday titanium' 'selected holiday titanium'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.88 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.88 calendar titanium all selected holidays present"

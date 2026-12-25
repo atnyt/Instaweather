@@ -21,3 +21,7 @@ new_sqlite_classes = ["WatchdogDO"]
 
 # Required var (set in dashboard, not in repo): MAIN_URL =
 # https://<main-worker>.<account>.workers.dev
+# Required secrets (dashboard, not in repo): FCM_PROJECT_ID,
+# FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY, TEST_SECRET, APP_SECRET
+# (APP_SECRET = same value as main worker + app Safe field;
+# without it /ack always 403s and controls resend to cap)

@@ -149,8 +149,8 @@ public class SelfCheck{
         long eveAfterFull=iso.parse("2026-12-24T12:00Z").getTime();
         ok((Integer)notifyKind.invoke(null,eveAfterFull,18,fullKey,0L)==0,
            "full moon notify deduped next evening");
-        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,0L,0L)==1,
-           "full moon notify if evening before was missed");
+        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,0L,0L)==0,
+           "full moon no false tonight claim evening after v4.91");
         // No night spam, no daytime.
         ok((Integer)notifyKind.invoke(null,eveBeforeFull,2,0L,0L)==0,
            "no moon notify at night");
@@ -548,7 +548,7 @@ public class SelfCheck{
         ok((Boolean)isDown.invoke(null,true,91L,120L),"server down hb91");
         ok((Boolean)isDown.invoke(null,false,-1L,-1L),"server down unreachable");
         ok((Boolean)isDown.invoke(null,true,-1L,721L),"server down no hb run721");
-        ok(!(Boolean)isDown.invoke(null,true,-1L,300L),"server ok rollout no hb run300");
+        ok((Boolean)isDown.invoke(null,true,-1L,300L),"server missing hb stale v4.91");
         Method jl=sw.getDeclaredMethod("jsonLong",String.class,String.class);
         jl.setAccessible(true);
         ok((Long)jl.invoke(null,"{\"heartbeatAgeSec\":42,\"x\":1}","heartbeatAgeSec")==42L,"jsonLong 42");
@@ -723,8 +723,8 @@ public class SelfCheck{
            "health unknown unreachable not down");
         ok((Integer)hs.invoke(null,true,500,-1L,-1L)==2,
            "health unknown http500 not down");
-        ok((Integer)hs.invoke(null,true,200,-1L,-1L)==2,
-           "health unknown no ages not down");
+        ok((Integer)hs.invoke(null,true,200,-1L,-1L)!=0,
+           "health no ages not healthy v4.91");
         Method ttl=sw362.getDeclaredMethod("serverDownFreshPure",
             boolean.class,long.class,long.class);
         ttl.setAccessible(true);
@@ -918,7 +918,7 @@ public class SelfCheck{
         qcap.setAccessible(true);
         ok((Integer)qcap.invoke(null,"rainbow")==4500,"quota rainbow app share 4500");
         ok((Integer)qcap.invoke(null,"xweather")==450,"quota xweather reserve v3.84");
-        ok((Integer)qcap.invoke(null,"unknown")==0,"quota unknown no cap v3.84");
+        ok((Integer)qcap.invoke(null,"unknown")==1000,"quota unknown finite cap v4.91");
         ok((Integer)qcap.invoke(null,"weatherapi")>0,"quota weatherapi cap set");
         ok((Integer)qcap.invoke(null,"openweather")>0,"quota openweather cap set");
         ok((Integer)qcap.invoke(null,"google")==1200,"quota google monthly cap");

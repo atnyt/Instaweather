@@ -3,6 +3,10 @@ import android.app.*;
 import android.content.*;
 import android.os.Build;
 public class Scheduler{
+    // schedule()/schedulePendingPoll() read-modify-write the
+    // stored trigger + watchdog arming; synchronized so
+    // parallel callers cannot push the chain out or starve
+    // the watchdog.
     // Adaptive alarm-chain interval (pure, unit-tested). The old
     // fixed 3 min woke the phone 480x/day even when calm and on low
     // battery. Risk keeps the fast cadence (risk2 90s, risk1 3min,
@@ -42,7 +46,7 @@ public class Scheduler{
     // check into the future every time. A stored trigger still ahead
     // is kept, unless the adaptive interval just shrank (risk rose):
     // then it is pulled in, never pushed out.
-    public static void schedule(Context ctx){
+    public static synchronized void schedule(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
         if(am==null) return;
@@ -208,7 +212,7 @@ public class Scheduler{
     // check stays deduped by lastCheck, so no duplicate fetch.
     // Limit: exact alarms are Doze-quota limited and a force-stop
     // or container host kill can still block delivery.
-    public static void scheduleRevival(Context ctx){
+    public static synchronized void scheduleRevival(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
         if(am==null) return;
@@ -248,7 +252,7 @@ public class Scheduler{
         return next>now?Math.min(next,now+intervalMs)
                        :now+intervalMs;
     }
-    public static void schedulePendingPoll(Context ctx){
+    public static synchronized void schedulePendingPoll(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
         if(am==null) return;

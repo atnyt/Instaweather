@@ -22,7 +22,7 @@
 // alertId=controlId}, collapse_key "control" (only the newest
 // control survives offline queueing), HIGH priority for
 // server_down / NORMAL for server_ok (same split as main), TTL 900s. The app acks with
-// POST /ack (here and on main) header x-app-secret = device token,
+// POST /ack (here and on main) header x-app-secret = APP_SECRET,
 // JSON {controlId, type, ts}. Last control {controlId, type, ts,
 // title, body, ackedAt, attempts, lastSentAt, lastAttemptAt} lives
 // in shared D1 key "control-last" (attempts = FCM-accepted sends).
@@ -31,6 +31,9 @@
 // server_down, still ok for server_ok). Simulated down uses an
 // ephemeral sim- controlId and never writes control state, so a
 // simulation can neither suppress nor fake a real ack.
+// Required secrets: FCM_PROJECT_ID, FCM_CLIENT_EMAIL,
+// FCM_PRIVATE_KEY, TEST_SECRET and APP_SECRET (app ack/status
+// auth; same value as main worker + app Safe field).
 // Main worker URL from env (MAIN_URL var/secret) — the account's
 // workers.dev subdomain is not hard-coded in the repo. The service
 // binding (env.MAIN) routes by path, so the fallback host only
@@ -123,12 +126,16 @@ function safeEq(a, b) {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+// Returns true only when persisted; a swallowed failure used
+// to report ok:true while the transition state was lost (the
+// next cycle then re-notified or never recorded recovery).
 async function kvPut(env, k, v) {
   try {
     await env.DB.prepare(
       "INSERT INTO kv(k,v,exp) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, exp=excluded.exp")
       .bind(k, JSON.stringify(v), Date.now() + 30 * 24 * 3600 * 1000).run();
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 // ---- control state (shared D1 "control-last") ----
@@ -144,7 +151,7 @@ async function updateControl(env, mutator) {
     try {
       row = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?")
         .bind("control-last").first();
-    } catch { return { value: null, changed: false }; }
+    } catch { return { value: null, changed: false, error: true }; }
     let cur = null;
     if (row && !(row.exp && row.exp <= Date.now())) {
       // Corrupt control JSON must not throw every cycle forever:
@@ -166,9 +173,10 @@ async function updateControl(env, mutator) {
       if (r && r.meta && r.meta.changes === 1)
         return { value: next, changed: true };
       // Lost the race: re-read and let mutator decide again.
-    } catch { return { value: cur, changed: false }; }
+    } catch { return { value: cur, changed: false, error: true }; }
   }
-  return { value: await kvGet(env, "control-last"), changed: false };
+  return { value: await kvGet(env, "control-last"),
+    changed: false, conflict: true };
 }
 function controlSummary(c) {
   if (!c) return null;
@@ -200,37 +208,55 @@ function newControl(down, simulate) {
 async function getOrCreateControl(env, down) {
   const type = down ? "server_down" : "server_ok";
   const now = Date.now();
-  // Stamp the current handover epoch so the app can ignore a
-  // stale control from an older epoch (v3.87).
   const ho = await kvGet(env, "handover").catch(() => null);
   const epoch = ho ? cleanEpoch(ho.epoch) : null;
-  let reused = false;
-  const { value } = await updateControl(env, cur => {
-    if (cur && cur.type === type && !cur.ackedAt &&
-        cur.ts && cur.ts <= now + 5 * 60 * 1000 &&
-        now - cur.ts <= CONTROL_REUSE_MS) {
-      reused = true;
+  let reused = false, ackedExisting = false, capped = false;
+  let intendedWrite = false;
+  const { value, changed } = await updateControl(env, cur => {
+    reused = false; ackedExisting = false; capped = false;
+    intendedWrite = false;
+    if (cur && cur.type === type && cur.ackedAt &&
+        cur.ts && now - cur.ts <= CONTROL_REUSE_MS) {
+      // The phone already acked this transition (e.g. our state
+      // persist failed after the ack): that IS delivery. Never
+      // mint and send a second control for the same episode.
+      ackedExisting = true;
+      return null;
+    }
+    if (cur && cur.type === type && !cur.ackedAt) {
+      // Reuse the unacked control however old the retry is:
+      // minting a fresh controlId after the reuse window reset
+      // the attempt count and bypassed the resend cap.
+      if ((cur.attempts || 0) > CONTROL_MAX_RESENDS) {
+        capped = true;
+        return null;
+      }
+      reused = true; intendedWrite = true;
       return { ...cur, lastAttemptAt: now };
     }
-    reused = false;
+    intendedWrite = true;
     return { ...newControl(down, false), lastAttemptAt: now,
       ...(epoch != null ? { epoch } : {}) };
   });
-  // updateControl returns the stored record unchanged when its
-  // CAS retries are exhausted; that record may be the opposite
-  // type or already acked. Never send it as this transition's
-  // control — the next 10s check retries the transition.
+  if (ackedExisting)
+    return { control: null, reused: true, ackedExisting: true };
+  if (capped) return { control: null, reused: true, capped: true };
+  // A control whose state was not persisted must not be sent:
+  // its ack could never match and attempts would not count.
+  if (intendedWrite && !changed)
+    return { control: null, reused: false, persistFailed: true };
   if (!value || value.type !== type || value.ackedAt)
     return { control: null, reused: false };
   return { control: value, reused };
 }
 async function recordControlSent(env, controlId) {
   const now = Date.now();
-  await updateControl(env, cur =>
+  const r = await updateControl(env, cur =>
     cur && cur.controlId === controlId
       ? { ...cur, attempts: (cur.attempts || 0) + 1,
           lastSentAt: now, lastAttemptAt: now }
       : null);
+  return !!r.changed;
 }
 
 // ---- direct FCM (same pattern as main worker) ----
@@ -303,8 +329,13 @@ async function sendControl(env, control, reason, simulate) {
   try {
     const r = await sendDirect(env, control);
     if (r.ok) {
-      if (!simulate) await recordControlSent(env, control.controlId);
-      return { alerted: true, via: "direct" };
+      if (simulate) return { alerted: true, via: "direct" };
+      if (await recordControlSent(env, control.controlId))
+        return { alerted: true, via: "direct" };
+      // Sent but not recorded: fall through to the main-worker
+      // fallback with the SAME controlId so the send is recorded
+      // there (app dedupes by controlId) instead of reporting a
+      // success the resend cap cannot see.
     }
   } catch {}
   try {
@@ -319,12 +350,28 @@ async function sendControl(env, control, reason, simulate) {
           simulate: !!simulate }),
         signal: AbortSignal.timeout(10000),
       });
-    return { alerted: r.ok, via: "main" };
+    // Verify the fallback actually accepted THIS control: an
+    // HTTP 200 for a stale/different control, or a body that
+    // does not name our controlId/type, is not delivery.
+    const body = await r.json().catch(() => null);
+    const verified = r.ok && body && body.ok === true &&
+      body.controlId === control.controlId &&
+      body.type === control.type && body.stale !== true &&
+      body.capped !== true;
+    return { alerted: !!verified, via: "main",
+      ...(verified ? {} : { fallbackRejected: true,
+        fallbackStatus: r.status }) };
   } catch { return { alerted: false, via: "none" }; }
 }
 
 async function notify(env, down, reason) {
-  const { control } = await getOrCreateControl(env, down);
+  const got = await getOrCreateControl(env, down);
+  if (got.ackedExisting)
+    return { alerted: true, via: "already-acked", controlId: null };
+  if (got.capped)
+    return { alerted: false, via: "capped", capped: true,
+      controlId: null };
+  const { control } = got;
   if (!control) return { alerted: false, via: "none", controlId: null };
   // A previous attempt was FCM-accepted <3 min ago but its result
   // was lost (e.g. fallback response timeout): do not burn a resend
@@ -437,13 +484,19 @@ async function check(env, simulate) {
   const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
     healthyCount: confirmedDown && down ? 0 : healthyCount,
     pendingDown: down && !confirmedDown,
-    pendingUp: !down && !!st.down && !wantUp, reason,
+    // Recovery is pending from the first healthy sample until
+    // the server_ok notice is confirmed sent/acked, including
+    // while the 60s notify throttle or a failed send retries.
+    pendingUp: !down && confirmedDown, reason,
     lastAlertAttempt: (wantDown || wantUp) && result.via ? now : (st.lastAlertAttempt || null),
     lastAlert: result.alerted && down ? now : (st.lastAlert || null),
     via: result.via || st.via || null,
     directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) };
-  await kvPut(env, "watchdog-state", next);
-  return { ok: true, ...next, alerted: result.alerted,
+  const persisted = await kvPut(env, "watchdog-state", next);
+  return { ok: persisted, ...(persisted ? {} :
+      { error: "watchdog state persist failed" }),
+    ...next, alerted: result.alerted,
+    capped: !!result.capped,
     controlId: result.controlId || null,
     resent: !!(resend && resend.resent),
     control: resend ? resend.control
@@ -475,15 +528,20 @@ async function ack(req, env) {
   if (!controlId || controlId.length > 128 ||
       (type !== "server_down" && type !== "server_ok"))
     return Response.json({ ok: false, error: "bad control" }, { status: 400 });
-  let acked = false;
-  const { value } = await updateControl(env, cur => {
-    acked = false;
+  let acked = false, ackWriteNeeded = false;
+  const { value, changed } = await updateControl(env, cur => {
+    acked = false; ackWriteNeeded = false;
     if (!cur || cur.controlId !== controlId || cur.type !== type) return null;
     acked = true;
-    return cur.ackedAt ? null : { ...cur, ackedAt: Date.now() };
+    if (cur.ackedAt) return null;
+    ackWriteNeeded = true;
+    return { ...cur, ackedAt: Date.now() };
   });
   if (!acked)
     return Response.json({ ok: true, acked: false, ignored: true });
+  if (ackWriteNeeded && !changed)
+    return Response.json({ ok: false, acked: false,
+      error: "ack persist failed, retry" }, { status: 503 });
   return Response.json({ ok: true, acked: true, controlId, type,
     ackedAt: value ? value.ackedAt : null });
 }
@@ -504,20 +562,25 @@ export default {
   async fetch(req, env) {
     const u = new URL(req.url);
     if (u.pathname === "/status") {
+      if (req.method !== "GET")
+        return Response.json({ ok: false, error: "GET only" },
+          { status: 405 });
       const st = await kvGet(env, "watchdog-state");
       // Public shape minimal; detail behind x-test-secret or
-      // x-app-secret = device token (same auth as /ack).
+      // x-app-secret = APP_SECRET (same auth as /ack).
       const header = req.headers.get("x-app-secret") || "";
       const authed = (env.TEST_SECRET &&
           safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
         !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
       if (!authed)
-        return Response.json({ ok: true, down: st ? !!st.down : null });
+        return Response.json({ ok: st ? !st.down : false,
+          down: st ? !!st.down : null });
       // Auth-only diagnostics (v3.87): state/epoch/last handover
       // and synced place names only — never coordinates/token.
       const ho = await kvGet(env, "handover");
       const sy = await kvGet(env, "sync");
-      return Response.json({ ok: true, ...(st || {}),
+      return Response.json({ ok: st ? !st.down : false,
+        ...(st || {}),
         state: (ho && ho.state) || "NORMAL",
         epoch: ho && ho.epoch != null ? ho.epoch : null,
         lastHandoverAt: (ho && ho.lastHandoverAt) || null,
@@ -529,6 +592,9 @@ export default {
     }
     if (u.pathname === "/ack") return ack(req, env);
     if (u.pathname === "/simulate-down") {
+      if (req.method !== "POST")
+        return Response.json({ ok: false, error: "POST only" },
+          { status: 405 });
       if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
         return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
       return Response.json(await check(env, true));

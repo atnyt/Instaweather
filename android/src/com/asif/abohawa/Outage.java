@@ -200,12 +200,29 @@ public class Outage {
                     o.put("detail", detail.length() > 300
                         ? detail.substring(0, 300) : detail);
                 arr.put(o);
-                JSONArray keep = new JSONArray();
-                for (int i = Math.max(0, arr.length() - JOURNAL_CAP);
-                        i < arr.length(); i++)
-                    keep.put(arr.optJSONObject(i));
-                pr.edit().putString("outageJournal", keep.toString())
-                    .putLong("outageJournalSeq", seq).apply();
+                // Cap drops oldest NON-ack-needed entries
+                // (state/simulate) first. Ack-needed entries
+                // (alert/bmd/quota/place/route) are never
+                // dropped for the cap; the journal may exceed
+                // it until the server acks them.
+                while (arr.length() > JOURNAL_CAP) {
+                    int drop = -1;
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject x = arr.optJSONObject(i);
+                        String k = x == null ? ""
+                            : x.optString("kind", "");
+                        if (!k.equals("alert") && !k.equals("bmd")
+                                && !k.equals("quota")
+                                && !k.equals("place")
+                                && !k.equals("route")) {
+                            drop = i; break;
+                        }
+                    }
+                    if (drop < 0) break; // all ack-needed: keep
+                    arr.remove(drop);
+                }
+                pr.edit().putString("outageJournal", arr.toString())
+                    .putLong("outageJournalSeq", seq).commit();
             } catch (Exception ignored) {}
         }
     }
@@ -223,7 +240,7 @@ public class Outage {
     }
 
     private static void journalClear(Context ctx) {
-        prefs(ctx).edit().putString("outageJournal", "[]").apply();
+        prefs(ctx).edit().putString("outageJournal", "[]").commit();
     }
 
     // Delete only the entries included in the last sync
@@ -251,7 +268,7 @@ public class Outage {
         }
         pr.edit().putString("outageJournal", keep.toString())
             .remove("journalSentIds").remove("journalSentAt")
-            .apply();
+            .commit();
         return journalNeedsAck(ctx);
     }
 
@@ -528,7 +545,7 @@ public class Outage {
             journalAdd(ctx, "simulate", "down", 0, "",
                 "Test page simulate, no fake emergency sent");
         }
-        maybeBmdPoll(ctx);
+        // Simulate is state-only: NO BMD poll, NO real alert.
         return statusLine(ctx);
     }
 
@@ -595,6 +612,7 @@ public class Outage {
 
     static void maybeBmdPoll(final Context ctx) {
         if (state(ctx) != BACKUP) return;
+        if (simulated(ctx)) return; // test simulate: no BMD poll/alert
         SharedPreferences pr = prefs(ctx);
         long now = System.currentTimeMillis();
         if (now - pr.getLong("bmdAppPollAt", 0) < BMD_POLL_MS) return;
@@ -709,11 +727,18 @@ public class Outage {
         return 0;
     }
 
-    // Pure validator mirroring the server rules. points: saved
-    // place + dual + route {lat,lon} rows (may be empty).
-    // Returns {ok, sev, headline, instruction} or {why}.
     static String[] validateBmdCapPure(String xml, double[][] points,
             long now) {
+        return validateBmdCapPure(xml, points, null, now);
+    }
+    // Pure validator mirroring the server rules. points: saved
+    // place + dual + route {lat,lon} rows (may be empty);
+    // placeNames: the same places' names for areaDesc matching
+    // (no hardcoded district: relevance follows the saved
+    // place). Returns {ok, sev, headline, instruction},
+    // {future, onsetMs} for a not-yet-started warning, or {why}.
+    static String[] validateBmdCapPure(String xml, double[][] points,
+            String[] placeNames, long now) {
         String sender = xmlTag(xml, "sender").toLowerCase(Locale.US);
         String senderName = xmlTag(xml, "senderName");
         if (!sender.endsWith("@bmd.gov.bd")
@@ -731,13 +756,27 @@ public class Outage {
         if (infos.isEmpty()) infos.add(xml);
         String[] best = null;
         int bestSev = -1, bestEn = -1;
+        long earliestFutureOnset = 0;
         for (String info : infos) {
+            long onset = parseCapTime(xmlTag(info, "onset"));
             long expires = parseCapTime(xmlTag(info, "expires"));
-            if (expires <= now) continue;
+            // Expiry: a missing expires is not "already
+            // expired"; bound it by onset age instead.
+            if (expires > 0 && expires <= now) continue;
+            if (expires <= 0 && onset > 0
+                    && now - onset > 48 * 3600 * 1000L) continue;
             boolean relevant = false;
-            for (String a : xmlTags(info, "areaDesc"))
-                if (a.toLowerCase(Locale.US).contains("dhaka"))
-                    relevant = true;
+            for (String a : xmlTags(info, "areaDesc")) {
+                String area = a.toLowerCase(Locale.US);
+                if (placeNames != null)
+                    for (String pn : placeNames) {
+                        if (pn == null) continue;
+                        String tok = pn.split(",")[0].trim()
+                            .toLowerCase(Locale.US);
+                        if (tok.length() >= 3 && area.contains(tok))
+                            relevant = true;
+                    }
+            }
             if (!relevant && points != null)
                 for (String poly : xmlTags(info, "polygon"))
                     for (double[] pt : points)
@@ -745,6 +784,15 @@ public class Outage {
                                 && pointInPolygon(pt[0], pt[1], poly))
                             relevant = true;
             if (!relevant) continue;
+            // Onset in the future: not alertable yet, and NOT
+            // terminal — caller must keep the GUID unseen and
+            // retry at onset, or the warning is lost.
+            if (onset > now + 5 * 60 * 1000L) {
+                if (earliestFutureOnset == 0
+                        || onset < earliestFutureOnset)
+                    earliestFutureOnset = onset;
+                continue;
+            }
             String headline = xmlTag(info, "headline");
             if (headline.length() == 0) continue;
             int sev = bmdSev(xmlTag(info, "severity"));
@@ -757,8 +805,12 @@ public class Outage {
             }
         }
         if (best != null) return best;
+        if (earliestFutureOnset > 0)
+            return new String[]{"future",
+                String.valueOf(earliestFutureOnset)};
         long expires = parseCapTime(xmlTag(xml, "expires"));
-        if (expires <= now) return new String[]{"expired"};
+        if (expires > 0 && expires <= now)
+            return new String[]{"expired"};
         if (xmlTag(xml, "headline").length() == 0)
             return new String[]{"headline"};
         return new String[]{"area"};
@@ -788,6 +840,7 @@ public class Outage {
     static void pollBmdCap(Context ctx) {
         SharedPreferences pr = prefs(ctx);
         if (state(ctx) != BACKUP) return;
+        if (simulated(ctx)) return; // test simulate: no BMD alert
         long now = System.currentTimeMillis();
         try {
             String rss = httpGet(
@@ -796,6 +849,7 @@ public class Outage {
             int processed = 0, alerted = 0;
             boolean anyFail = false;
             double[][] points = WeatherEngine.relevancePoints(ctx);
+            String[] placeNames = WeatherEngine.relevancePlaceNames(ctx);
             for (int i = 1; i < chunks.length && processed < 10; i++) {
                 String guid = xmlTag(chunks[i], "guid");
                 String link = xmlTag(chunks[i], "link");
@@ -826,7 +880,24 @@ public class Outage {
                         .apply();
                     continue;
                 }
-                String[] v = validateBmdCapPure(xml, points, now);
+                String[] v = validateBmdCapPure(xml, points,
+                    placeNames, now);
+                if ("future".equals(v[0])) {
+                    // Onset ahead: GUID stays unseen, poll
+                    // again at onset (never mark seen/lose it).
+                    long onset = 0;
+                    try { onset = Long.parseLong(v[1]); }
+                    catch (Exception ignored) {}
+                    long retryAt = onset > now
+                        ? onset - BMD_POLL_MS
+                        : now - BMD_POLL_MS + 5 * 60 * 1000L;
+                    pr.edit().putLong("bmdAppPollAt", retryAt)
+                        .putString("bmdAppStatus",
+                            "BMD warning starts later, retry at onset")
+                        .apply();
+                    anyFail = true;
+                    continue;
+                }
                 if (!"ok".equals(v[0])) {
                     bmdMarkSeen(ctx, guid); continue;
                 }
