@@ -1130,5 +1130,14 @@ done
 grep -qF 'tv("No events scheduled"' android/src/com/asif/abohawa/CalendarActivity.java && { echo "FAIL v4.53 no-events line"; exit 1; }
 echo "PASS v4.53 calendar holiday colours present"
 
-echo ALL_SELFCHECKS_OK
+# Notification rules v4.54: normal weather latest only,
+# emergency red dot pinned, old emergency below.
+for pat in 'v4.54 notification rules' 'isNormalWeather' 'isEmergencyNotif' 'cancelOlderNormalWeather' 'PRIORITY_MAX' '0-emergency' '2-emergency-old' '1-weather-normal'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.54 notif: $pat"; exit 1; }
+done
+for pat in 'weather-normal' 'isNormalWeatherNotif' 'emergencyDisplayTitle'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.54 server notif: $pat"; exit 1; }
+done
+echo "PASS v4.54 notification rules present"
 
+echo ALL_SELFCHECKS_OK

@@ -1237,6 +1237,55 @@ public class WeatherEngine {
         pr.edit().putString("lastNotifyHashes",sb.toString())
           .putString("lastNotifyHash",hash).putLong("lastNotifyAt",now).commit();
     }
+    // v4.54 notification rules (Asif, 25 Dec): ONLY normal
+    // weather changes collapse to the latest one; emergency
+    // (sev3 / BMD warning) stays pinned first with a red dot
+    // at the very start of the title; an emergency delivered
+    // long after it happened keeps the red dot but sorts
+    // below the latest. Calendar, moon and every other
+    // notification are untouched by these rules.
+    static final String RED_DOT="\uD83D\uDD34 ";
+    static String plainTitle(String title){
+        String t=title==null?"":title.trim();
+        if(t.startsWith(RED_DOT.trim())) t=t.substring(RED_DOT.trim().length()).trim();
+        return t;
+    }
+    static boolean isNormalWeather(String title,int sev){
+        return sev<3&&"Weather suddenly changed".equals(plainTitle(title));
+    }
+    static boolean isEmergencyNotif(String title,int sev){
+        String t=plainTitle(title);
+        return sev>=3||"BMD warning".equals(t);
+    }
+    static boolean emergencyOld(long eventTs,long now){
+        return eventTs>0&&now-eventTs>2*3600*1000L;
+    }
+    static String displayTitle(String title,int sev){
+        if(!isEmergencyNotif(title,sev)) return title;
+        String t=plainTitle(title);
+        return RED_DOT+(t.length()>0?t:"Emergency");
+    }
+    // Cancel every older normal-weather notification still in
+    // the tray (own posts + server tray copies), so only the
+    // latest normal weather change remains visible.
+    static void cancelOlderNormalWeather(Context ctx,
+            NotificationManager nm,String keepTag,int keepId){
+        try{
+            if(nm==null||Build.VERSION.SDK_INT<23) return;
+            android.service.notification.StatusBarNotification[] act=
+                nm.getActiveNotifications();
+            if(act==null) return;
+            for(android.service.notification.StatusBarNotification sbn:act){
+                if(sbn==null||sbn.getNotification()==null) continue;
+                if(sbn.getId()==keepId&&keepTag!=null
+                        &&keepTag.equals(sbn.getTag())) continue;
+                CharSequence t=sbn.getNotification().extras
+                    .getCharSequence(Notification.EXTRA_TITLE);
+                if(t!=null&&isNormalWeather(t.toString(),1))
+                    nm.cancel(sbn.getTag(),sbn.getId());
+            }
+        }catch(Exception ignored){}
+    }
     public static boolean notifyAlert(Context ctx,String title,String body,int id){
         return notifyAlertSev(ctx,title,body,id,1);
     }
@@ -1250,6 +1299,11 @@ public class WeatherEngine {
     // after confirmed delivery, for callers that must not ack
     // or mark-seen before that (control pushes, pending).
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered){
+        return notifyAlertSev(ctx,title,body,id,sev,canonicalId,onDelivered,0);
+    }
+    // eventTs = when the alert actually happened (0 = now);
+    // only used to sort an old emergency below the latest.
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final long eventTs){
         // v3.82 audit: main thread-e sound copy/prepare na.
         // Truthful return: main-thread delivery is async, so
         // return false (not confirmed) instead of assuming
@@ -1259,7 +1313,7 @@ public class WeatherEngine {
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
             final Context app=ctx.getApplicationContext();
             new Thread(new Runnable(){public void run(){
-                boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId);
+                boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId,eventTs);
                 if(ok){
                     if(canonicalId!=null&&canonicalId.length()>0)
                         PendingAlerts.onAsyncDelivered(app,canonicalId);
@@ -1270,13 +1324,13 @@ public class WeatherEngine {
             }}).start();
             return false;
         }
-        boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId);
+        boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs);
         if(ok&&onDelivered!=null){
             try{ onDelivered.run(); }catch(Exception ignored){}
         }
         return ok;
     }
-    static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId){
+    static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
         try{
         boolean emerg=sev>=3;
         ensureDirectChannels(ctx);
@@ -1334,17 +1388,26 @@ public class WeatherEngine {
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
         else b=new Notification.Builder(ctx);
+        // v4.54: emergency = red dot first + highest priority
+        // + first sort key (pinned first as far as the phone
+        // allows); old emergency keeps the dot, sorts below
+        // the latest; normal weather sorts between the two.
+        boolean emergNotif=isEmergencyNotif(title,sev);
+        boolean oldEmerg=emergNotif&&emergencyOld(eventTs,nowMs);
         b.setSmallIcon(R.drawable.ic_launcher)
-         .setContentTitle(title)
+         .setContentTitle(displayTitle(title,sev))
          .setContentText(body)
          .setStyle(new Notification.BigTextStyle().bigText(body))
          .setContentIntent(pi)
          .setAutoCancel(true)
-         .setPriority(Notification.PRIORITY_HIGH)
+         .setPriority(emergNotif&&!oldEmerg
+             ?Notification.PRIORITY_MAX:Notification.PRIORITY_HIGH)
          .setCategory(Notification.CATEGORY_ALARM)
          .setVisibility(Notification.VISIBILITY_PUBLIC)
-         .setWhen(nowMs)
+         .setWhen(oldEmerg?eventTs:nowMs)
          .setShowWhen(true);
+        if(emergNotif) b.setSortKey(oldEmerg?"2-emergency-old":"0-emergency");
+        else if(isNormalWeather(title,sev)) b.setSortKey("1-weather-normal");
         if(emerg){
             // Stop action: sound thame, monitoring chole.
             Intent stopI=new Intent(ctx,AlarmReceiver.class);
@@ -1369,6 +1432,11 @@ public class WeatherEngine {
         // v4.19: record (alertId, own nid) BEFORE posting, so
         // the listener never cancels this own notification
         // thinking it is the tray copy (same tag, other nid).
+        // v4.54: latest normal weather replaces every older
+        // normal weather notification still in the tray.
+        if(isNormalWeather(title,sev))
+            cancelOlderNormalWeather(ctx,nm,
+                canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
         if(canonicalId!=null&&canonicalId.length()>0){
             PushReceiver.recordOwnNotif(ctx,canonicalId,id);
             nm.notify(canonicalId,id,b.build());

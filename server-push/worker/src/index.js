@@ -1169,6 +1169,12 @@ async function maybeRepushPending(env, maxSends) {
     if ((row.sev || 1) < 2) continue;
     if (row.key === "pending_test" ||
         row.key === "pending_delayed_test") continue;
+    // v4.54: a normal weather row superseded by a newer
+    // normal weather row is never repushed.
+    if (isNormalWeatherNotif(row.title, row.sev) && rows.some(o =>
+        o.alertId !== row.alertId &&
+        isNormalWeatherNotif(o.title, o.sev) &&
+        (o.createdAt || 0) > (row.createdAt || 0))) continue;
     const age = now - row.createdAt;
     // Stage reached by age; a late first check sends once and
     // jumps straight to that stage (no back-to-back duplicates).
@@ -1204,13 +1210,47 @@ async function deviceAuthed(req, env) {
   // the app Safe field). The device token is never auth.
   return !!(env.APP_SECRET && safeEq(header, env.APP_SECRET));
 }
+// v4.54 notification rules: ONLY normal weather changes
+// collapse to the latest; emergency (sev3 / BMD warning)
+// carries a red dot at the very start of the title.
+// Calendar/moon/other notifications are untouched.
+function plainNotifTitle(t) {
+  return String(t || "").replace(/^\u{1F534}\s*/u, "").trim();
+}
+function isNormalWeatherNotif(title, sev) {
+  return (sev || 1) < 3 &&
+    plainNotifTitle(title) === "Weather suddenly changed";
+}
+function isEmergencyNotif(title, sev) {
+  return (sev || 1) >= 3 || plainNotifTitle(title) === "BMD warning";
+}
+function emergencyDisplayTitle(title, sev) {
+  if (!isEmergencyNotif(title, sev)) return title;
+  const t = plainNotifTitle(title);
+  return "\u{1F534} " + (t || "Emergency");
+}
 // POST /pending: app-open flush source. Auth = APP_SECRET.
 async function pendingList(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env)))
     return json({ ok: false, error: "forbidden" }, 403);
   await materializeDelayedPending().catch(() => {});
-  const rows = await pendingRows();
+  const allRows = await pendingRows();
+  // v4.54: older normal weather rows are superseded by the
+  // latest one — ack and drop them, never deliver the stack.
+  let latestNormalAt = -1;
+  for (const r of allRows)
+    if (isNormalWeatherNotif(r.title, r.sev))
+      latestNormalAt = Math.max(latestNormalAt, r.createdAt || 0);
+  const rows = [];
+  for (const r of allRows) {
+    if (latestNormalAt >= 0 && isNormalWeatherNotif(r.title, r.sev)
+        && (r.createdAt || 0) < latestNormalAt) {
+      await pendingAck(r.alertId).catch(() => {});
+      continue;
+    }
+    rows.push(r);
+  }
   return json({ ok: true, pending: rows, count: rows.length });
 }
 // POST /pending-test: create a pending alert with NO push, so
@@ -4040,16 +4080,22 @@ async function sendPush(env, token, msg) {
   const sev = parseInt(data.sev, 10);
   const high = msg.priority ? msg.priority === "HIGH"
     : data.type === "server_down" || sev >= 2;
+  // v4.54: normal weather only — one collapse key, so FCM
+  // keeps only the latest while the phone is offline.
+  const normalWeather = data.type === "alert" &&
+    isNormalWeatherNotif(msg.title || data.title, sev);
   const collapseKey = msg.collapseKey ||
     (data.type === "loc" ? "loc"
       : (data.type === "server_down" || data.type === "server_ok")
-        ? "control" : null);
+        ? "control" : normalWeather ? "weather-normal" : null);
+  const displayTitle = data.type === "alert"
+    ? emergencyDisplayTitle(msg.title, sev) : msg.title;
   const message = { token, data,
     android: { priority: high ? "HIGH" : "NORMAL",
       ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s",
       ...(collapseKey ? { collapse_key: collapseKey } : {}) } };
   if (msg.title) {
-    message.notification = { title: msg.title, body: msg.body };
+    message.notification = { title: displayTitle, body: msg.body };
     message.android.notification = { channel_id: "alerts", sound: "default",
       tag: msg.tag || "instaweather" };
   }
@@ -4083,10 +4129,14 @@ async function sendPush(env, token, msg) {
   // alertId; app dedupe by alertId/eventId/tray record
   // prevents double buzz whichever track lands first.
   if (sev >= 2 && msg.title && data.alertId) {
-    const dataMsg = { token, data: { ...data, track: "data" },
-      android: { priority: "HIGH", ttl: message.android.ttl } };
+    const dataMsg = { token,
+      data: { ...data, track: "data",
+        ...(displayTitle ? { title: displayTitle } : {}) },
+      android: { priority: "HIGH", ttl: message.android.ttl,
+        ...(collapseKey ? { collapse_key: collapseKey } : {}) } };
     const notifMsg = { ...message,
-      data: { ...data, track: "notif" },
+      data: { ...data, track: "notif",
+        ...(displayTitle ? { title: displayTitle } : {}) },
       android: { ...message.android,
         notification: { ...message.android.notification,
           tag: data.alertId } } };

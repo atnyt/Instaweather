@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.53 Calendar: govt holidays red; today+holiday dark premium grey pure full circle, white number; agenda header Next holiday, no Today pill/plus; no No-events line, schedule only when exists. Logic preserved.",
- "versionCode": 173,
- "versionName": "4.53"
+ "notes": "v4.54 Notification rules: normal weather changes collapse to latest only; emergency pinned first with red dot at title start; old emergency below latest, red dot kept; calendar/moon/other notifications unchanged.",
+ "versionCode": 174,
+ "versionName": "4.54"
 }

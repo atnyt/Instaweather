@@ -941,6 +941,36 @@ screenOffSoundOn(app))) claim.add(a);
                         keep.toString()).apply();
                     return 0;
                 }
+                // v4.54: normal weather collapses to the
+                // latest only — older normal weather rows in
+                // this flush are acked and dropped, never
+                // shown. Emergency/calendar/moon untouched.
+                long latestNormalAt=-1;
+                for (JSONObject a : claim) {
+                    if (WeatherEngine.isNormalWeather(
+                            a.optString("title", ""),
+                            a.optInt("sev", 1)))
+                        latestNormalAt = Math.max(latestNormalAt,
+                            a.optLong("createdAt", 0));
+                }
+                if (latestNormalAt >= 0) {
+                    java.util.List<JSONObject> keptClaim =
+                        new java.util.ArrayList<>();
+                    for (JSONObject a : claim) {
+                        if (WeatherEngine.isNormalWeather(
+                                a.optString("title", ""),
+                                a.optInt("sev", 1))
+                                && a.optLong("createdAt", 0)
+                                    < latestNormalAt) {
+                            String oldId = a.optString("alertId", "");
+                            if (oldId.length() > 0)
+                                ackAlertAsync(app, oldId);
+                            continue;
+                        }
+                        keptClaim.add(a);
+                    }
+                    claim = keptClaim;
+                }
                 // Commit before show.
                 pr.edit().putString("localPending",
                     keep.toString()).commit();
@@ -951,7 +981,8 @@ screenOffSoundOn(app))) claim.add(a);
                     boolean delivered = WeatherEngine.notifyAlertSev(
                         app, a.optString("title", "Instaweather"),
                         a.optString("body", ""),
-                        a.optInt("nid", 1098), sev, alertId);
+                        a.optInt("nid", 1098), sev, alertId, null,
+                        a.optLong("createdAt", 0));
                     if (delivered) {
                         shown++;
                         recordAlertShown(app,
