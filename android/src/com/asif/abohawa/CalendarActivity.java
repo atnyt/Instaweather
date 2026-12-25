@@ -11,12 +11,15 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
-// v4.63 Calendar 16 dot same: govt holiday (not today) red dot
-// same-to-same as the reference picture (measured: 5dp dot,
-// 4dp clear gap below the Bangla date), centred,
-// never touching it -- dot is in the centre flow with a matching
-// top spacer, so number+Bangla stay exactly where neighbours are.
-// Today+holiday cell and everything else exact.
+// v4.64 Calendar 16 disappeared fix: the v4.63 in-flow dot
+// (9dp top spacer + number + Bangla + 4dp gap + 5dp dot) made
+// the centre block taller than the circle, so Android squeezed
+// the date number away (16 missing, tiny red speck). Now the
+// centre block is number+Bangla only, exactly like neighbours,
+// and the 5dp red dot is an overlay positioned from the Bangla
+// date's measured bottom + exact 4dp gap, centred -- it can
+// never squeeze, push or touch the number/Bangla. Everything
+// else exact.
 // v4.60 Calendar today-holiday cell: today+govt holiday shows
 // only the date number (previous 23sp size, exact centre, no
 // Bangla date under it) with the red dot below, slightly bigger
@@ -507,18 +510,14 @@ public class CalendarActivity extends Activity{
                     0xFF1E1E1E,BLACK,WHITE,Math.max(1,dp(1.5f))));
                 int numColor=tod?(hol!=null?WHITE:BLACK)
                     :(!inMonth?0xFF555555:dayColor(day,hol));
-                // v4.63 holiday dot same: flow dot below Bangla
-                // date, top spacer = gap(4)+dot(5) keeps the
-                // number+Bangla exactly aligned with neighbours
+                // v4.64 holiday dot overlay: centre block stays
+                // number+Bangla only (aligned with neighbours,
+                // never squeezed); dot overlays below it.
                 boolean todayHol=tod&&hol!=null;
                 boolean holDotFlow=hol!=null&&!todayHol;
                 if(holDotFlow){
-                    View tsp=new View(this);
-                    tsp.setLayoutParams(new LinearLayout.LayoutParams(1,dp(9)));
-                    centre.addView(tsp);
                     inner.setClipChildren(false);
                     cell.setClipChildren(false);
-                    centre.setClipChildren(false);
                 }
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
                 dn.setGravity(Gravity.CENTER); dn.setIncludeFontPadding(false);
@@ -554,18 +553,34 @@ public class CalendarActivity extends Activity{
                 FrameLayout.LayoutParams clp=new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.CENTER);
-                if(holDotFlow){
-                    // exact 4dp clear gap under the Bangla date (reference)
-                    View gsp=new View(this);
-                    gsp.setLayoutParams(new LinearLayout.LayoutParams(1,dp(4)));
-                    centre.addView(gsp);
-                    LinearLayout.LayoutParams flp=new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,dp(5));
-                    flp.gravity=Gravity.CENTER_HORIZONTAL;
-                    centre.addView(dots,flp);
-                }
                 inner.addView(centre,clp);
-                if(!holDotFlow&&dots.getChildCount()>0){
+                if(holDotFlow){
+                    // overlay dot: top = measured Bangla bottom
+                    // + exact 4dp clear gap, centred. Hidden until
+                    // positioned, so it never flashes misplaced.
+                    final FrameLayout.LayoutParams olp=new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+                    olp.topMargin=dp(circleDp/2+24);
+                    dots.setVisibility(View.INVISIBLE);
+                    inner.addView(dots,olp);
+                    final LinearLayout fCentre=centre;
+                    final TextView fBt=bt;
+                    final LinearLayout fDots=dots;
+                    centre.addOnLayoutChangeListener(
+                        new View.OnLayoutChangeListener(){
+                        public void onLayoutChange(View v,int l,int t,int r,int b,
+                                int ol,int ot,int orr,int ob){
+                            int want=fCentre.getTop()+fBt.getBottom()+dp(4);
+                            if(olp.topMargin!=want){
+                                olp.topMargin=want;
+                                fDots.setLayoutParams(olp);
+                            }
+                            fDots.setVisibility(View.VISIBLE);
+                        }});
+                }
+                else if(dots.getChildCount()>0){
                     FrameLayout.LayoutParams dlp=new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,

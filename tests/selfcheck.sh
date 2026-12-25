@@ -1193,12 +1193,13 @@ for pat in 'v4.61 Calendar remove extra oval' 'boolean highlight' 'if(highlight)
 done
 echo "PASS v4.61 calendar remove extra oval present"
 
-# Calendar 16 dot same v4.63: holiday (not today) red dot in
-# centre flow below Bangla date, reference-measured 4dp gap,
-# 5dp dot, top spacer 9dp keeps number+Bangla aligned.
-for pat in 'v4.63 Calendar 16 dot same' 'boolean holDotFlow=hol!=null&&!todayHol;' 'new LinearLayout.LayoutParams(1,dp(9))' 'new LinearLayout.LayoutParams(1,dp(4))' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'if(!holDotFlow&&dots.getChildCount()>0){'; do
-  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.63 16 dot: $pat"; exit 1; }
+# Calendar 16 disappeared fix v4.64: holiday dot is an overlay
+# below the Bangla date (measured bottom + exact 4dp gap), centre
+# block number+Bangla only so the number can never be squeezed.
+for pat in 'v4.64 Calendar 16 disappeared fix' 'boolean holDotFlow=hol!=null&&!todayHol;' 'fCentre.getTop()+fBt.getBottom()+dp(4)' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'Gravity.TOP|Gravity.CENTER_HORIZONTAL'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.64 16 fix: $pat"; exit 1; }
 done
-echo "PASS v4.63 calendar 16 dot same present"
+if grep -qF 'new LinearLayout.LayoutParams(1,dp(9))' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.64 spacer back"; exit 1; fi
+echo "PASS v4.64 calendar 16 disappeared fix present"
 
 echo ALL_SELFCHECKS_OK
