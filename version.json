@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.71 Calendar removed from 4-dot menu; realistic 3D calendar icon on Multi-day card above Tue column (left edge Tue T aligned, transparent, a bit bigger, slightly lower), click opens Calendar, month/date auto daily, red dot govt holiday only, white dot event today, none normal; everything else exact.",
- "versionCode": 191,
- "versionName": "4.71"
+ "notes": "v4.72 Calendar icon fixed per Gemini: real high-res transparent 3D metallic calendar base image (user image 2, DEC/25/red dot masked out) as PNG drawable, only live dynamic month/day text centred on top, clean right/top margin in Multi-day header rings clear of card border/Tue, click opens Calendar, auto date, red dot govt holiday only, white dot event today, none normal, Calendar still out of 4-dot menu; everything else exact.",
+ "versionCode": 192,
+ "versionName": "4.72"
 }

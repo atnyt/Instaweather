@@ -320,7 +320,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
 cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
 package com.asif.abohawa;
-public final class R{ public static final class drawable{ public static final int ic_launcher=1; } public static final class raw{ public static final int alert_tone=2; } }
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; } public static final class raw{ public static final int alert_tone=2; } }
 JAVA
 find android/src -name '*.java' > "$TMP/sources.txt"
 echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
@@ -1258,10 +1258,19 @@ echo "PASS v4.70 cross tick bold less main glass present"
 
 # v4.71 calendar icon shift: Calendar out of 4-dot menu,
 # realistic icon above Tue column, auto date, dots rule.
-for pat in 'v4.71 Calendar removed from 4-dot menu' 'class CalendarIconView' 'v4.71 realistic 3D calendar icon' 'left edge aligned Tue T start' 'red dot' 'white dot if event today' 'scheduleMidnight' 'calIcon.setContentDescription("Calendar")' '4*colWH+(colWH-labelW)/2-dp(3)' 'dp(54),dp(54)'; do
+for pat in 'v4.71 Calendar removed from 4-dot menu' 'class CalendarIconView' 'red dot' 'white dot if event today' 'scheduleMidnight' 'calIcon.setContentDescription("Calendar")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.71 calendar icon: $pat"; exit 1; }
 done
 if grep -qF 'menuRow("Calendar"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.71 Calendar still in menu"; exit 1; fi
 echo "PASS v4.71 calendar icon shift present"
+
+# v4.72 real 3D calendar base image + dynamic text only:
+# transparent PNG drawable, no flat custom drawing, clean
+# right/top margin in Multi-day header.
+for pat in 'v4.72 real 3D calendar base image' 'R.drawable.calendar_base' 'ONLY live dynamic month + day' 'dp(60),dp(64)' 'headW-dp(64)' 'clean right/top margin'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.72 calendar base: $pat"; exit 1; }
+done
+test -f android/res/drawable-nodpi/calendar_base.png || { echo "FAIL v4.72 calendar_base.png missing"; exit 1; }
+echo "PASS v4.72 real 3d calendar base present"
 
 echo ALL_SELFCHECKS_OK

@@ -5475,16 +5475,21 @@ public class MainActivity extends Activity{
         col.addView(tt);
         return col;
     }
-    // v4.71 realistic 3D calendar icon (user image 2): black-
-    // white, 3 metal rings through 3 holes, no background
-    // (transparent), month/date auto-update daily, red dot
-    // only govt holiday, white dot if event today, none on
-    // normal day. No page-flip animation.
+    // v4.72 real 3D calendar base image (user image 2 as
+    // transparent PNG drawable calendar_base, DEC/25/red dot
+    // masked out of the asset) + ONLY live dynamic month/day
+    // text centred on top. No flat custom vector drawing.
+    // Month/date auto-update daily, red dot only govt
+    // holiday, white dot if event today, none on normal day.
+    // No page-flip animation.
+    static Bitmap calBaseBmp=null;
     class CalendarIconView extends View{
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         final Runnable midnight=new Runnable(){public void run(){
             invalidate(); scheduleMidnight(); }};
-        CalendarIconView(){ super(MainActivity.this); }
+        CalendarIconView(){ super(MainActivity.this);
+            if(calBaseBmp==null) calBaseBmp=BitmapFactory.decodeResource(
+                getResources(),R.drawable.calendar_base); }
         void scheduleMidnight(){
             removeCallbacks(midnight);
             Calendar n=Calendar.getInstance();
@@ -5506,81 +5511,23 @@ public class MainActivity extends Activity{
             String dom=String.valueOf(today.get(Calendar.DAY_OF_MONTH));
             boolean hol=BdCalendar.holiday(MainActivity.this,today)!=null;
             boolean ev=!BdCalendar.eventsOn(MainActivity.this,today).isEmpty();
-            float x=w*0.055f,y=h*0.10f,bw=w*0.89f,bh=h*0.86f,r=w*0.16f;
-            // soft shadow, no background plate
-            p.reset(); p.setAntiAlias(true); p.setStyle(Paint.Style.FILL);
-            p.setColor(Color.argb(150,0,0,0));
-            cv.drawRoundRect(new RectF(x+w*0.02f,y+h*0.05f,x+bw+w*0.02f,y+bh+h*0.05f),r,r,p);
-            // stacked pages under body
-            p.setColor(0xFF8A8A8A);
-            cv.drawRoundRect(new RectF(x+w*0.03f,y+h*0.035f,x+bw+w*0.03f,y+bh+h*0.035f),r,r,p);
-            p.setColor(0xFFC9C9C9);
-            cv.drawRoundRect(new RectF(x+w*0.015f,y+h*0.018f,x+bw+w*0.015f,y+bh+h*0.018f),r,r,p);
-            // outer dark frame
-            p.setShader(new LinearGradient(x,y,x,y+bh,
-                new int[]{0xFF454545,0xFF171717},null,Shader.TileMode.CLAMP));
-            cv.drawRoundRect(new RectF(x,y,x+bw,y+bh),r,r,p);
-            p.setShader(null); p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Math.max(1f,w*0.018f)); p.setColor(0xFFBDBDBD);
-            cv.drawRoundRect(new RectF(x,y,x+bw,y+bh),r,r,p);
-            // inner page: dark header + white paper
-            float ix=x+bw*0.07f,iy=y+bh*0.07f,iw=bw*0.86f,ih=bh*0.86f,ir=r*0.75f;
-            float hh=ih*0.40f;
-            cv.save();
-            Path clip=new Path();
-            clip.addRoundRect(new RectF(ix,iy,ix+iw,iy+ih),ir,ir,Path.Direction.CW);
-            cv.clipPath(clip);
-            p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(ix,iy,ix,iy+hh,
-                new int[]{0xFF4D4D4D,0xFF1B1B1B},null,Shader.TileMode.CLAMP));
-            cv.drawRect(ix,iy,ix+iw,iy+hh,p);
-            p.setShader(new LinearGradient(ix,iy+hh,ix,iy+ih,
-                new int[]{0xFFFFFFFF,0xFFE4E4E4},null,Shader.TileMode.CLAMP));
-            cv.drawRect(ix,iy+hh,ix+iw,iy+ih,p);
-            p.setShader(null);
-            // gloss sweep on header
-            p.setColor(Color.argb(36,255,255,255));
-            Path gloss=new Path();
-            gloss.moveTo(ix,iy+hh); gloss.lineTo(ix+iw*0.55f,iy);
-            gloss.lineTo(ix+iw*0.82f,iy); gloss.lineTo(ix+iw*0.28f,iy+hh);
-            gloss.close(); cv.drawPath(gloss,p);
-            // page curl bottom-right
-            p.setColor(0xFFD8D8D8);
-            Path curl=new Path();
-            curl.moveTo(ix+iw*0.78f,iy+ih); curl.lineTo(ix+iw,iy+ih*0.80f);
-            curl.lineTo(ix+iw,iy+ih); curl.close(); cv.drawPath(curl,p);
-            p.setColor(0xFFF4F4F4);
-            Path curl2=new Path();
-            curl2.moveTo(ix+iw*0.78f,iy+ih);
-            curl2.quadTo(ix+iw*0.94f,iy+ih*0.94f,ix+iw,iy+ih*0.80f);
-            curl2.lineTo(ix+iw,iy+ih); curl2.close(); cv.drawPath(curl2,p);
-            cv.restore();
-            // month + date, auto from today
+            // real 3D base image, transparent background
+            p.reset(); p.setAntiAlias(true); p.setFilterBitmap(true);
+            if(calBaseBmp!=null) cv.drawBitmap(calBaseBmp,null,
+                new RectF(0,0,w,h),p);
+            // ONLY live dynamic month + day, clean centred
             p.setStyle(Paint.Style.FILL); p.setTextAlign(Paint.Align.CENTER);
             p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
-            p.setColor(0xFFF2F2F2); p.setTextSize(iw*0.24f);
-            cv.drawText(mon,ix+iw/2f,iy+hh*0.86f,p);
-            p.setColor(0xFF171717); p.setTextSize(iw*(dom.length()>1?0.52f:0.58f));
-            cv.drawText(dom,ix+iw/2f,iy+hh+(ih-hh)*0.78f,p);
-            // 3 holes + 3 metal rings
-            float[] ringX={ix+iw*0.22f,ix+iw*0.50f,ix+iw*0.78f};
-            for(float cx:ringX){
-                p.setStyle(Paint.Style.FILL); p.setColor(0xFF050505);
-                cv.drawCircle(cx,iy+hh*0.30f,w*0.055f,p);
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Math.max(1f,w*0.016f)); p.setColor(0xFF9A9A9A);
-                cv.drawCircle(cx,iy+hh*0.30f,w*0.055f,p);
-                p.setStrokeCap(Paint.Cap.ROUND);
-                p.setStrokeWidth(w*0.075f); p.setColor(0xFFD9D9D9);
-                cv.drawArc(new RectF(cx-w*0.055f,h*0.015f,cx+w*0.055f,iy+hh*0.34f),
-                    180,360,false,p);
-                p.setStrokeWidth(w*0.028f); p.setColor(0xFF6E6E6E);
-                cv.drawArc(new RectF(cx-w*0.055f,h*0.015f,cx+w*0.055f,iy+hh*0.34f),
-                    180,180,false,p);
-            }
+            p.setColor(0xFFF2F2F2); p.setTextSize(w*0.135f);
+            Paint.FontMetrics fm=p.getFontMetrics();
+            cv.drawText(mon,w*0.50f,h*0.335f-(fm.ascent+fm.descent)/2f,p);
+            p.setColor(0xFF171717);
+            p.setTextSize(w*(dom.length()>1?0.34f:0.36f));
+            fm=p.getFontMetrics();
+            cv.drawText(dom,w*0.50f,h*0.655f-(fm.ascent+fm.descent)/2f,p);
             // dot: red holiday only, white event, none normal
             if(hol||ev){
-                float dx=ix+iw*0.90f,dy=iy+hh*0.30f,dr=w*0.045f;
+                float dx=w*0.859f,dy=h*0.217f,dr=w*0.032f;
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(hol?0xFFE53935:0xFFFFFFFF);
                 cv.drawCircle(dx,dy,dr,p);
@@ -5591,15 +5538,15 @@ public class MainActivity extends Activity{
     }
     View dailyCard(final JSONArray daily,int todayIsDay,final JSONObject ui){
         LinearLayout c=card(); c.setBackground(glassCardBg());
-        // v4.71 header: title left, calendar icon above 5th
-        // (Tue) column, left edge aligned Tue T start, a bit
-        // bigger, slightly lower (preview5), transparent bg.
+        // v4.72 header: title left, real 3D calendar icon
+        // above Tue column with clean right/top margin so
+        // rings never collide with card border or Tue.
         float screenDpH=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
         int colWH=Math.max(dp(56),dp((int)((screenDpH-28-32)/5)));
         FrameLayout head=new FrameLayout(this);
         head.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(58)));
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(68)));
         LinearLayout titleBox=new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.addView(tv("Multi-day forecast",20,Color.WHITE,3));
@@ -5625,9 +5572,12 @@ public class MainActivity extends Activity{
         measure.setTextSize(15*getResources().getDisplayMetrics().scaledDensity);
         measure.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
         int labelW=(int)measure.measureText(fifth);
-        FrameLayout.LayoutParams calLp=new FrameLayout.LayoutParams(dp(54),dp(54));
+        // icon 60x64dp, right margin 4dp inside header,
+        // top margin 2dp: rings clear of border and Tue
+        int headW=dp((int)(screenDpH-60));
+        FrameLayout.LayoutParams calLp=new FrameLayout.LayoutParams(dp(60),dp(64));
         calLp.gravity=Gravity.TOP|Gravity.LEFT;
-        calLp.setMargins(Math.max(0,4*colWH+(colWH-labelW)/2-dp(3)),dp(4),0,0);
+        calLp.setMargins(Math.max(0,headW-dp(64)),dp(2),0,0);
         head.addView(calIcon,calLp);
         c.addView(head);
         HorizontalScrollView hs=new HorizontalScrollView(this);
