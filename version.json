@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.70 Calendar cross/tick bold a bit less (same 15.84dp box, cross = tick); main page cards light glass, Partly Cloudy pill glass, text clear, top circle unchanged; everything else exact.",
- "versionCode": 190,
- "versionName": "4.70"
+ "notes": "v4.71 Calendar removed from 4-dot menu; realistic 3D calendar icon on Multi-day card above Tue column (left edge Tue T aligned, transparent, a bit bigger, slightly lower), click opens Calendar, month/date auto daily, red dot govt holiday only, white dot event today, none normal; everything else exact.",
+ "versionCode": 191,
+ "versionName": "4.71"
 }

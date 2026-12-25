@@ -50,6 +50,7 @@ public class MainActivity extends Activity{
     final Handler volumeSyncHandler=new Handler(Looper.getMainLooper());
     Runnable volumeSync=null; int lastVolumePct=-1;
     RadarView radarView; TextView radarStatusTv; int radarGen=0;
+    View calIconView; // v4.71 homepage calendar icon
     int radarZoom=7; TextView[] radarZoomPills=new TextView[3];
     final Handler radarHandler=new Handler(Looper.getMainLooper());
     Runnable radarStep=null; boolean radarPlaying=false;
@@ -519,7 +520,7 @@ public class MainActivity extends Activity{
         locReceiver=null;
     }
     protected void onResume(){
-        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
+        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -1632,11 +1633,8 @@ public class MainActivity extends Activity{
         menuPanel.addView(menuRow("Radar",new View.OnClickListener(){
             public void onClick(View v){ openRadar(); }}));
         menuPanel.addView(menuDivider());
-        menuPanel.addView(menuRow("Calendar",new View.OnClickListener(){
-            public void onClick(View v){ closePanels();
-                startActivity(new android.content.Intent(MainActivity.this,
-                    CalendarActivity.class)); }}));
-        menuPanel.addView(menuDivider());
+        // v4.71 Calendar removed from 4-dot menu: homepage
+        // calendar icon on Multi-day card opens Calendar.
         menuPanel.addView(menuRow("Salat",new View.OnClickListener(){
             public void onClick(View v){ openSalat(); }}));
         menuScroll=panelShell(menuPanel,140,Gravity.RIGHT); // text-size pill
@@ -5477,11 +5475,161 @@ public class MainActivity extends Activity{
         col.addView(tt);
         return col;
     }
+    // v4.71 realistic 3D calendar icon (user image 2): black-
+    // white, 3 metal rings through 3 holes, no background
+    // (transparent), month/date auto-update daily, red dot
+    // only govt holiday, white dot if event today, none on
+    // normal day. No page-flip animation.
+    class CalendarIconView extends View{
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Runnable midnight=new Runnable(){public void run(){
+            invalidate(); scheduleMidnight(); }};
+        CalendarIconView(){ super(MainActivity.this); }
+        void scheduleMidnight(){
+            removeCallbacks(midnight);
+            Calendar n=Calendar.getInstance();
+            n.add(Calendar.DAY_OF_YEAR,1);
+            n.set(Calendar.HOUR_OF_DAY,0); n.set(Calendar.MINUTE,0);
+            n.set(Calendar.SECOND,2); n.set(Calendar.MILLISECOND,0);
+            postDelayed(midnight,Math.max(1000L,
+                n.getTimeInMillis()-System.currentTimeMillis()));
+        }
+        protected void onAttachedToWindow(){ super.onAttachedToWindow();
+            scheduleMidnight(); }
+        protected void onDetachedFromWindow(){
+            removeCallbacks(midnight); super.onDetachedFromWindow(); }
+        protected void onDraw(Canvas cv){
+            float w=getWidth(),h=getHeight(); if(w==0||h==0) return;
+            Calendar today=Calendar.getInstance();
+            String mon=new SimpleDateFormat("MMM",Locale.ENGLISH)
+                .format(today.getTime()).toUpperCase(Locale.ENGLISH);
+            String dom=String.valueOf(today.get(Calendar.DAY_OF_MONTH));
+            boolean hol=BdCalendar.holiday(MainActivity.this,today)!=null;
+            boolean ev=!BdCalendar.eventsOn(MainActivity.this,today).isEmpty();
+            float x=w*0.055f,y=h*0.10f,bw=w*0.89f,bh=h*0.86f,r=w*0.16f;
+            // soft shadow, no background plate
+            p.reset(); p.setAntiAlias(true); p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.argb(150,0,0,0));
+            cv.drawRoundRect(new RectF(x+w*0.02f,y+h*0.05f,x+bw+w*0.02f,y+bh+h*0.05f),r,r,p);
+            // stacked pages under body
+            p.setColor(0xFF8A8A8A);
+            cv.drawRoundRect(new RectF(x+w*0.03f,y+h*0.035f,x+bw+w*0.03f,y+bh+h*0.035f),r,r,p);
+            p.setColor(0xFFC9C9C9);
+            cv.drawRoundRect(new RectF(x+w*0.015f,y+h*0.018f,x+bw+w*0.015f,y+bh+h*0.018f),r,r,p);
+            // outer dark frame
+            p.setShader(new LinearGradient(x,y,x,y+bh,
+                new int[]{0xFF454545,0xFF171717},null,Shader.TileMode.CLAMP));
+            cv.drawRoundRect(new RectF(x,y,x+bw,y+bh),r,r,p);
+            p.setShader(null); p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f,w*0.018f)); p.setColor(0xFFBDBDBD);
+            cv.drawRoundRect(new RectF(x,y,x+bw,y+bh),r,r,p);
+            // inner page: dark header + white paper
+            float ix=x+bw*0.07f,iy=y+bh*0.07f,iw=bw*0.86f,ih=bh*0.86f,ir=r*0.75f;
+            float hh=ih*0.40f;
+            cv.save();
+            Path clip=new Path();
+            clip.addRoundRect(new RectF(ix,iy,ix+iw,iy+ih),ir,ir,Path.Direction.CW);
+            cv.clipPath(clip);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(ix,iy,ix,iy+hh,
+                new int[]{0xFF4D4D4D,0xFF1B1B1B},null,Shader.TileMode.CLAMP));
+            cv.drawRect(ix,iy,ix+iw,iy+hh,p);
+            p.setShader(new LinearGradient(ix,iy+hh,ix,iy+ih,
+                new int[]{0xFFFFFFFF,0xFFE4E4E4},null,Shader.TileMode.CLAMP));
+            cv.drawRect(ix,iy+hh,ix+iw,iy+ih,p);
+            p.setShader(null);
+            // gloss sweep on header
+            p.setColor(Color.argb(36,255,255,255));
+            Path gloss=new Path();
+            gloss.moveTo(ix,iy+hh); gloss.lineTo(ix+iw*0.55f,iy);
+            gloss.lineTo(ix+iw*0.82f,iy); gloss.lineTo(ix+iw*0.28f,iy+hh);
+            gloss.close(); cv.drawPath(gloss,p);
+            // page curl bottom-right
+            p.setColor(0xFFD8D8D8);
+            Path curl=new Path();
+            curl.moveTo(ix+iw*0.78f,iy+ih); curl.lineTo(ix+iw,iy+ih*0.80f);
+            curl.lineTo(ix+iw,iy+ih); curl.close(); cv.drawPath(curl,p);
+            p.setColor(0xFFF4F4F4);
+            Path curl2=new Path();
+            curl2.moveTo(ix+iw*0.78f,iy+ih);
+            curl2.quadTo(ix+iw*0.94f,iy+ih*0.94f,ix+iw,iy+ih*0.80f);
+            curl2.lineTo(ix+iw,iy+ih); curl2.close(); cv.drawPath(curl2,p);
+            cv.restore();
+            // month + date, auto from today
+            p.setStyle(Paint.Style.FILL); p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
+            p.setColor(0xFFF2F2F2); p.setTextSize(iw*0.24f);
+            cv.drawText(mon,ix+iw/2f,iy+hh*0.86f,p);
+            p.setColor(0xFF171717); p.setTextSize(iw*(dom.length()>1?0.52f:0.58f));
+            cv.drawText(dom,ix+iw/2f,iy+hh+(ih-hh)*0.78f,p);
+            // 3 holes + 3 metal rings
+            float[] ringX={ix+iw*0.22f,ix+iw*0.50f,ix+iw*0.78f};
+            for(float cx:ringX){
+                p.setStyle(Paint.Style.FILL); p.setColor(0xFF050505);
+                cv.drawCircle(cx,iy+hh*0.30f,w*0.055f,p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f,w*0.016f)); p.setColor(0xFF9A9A9A);
+                cv.drawCircle(cx,iy+hh*0.30f,w*0.055f,p);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeWidth(w*0.075f); p.setColor(0xFFD9D9D9);
+                cv.drawArc(new RectF(cx-w*0.055f,h*0.015f,cx+w*0.055f,iy+hh*0.34f),
+                    180,360,false,p);
+                p.setStrokeWidth(w*0.028f); p.setColor(0xFF6E6E6E);
+                cv.drawArc(new RectF(cx-w*0.055f,h*0.015f,cx+w*0.055f,iy+hh*0.34f),
+                    180,180,false,p);
+            }
+            // dot: red holiday only, white event, none normal
+            if(hol||ev){
+                float dx=ix+iw*0.90f,dy=iy+hh*0.30f,dr=w*0.045f;
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(hol?0xFFE53935:0xFFFFFFFF);
+                cv.drawCircle(dx,dy,dr,p);
+                p.setColor(Color.argb(170,255,255,255));
+                cv.drawCircle(dx-dr*0.35f,dy-dr*0.35f,dr*0.32f,p);
+            }
+        }
+    }
     View dailyCard(final JSONArray daily,int todayIsDay,final JSONObject ui){
         LinearLayout c=card(); c.setBackground(glassCardBg());
-        c.addView(tv("Multi-day forecast",20,Color.WHITE,3));
+        // v4.71 header: title left, calendar icon above 5th
+        // (Tue) column, left edge aligned Tue T start, a bit
+        // bigger, slightly lower (preview5), transparent bg.
+        float screenDpH=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int colWH=Math.max(dp(56),dp((int)((screenDpH-28-32)/5)));
+        FrameLayout head=new FrameLayout(this);
+        head.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,dp(58)));
+        LinearLayout titleBox=new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.addView(tv("Multi-day forecast",20,Color.WHITE,3));
         TextView tapHint=tv("Tap a day for full-day detail",12,MUTED,1);
-        tapHint.setPadding(0,dp(2),0,0); c.addView(tapHint);
+        tapHint.setPadding(0,dp(2),0,0); titleBox.addView(tapHint);
+        head.addView(titleBox,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        CalendarIconView calIcon=new CalendarIconView();
+        calIconView=calIcon;
+        calIcon.setContentDescription("Calendar");
+        android.util.TypedValue rip=new android.util.TypedValue();
+        if(getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackgroundBorderless,rip,true))
+            calIcon.setBackgroundResource(rip.resourceId);
+        calIcon.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){ closePanels();
+                startActivity(new android.content.Intent(MainActivity.this,
+                    CalendarActivity.class)); }});
+        String fifth=daily.length()>4
+            ?dayLabel(daily.optJSONObject(4)==null?""
+                :daily.optJSONObject(4).optString("date",""),4):"Tue";
+        Paint measure=new Paint();
+        measure.setTextSize(15*getResources().getDisplayMetrics().scaledDensity);
+        measure.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
+        int labelW=(int)measure.measureText(fifth);
+        FrameLayout.LayoutParams calLp=new FrameLayout.LayoutParams(dp(54),dp(54));
+        calLp.gravity=Gravity.TOP|Gravity.LEFT;
+        calLp.setMargins(Math.max(0,4*colWH+(colWH-labelW)/2-dp(3)),dp(4),0,0);
+        head.addView(calIcon,calLp);
+        c.addView(head);
         HorizontalScrollView hs=new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout strip=new LinearLayout(this);

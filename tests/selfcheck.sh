@@ -1256,4 +1256,12 @@ for pat in 'v4.70 main page light glass card' 'GradientDrawable glassCardBg()' '
 done
 echo "PASS v4.70 cross tick bold less main glass present"
 
+# v4.71 calendar icon shift: Calendar out of 4-dot menu,
+# realistic icon above Tue column, auto date, dots rule.
+for pat in 'v4.71 Calendar removed from 4-dot menu' 'class CalendarIconView' 'v4.71 realistic 3D calendar icon' 'left edge aligned Tue T start' 'red dot' 'white dot if event today' 'scheduleMidnight' 'calIcon.setContentDescription("Calendar")' '4*colWH+(colWH-labelW)/2-dp(3)' 'dp(54),dp(54)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.71 calendar icon: $pat"; exit 1; }
+done
+if grep -qF 'menuRow("Calendar"' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.71 Calendar still in menu"; exit 1; fi
+echo "PASS v4.71 calendar icon shift present"
+
 echo ALL_SELFCHECKS_OK
