@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.55 Calendar glass + pure circle: today circle drawn as an
+// exact equal-diameter glass circle (never stretched by the cell),
+// light glass on the Year/Month/Week/Day tabs and agenda card,
+// plus/4-dot unchanged (no glass), Next holiday date/name grey,
+// government holidays only (never Fri/Sat weekend).
 // v4.53 Calendar holiday colours + agenda: govt holidays red in
 // grid; today+holiday = dark premium grey pure full circle, white
 // number; agenda header Next holiday (normal label, name below),
@@ -56,6 +61,47 @@ public class CalendarActivity extends Activity{
         g.setShape(GradientDrawable.OVAL); g.setColor(fill);
         if(stroke!=0) g.setStroke(Math.max(1,dp(w)),stroke);
         return g;
+    }
+    // light glass surface: soft top-light gradient + hairline rim,
+    // same family as the Instaweather search glass, kept readable
+    GradientDrawable glassBg(float r,int top,int bottom,int stroke){
+        GradientDrawable g=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,new int[]{top,bottom});
+        g.setCornerRadius(dp(r));
+        g.setStroke(Math.max(1,dp(1)),stroke);
+        return g;
+    }
+    // pure round glass circle: diameter = min(bounds) exactly, so
+    // the cell can never stretch it into an oval
+    class GlassCircle extends android.graphics.drawable.Drawable{
+        final int top,bottom,stroke; final float strokeW;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        GlassCircle(int top,int bottom,int stroke,float strokeW){
+            this.top=top; this.bottom=bottom;
+            this.stroke=stroke; this.strokeW=strokeW;
+        }
+        public void draw(Canvas c){
+            Rect b=getBounds();
+            float d=Math.min(b.width(),b.height());
+            float cx=b.exactCenterX(), cy=b.exactCenterY(), r=d/2f;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(cx,cy-r,cx,cy+r,
+                top,bottom,Shader.TileMode.CLAMP));
+            c.drawCircle(cx,cy,r-strokeW/2f,paint);
+            paint.setShader(null);
+            // glass specular highlight, top-left
+            paint.setColor(Color.argb(64,255,255,255));
+            c.drawOval(new RectF(cx-r*0.58f,cy-r*0.84f,
+                cx+r*0.30f,cy-r*0.38f),paint);
+            if(stroke!=0){
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(strokeW); paint.setColor(stroke);
+                c.drawCircle(cx,cy,r-strokeW/2f,paint);
+            }
+        }
+        public void setAlpha(int a){ paint.setAlpha(a); }
+        public void setColorFilter(ColorFilter f){ paint.setColorFilter(f); }
+        public int getOpacity(){ return PixelFormat.TRANSLUCENT; }
     }
     View topIcon(int type,String desc,View.OnClickListener click){
         // exact homepage icon: 48dp touch, 18dp visual, no circle behind
@@ -143,7 +189,7 @@ public class CalendarActivity extends Activity{
             public void onClick(View v){ overflowSheet(); }}));
         root.addView(head);
         // unified segmented track Year|Month|Week|Day
-        LinearLayout seg=row(); seg.setBackground(bg(0xFF161616,0xFF262626,28));
+        LinearLayout seg=row(); seg.setBackground(glassBg(28,0xFF232323,0xFF101010,Color.argb(56,255,255,255)));
         seg.setPadding(dp(4),dp(4),dp(4),dp(4));
         LinearLayout.LayoutParams segLp=new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -209,7 +255,7 @@ public class CalendarActivity extends Activity{
         for(int i=0;i<4;i++){
             boolean a=mode==i;
             segPills[i].setTextColor(a?WHITE:SECOND);
-            segPills[i].setBackground(a?bg(0xFF2A2A2A,0,24):null);
+            segPills[i].setBackground(a?glassBg(24,0xFF3D3D3D,0xFF242424,Color.argb(72,255,255,255)):null);
         }
         boolean away=!onTodayView();
         todayPill.setTextColor(away?WHITE:DIM);
@@ -349,11 +395,17 @@ public class CalendarActivity extends Activity{
                 LinearLayout inner=col();
                 inner.setGravity(Gravity.CENTER_HORIZONTAL);
                 inner.setPadding(0,dp(3),0,dp(2));
-                // v4.53 pure full circle: OVAL, exact 50x50dp square.
-                // today+holiday: dark premium grey circle, white number;
-                // today alone: white circle, black number.
-                if(tod) inner.setBackground(oval(hol!=null?TODAY_HOL:WHITE,0,0));
-                else if(sel) inner.setBackground(oval(BLACK,WHITE,1.5f));
+                // v4.55 pure full circle: GlassCircle diameter is
+                // exactly min(width,height) -- never stretched.
+                // today+holiday: dark premium grey glass, white number;
+                // today alone: white glass, black number.
+                if(tod) inner.setBackground(hol!=null
+                    ?new GlassCircle(0xFF565656,TODAY_HOL,
+                        Color.argb(90,255,255,255),Math.max(1,dp(1)))
+                    :new GlassCircle(WHITE,0xFFD8D8D8,
+                        Color.argb(90,255,255,255),Math.max(1,dp(1))));
+                else if(sel) inner.setBackground(new GlassCircle(
+                    0xFF1E1E1E,BLACK,WHITE,Math.max(1,dp(1.5f))));
                 int numColor=tod?(hol!=null?WHITE:BLACK)
                     :(!inMonth?0xFF555555:dayColor(day,hol));
                 TextView dn=tv(""+day.get(Calendar.DAY_OF_MONTH),23,numColor,3);
@@ -414,6 +466,9 @@ public class CalendarActivity extends Activity{
                     Calendar c=Calendar.getInstance();
                     c.setTime(new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
                         .parse(e.getKey()));
+                    // government holidays only: a Fri/Sat weekend
+                    // never sits in Next holiday
+                    if(isWeekend(c)) continue;
                     return new Object[]{c,e.getValue()};
                 }catch(Exception ignored){}
             }
@@ -422,7 +477,7 @@ public class CalendarActivity extends Activity{
     }
 
     LinearLayout agendaCard(final Calendar day){
-        LinearLayout card=col(); card.setBackground(bg(SHEET,0,24));
+        LinearLayout card=col(); card.setBackground(glassBg(24,0xFF202020,0xFF0D0D0D,Color.argb(44,255,255,255)));
         card.setPadding(dp(16),dp(14),dp(16),dp(14));
         topMargin(card,12);
         LinearLayout head=row();
@@ -443,7 +498,7 @@ public class CalendarActivity extends Activity{
             TextView nhL=tv("Next holiday",12,SECOND,1);
             nhL.setGravity(Gravity.END); nhBox.addView(nhL);
             TextView nhN=tv(fmt(hc,"d MMM")+"  \u00b7  "
-                +((String)nh[1]).replace(" *",""),13,WHITE,2);
+                +((String)nh[1]).replace(" *",""),13,SECOND,2);
             nhN.setGravity(Gravity.END); nhN.setSingleLine(true);
             nhN.setEllipsize(TextUtils.TruncateAt.END);
             nhBox.addView(nhN);

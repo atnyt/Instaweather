@@ -1117,7 +1117,7 @@ done
 echo "PASS v4.48 calendar server sync present"
 
 # Flagship Calendar v4.50 (supersedes v4.49 design)
-for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'oval(hol!=null?TODAY_HOL:WHITE,0,0)' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'new GlassCircle(0xFF565656,TODAY_HOL,' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
 for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
@@ -1139,5 +1139,12 @@ for pat in 'weather-normal' 'isNormalWeatherNotif' 'emergencyDisplayTitle'; do
   grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.54 server notif: $pat"; exit 1; }
 done
 echo "PASS v4.54 notification rules present"
+
+# Calendar glass v4.55: pure round glass circle, glass tabs/agenda,
+# plus/dot no glass, Next holiday grey govt-only never Fri/Sat.
+for pat in 'v4.55 Calendar glass' 'class GlassCircle' 'Math.min(b.width(),b.height())' 'glassBg(28' 'glassBg(24,0xFF202020' 'if(isWeekend(c)) continue;' '13,SECOND,2);'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.55 calendar glass: $pat"; exit 1; }
+done
+echo "PASS v4.55 calendar glass present"
 
 echo ALL_SELFCHECKS_OK
