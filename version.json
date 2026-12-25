@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.89 Tomorrow scroll fast-fling fixed (panel blocks homepage pull-refresh), location popup homepage only, Fog/Cloudy home-detail same, graph label clear above line, extra moon/Gazette texts removed. All else preserved.",
- "versionCode": 209,
- "versionName": "4.89"
+ "notes": "v4.90 moon phase text shrinks instead of cutting (longest name fits), Test and Safe big status texts behind tap rows default hidden. All else preserved.",
+ "versionCode": 210,
+ "versionName": "4.90"
 }

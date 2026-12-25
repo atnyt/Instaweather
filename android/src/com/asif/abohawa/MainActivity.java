@@ -245,6 +245,25 @@ public class MainActivity extends Activity{
         lp.setMargins(dp(4),0,0,0); d.setLayoutParams(lp);
         return d;
     }
+    // v4.90 big status text behind a tap row: default hidden,
+    // tap expands, tap again collapses. Text itself unchanged.
+    LinearLayout detailToggle(String title,final TextView body,
+            final Runnable refresh){
+        body.setVisibility(View.GONE); // v4.90 default hidden
+        LinearLayout r=menuRow(title,new View.OnClickListener(){
+            public void onClick(View v){
+                boolean open=body.getVisibility()!=View.VISIBLE;
+                body.setVisibility(open?View.VISIBLE:View.GONE);
+                if(open&&refresh!=null) refresh.run();
+                if(v instanceof LinearLayout
+                        &&((LinearLayout)v).getChildCount()>1){
+                    View ch=((LinearLayout)v).getChildAt(1);
+                    if(ch instanceof TextView)
+                        ((TextView)ch).setText(open?"\u2304":"\u203A");
+                }
+            }});
+        return r;
+    }
     LinearLayout card(){
         LinearLayout c=new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
@@ -1957,6 +1976,10 @@ public class MainActivity extends Activity{
         emergTestStatusTv=tv(EmergencyTest.statusLine(this),12,SUB,1);
         emergTestStatusTv.setPadding(dp(4),dp(6),dp(4),dp(6));
         emergTestStatusTv.setLineSpacing(dp(4),1f);
+        emergBox.addView(detailToggle("Emergency details",
+            emergTestStatusTv,new Runnable(){public void run(){
+                emergTestStatusTv.setText(
+                    EmergencyTest.statusLine(MainActivity.this)); }}));
         emergBox.addView(emergTestStatusTv);
         emergBox.addView(menuDivider());
         emergBox.addView(toggleRow("Emergency min volume","emergMinVolume"));
@@ -2058,6 +2081,9 @@ public class MainActivity extends Activity{
         pushTestStatusTv.setLineSpacing(dp(4),1f);
         pushTestStatusTv.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ refreshPushTest(); }});
+        testsBox.addView(detailToggle("Server push details",
+            pushTestStatusTv,new Runnable(){public void run(){
+                refreshPushTest(); }}));
         testsBox.addView(pushTestStatusTv);
         testsBox.addView(menuDivider());
         testsBox.addView(menuRow("Sound test",new View.OnClickListener(){
@@ -2089,6 +2115,10 @@ public class MainActivity extends Activity{
                 outageTv.setText(Outage.statusLine(
                     MainActivity.this));
             }});
+        testsBox.addView(detailToggle("Outage details",outageTv,
+            new Runnable(){public void run(){
+                outageTv.setText(Outage.statusLine(
+                    MainActivity.this)); }}));
         testsBox.addView(outageTv);
         testsBox.addView(menuDivider());
         page.addView(testsBox);
@@ -2486,6 +2516,9 @@ public class MainActivity extends Activity{
         serverBox.addView(menuRow("Server push token",new View.OnClickListener(){
             public void onClick(View v){ showPushDialog(pu); }}));
         pu.setPadding(dp(4),0,0,dp(8));
+        serverBox.addView(detailToggle("Server details",pu,
+            new Runnable(){public void run(){
+                pu.setText(pushStatusText()); }}));
         serverBox.addView(pu);
         serverBox.addView(menuDivider());
         final TextView as=tv(appSecretStatusText(),12,SUB,1);
@@ -3249,14 +3282,17 @@ public class MainActivity extends Activity{
         moonRow.addView(moonView);
         TextView moon=tv(WeatherEngine.moonName(nowMs)
             +" \u00B7 "+WeatherEngine.moonPercent(nowMs)+"%",12,MUTED,1);
-        moon.setSingleLine(true);
-        moon.setEllipsize(TextUtils.TruncateAt.END);
-        // Longest name ("Waning Crescent \u00B7 100%") must stay one line
-        // in the 192dp panel: shrink a little only if it ever needs to.
+        // v4.90 moon text shrink, never ellipsis: maxLines (not
+        // singleLine) lets autosize work. Longest name
+        // "Waning Crescent \u00B7 100%" at 10sp is ~111dp, fits the
+        // 117dp left in the 192dp panel (192-24-44-7).
+        moon.setMaxLines(1);
+        moon.setEllipsize(null);
+        moon.setGravity(Gravity.CENTER_VERTICAL);
         moon.setAutoSizeTextTypeUniformWithConfiguration(
             10,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         LinearLayout.LayoutParams moonLp=new LinearLayout.LayoutParams(
-            0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
+            0,dp(20),1); // v4.90 fixed height for autosize
         moonLp.setMargins(dp(7),0,0,0);
         moon.setLayoutParams(moonLp);
         moonRow.addView(moon);

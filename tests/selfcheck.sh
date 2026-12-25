@@ -1395,4 +1395,10 @@ if grep -rqF 'Subject to moon sighting' android/src/; then echo "FAIL v4.89 moon
 if grep -rqF 'BD Gazette' android/src/; then echo "FAIL v4.89 gazette remains"; exit 1; fi
 echo "PASS v4.89 tomorrow scroll popup fog graph extra-texts present"
 
+# v4.90 moon shrink + Test/Safe big texts tap expand default hidden
+for pat in 'moon text shrink, never ellipsis' 'moon.setMaxLines(1);' 'moon.setEllipsize(null);' 'fixed height for autosize' 'detailToggle("Emergency details"' 'detailToggle("Server push details"' 'detailToggle("Outage details"' 'detailToggle("Server details"' 'v4.90 default hidden' 'tap expands, tap again collapses'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.90 main: $pat"; exit 1; }
+done
+echo "PASS v4.90 moon shrink tap-details present"
+
 echo ALL_SELFCHECKS_OK
