@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.74 Home flagship polish: flat neutral AMOLED cards #0A0A0A/#242424, #EDEDED/#949494/#6E6E6E text, tnum, freshness caption, hero Feels/H/L single condition pill, all-night icons, right fade, Tomorrow fixed alignment, AQI 6-segment coral only >=151, Beaufort/humidity/visibility/dew/gust cues, pressure pin + neutral cue, dynamic SUNSET/NEXT SUNRISE with countdown and swapped labels, 32dp bottom padding; locked 3D calendar icon untouched.",
- "versionCode": 194,
- "versionName": "4.74"
+ "notes": "v4.75 Home final micro-polish: freshness caption real ageing (never stuck just now), Wind/Gusts short Beaufort zero ellipsis, night moons silver-white #D2D2D2-#DEDEDE with dark matte clouds, hero Feels/H/L dots, single active rain indicator, DD/MM dates, solid temp range bars, tight %, smaller AM/PM, AQI bar +1dp, earlier 24h fade, press ripples; locked 3D calendar icon untouched.",
+ "versionCode": 195,
+ "versionName": "4.75"
 }

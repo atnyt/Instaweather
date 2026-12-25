@@ -81,6 +81,12 @@ public class MainActivity extends Activity{
     EditText searchInput;
     PremiumViews.MinuteRingView ringView;
     PremiumViews.IconView heroIcon;
+    TextView freshCap; // v4.75 live-ageing freshness caption
+    final Handler freshHandler=new Handler(Looper.getMainLooper());
+    final Runnable freshTick=new Runnable(){public void run(){
+        if(freshCap!=null) freshCap.setText(freshnessText());
+        if(resumed) freshHandler.postDelayed(this,15000L);
+    }};
     ObjectAnimator floatAnim;
     boolean firstBuild=true, ringSwept=false, resumed=false;
     ScrollView mainScroll;
@@ -312,7 +318,7 @@ public class MainActivity extends Activity{
     String dateLabel(String date){
         try{
             SimpleDateFormat in=new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
-            return new SimpleDateFormat("MM/dd",Locale.ENGLISH).format(in.parse(date));
+            return new SimpleDateFormat("dd/MM",Locale.ENGLISH).format(in.parse(date)); // v4.75 Bangladesh DD/MM
         }catch(Exception e){ return ""; }
     }
     String shortCond(int code){
@@ -374,6 +380,13 @@ public class MainActivity extends Activity{
         if(kmh<=28)return "Moderate breeze"; if(kmh<=38)return "Fresh breeze";
         if(kmh<=49)return "Strong breeze"; return "Near gale";
     }
+    // v4.75 short Beaufort for compact cards: zero ellipsis.
+    String beaufortShort(double kmh){
+        if(kmh<1)return "Calm"; if(kmh<=11)return "Light";
+        if(kmh<=19)return "Gentle"; if(kmh<=28)return "Moderate";
+        if(kmh<=38)return "Fresh"; if(kmh<=49)return "Strong";
+        return "Near gale";
+    }
     String humidityCue(double h){
         if(h>=80)return "High \u00B7 Dewy"; if(h>=61)return "Humid";
         if(h>=40)return "Comfortable"; return "Dry";
@@ -393,16 +406,19 @@ public class MainActivity extends Activity{
     }
     // v4.74 smooth right-edge fade over a horizontal strip,
     // matching flat card #0A0A0A (no hard clipped column).
-    View fadeRight(HorizontalScrollView hs){
+    View fadeRight(HorizontalScrollView hs){ return fadeRight(hs,36); }
+    View fadeRight(HorizontalScrollView hs,int fadeDp){
         FrameLayout wrap=new FrameLayout(this);
         wrap.addView(hs,new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
         View fade=new View(this);
+        // v4.75 fade starts earlier (wider, 4-stop) on 24h strip
         GradientDrawable fg=new GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT,
-            new int[]{Color.argb(0,10,10,10),0xFF0A0A0A});
+            new int[]{Color.argb(0,10,10,10),Color.argb(90,10,10,10),
+                Color.argb(190,10,10,10),0xFF0A0A0A});
         fade.setBackground(fg); fade.setClickable(false);
-        FrameLayout.LayoutParams flp=new FrameLayout.LayoutParams(dp(36),
+        FrameLayout.LayoutParams flp=new FrameLayout.LayoutParams(dp(fadeDp),
             ViewGroup.LayoutParams.MATCH_PARENT);
         flp.gravity=Gravity.RIGHT;
         wrap.addView(fade,flp);
@@ -444,7 +460,7 @@ public class MainActivity extends Activity{
         vrow.addView(b);
         if(unit.length()>0){
             TextView un=tv(unit,Math.round(size*0.6f),HOME_SEC,2);
-            un.setPadding(dp(3),0,0,dp(3)); un.setSingleLine(true);
+            un.setPadding(dp("%".equals(unit)||"\u00B0".equals(unit)?0:3),0,0,dp(3)); un.setSingleLine(true); // v4.75 tight %
             vrow.addView(un);
         }
         c.addView(vrow);
@@ -454,7 +470,7 @@ public class MainActivity extends Activity{
             LinearLayout bar=new LinearLayout(this);
             bar.setOrientation(LinearLayout.HORIZONTAL);
             bar.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,dp(8)));
+                ViewGroup.LayoutParams.MATCH_PARENT,dp(9)));
             bar.setPadding(0,dp(3),0,dp(2));
             int seg=aqi<=50?0:aqi<=100?1:aqi<=150?2:aqi<=200?3:aqi<=300?4:5;
             for(int i=0;i<6;i++){
@@ -463,7 +479,7 @@ public class MainActivity extends Activity{
                 GradientDrawable sg=new GradientDrawable();
                 sg.setColor(col); sg.setCornerRadius(dp(2));
                 sv.setBackground(sg);
-                LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(0,dp(3),1);
+                LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(0,dp(4),1); // v4.75 AQI bar +1dp
                 if(i>0)slp.setMargins(dp(2),0,0,0);
                 sv.setLayoutParams(slp); bar.addView(sv);
             }
@@ -574,6 +590,24 @@ public class MainActivity extends Activity{
         try{ String u=pr.getString("uiData",""); return u.length()>0?new JSONObject(u).optLong("fetchedAt",0):0; }
         catch(Exception e){ return 0; }
     }
+    // v4.75 freshness caption from real fetchedAt only:
+    // "just now" only under 60s, then real Xm/Xh age, stale
+    // at >=2h, future timestamps never claim just now. The
+    // caption ages live via freshTick while resumed, so it
+    // cannot stay stuck on "Updated just now".
+    String freshnessText(){
+        long fa=uiFetchedAt(), now=System.currentTimeMillis();
+        if(fa<=0) return "Stale \u00B7 pull down to refresh";
+        if(fa>now+60000L) return "Stale \u00B7 check phone time";
+        long ageMin=Math.max(0,now-fa)/60000L;
+        boolean off=pr.getBoolean("offline",false);
+        if(ageMin<1) return off?"Offline":"Updated just now";
+        String age=ageMin<60?ageMin+"m ago":(ageMin/60)+"h ago";
+        if(off) return "Offline \u00B7 "+age;
+        if(ageMin>=1440){ String sl=WeatherEngine.staleAgeLabel(now-fa); if(sl!=null) return sl; }
+        if(ageMin>=120) return "Stale \u00B7 "+age;
+        return "Updated "+age;
+    }
     // Auto refresh with retry: net just back can fail first try, so retry
     // after 5s, 15s, 30s until data is fresh. Only when stale (>3 min).
     void autoRefreshIfStale(){
@@ -635,7 +669,7 @@ public class MainActivity extends Activity{
         locReceiver=null;
     }
     protected void onResume(){
-        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
+        super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); freshHandler.removeCallbacks(freshTick); freshHandler.post(freshTick); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
         // Hide the banner at once if so, then recheck in the background.
         UpdateManager.clearStalePending(this);
@@ -699,7 +733,7 @@ public class MainActivity extends Activity{
         super.onDestroy();
     }
     protected void onPause(){
-        super.onPause(); unregisterAutoRefresh(); resumed=false;
+        super.onPause(); unregisterAutoRefresh(); resumed=false; freshHandler.removeCallbacks(freshTick);
         stopRadarAnim();
         if(moonView!=null) moonView.stopBreathing();
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
@@ -5276,20 +5310,11 @@ public class MainActivity extends Activity{
         String uiPlace=ui.optString("place",place);
         if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
         addAddress(uiPlace);
-        long fetchedAtMs=ui.optLong("fetchedAt",0);
-        // v4.74 quiet freshness caption under location.
-        if(fetchedAtMs>0){
-            long ageMs=Math.max(0,System.currentTimeMillis()-fetchedAtMs);
-            long ageMin=ageMs/60000L;
-            String staleLabel=WeatherEngine.staleAgeLabel(ageMs);
-            String fresh;
-            if(pr.getBoolean("offline",false))
-                fresh="Offline"+(ageMin>=120?" \u00B7 Stale \u00B7 "+(ageMin/60)+"h ago"
-                    :ageMin>=1?" \u00B7 "+ageMin+"m ago":"");
-            else if(ageMin<1) fresh="Updated just now";
-            else if(ageMin<120) fresh="Updated "+ageMin+"m ago";
-            else fresh=staleLabel!=null?"Stale \u00B7 "+(ageMin/60)+"h ago":"Updated "+ageMin+"m ago";
-            TextView cap=tv(fresh,11,HOME_DIM,2);
+        // v4.75 quiet freshness caption, real elapsed age,
+        // ages live (freshTick), never stuck on just now.
+        {
+            TextView cap=tv(freshnessText(),11,HOME_DIM,2);
+            freshCap=cap;
             cap.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams clp2=new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -5317,7 +5342,7 @@ public class MainActivity extends Activity{
         View cAqi=homeDetailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true,aqi);
         View cUv=homeDetailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
         View cWind=homeDetailCard("Wind",Math.round(windKmh)+" km/h",
-            windDir(ui.optDouble("windDir",0))+" \u00B7 "+beaufort(windKmh),true);
+            windDir(ui.optDouble("windDir",0))+" \u00B7 "+beaufortShort(windKmh),true);
         View cHum=homeDetailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
             humidityCue(ui.optDouble("humidity",0)),true);
         if(screenDp2<340){
@@ -5350,7 +5375,7 @@ public class MainActivity extends Activity{
                 ui.has("dew")?dewCue(ui.optDouble("dew",0)):"No data",false),
             homeDetailCard("Wind Gusts",Math.round(gustKmh)+" km/h",
                 (gustDiff>0?"+"+gustDiff+" vs wind":gustDiff<0?gustDiff+" vs wind":"Same as wind")
-                +" \u00B7 "+beaufort(gustKmh),false)));
+                +" \u00B7 "+beaufortShort(gustKmh),false)));
 
         // Sunrise / sunset arc
         if(today!=null) content.addView(sunCard(daily,isDay));
@@ -5484,7 +5509,7 @@ public class MainActivity extends Activity{
         // v4.74 condition named once (pill below); dial line
         // is Feels/H/L only, clear of inner ticks.
         TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0  \u00B7  H "
-            +Math.round(ui.optDouble("tmax",temp))+"\u00B0  L "
+            +Math.round(ui.optDouble("tmax",temp))+"\u00B0  \u00B7  L "
             +Math.round(ui.optDouble("tmin",temp))+"\u00B0",15,HOME_SEC,2);
         detail.setGravity(Gravity.CENTER);
         detail.setSingleLine(true);
@@ -5514,11 +5539,13 @@ public class MainActivity extends Activity{
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
         // Legend bars only: brighter = heavier rain next 60 min.
-        String[] cols={"#2A2A2A","#6E6E6E","#949494","#C4C4C4","#EDEDED"};
+        // v4.75 single active indicator: only the real current
+        // rain-intensity level is bright #EDEDED, rest #3A3A3A.
+        int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:maxBucket<2.50?3:4;
         boolean firstBar=true;
-        for(String col:cols){
+        for(int bi=0;bi<5;bi++){
             View p=new View(this);
-            p.setBackground(solid(col,5));
+            p.setBackground(solid(bi==activeBar?"#EDEDED":"#3A3A3A",5));
             LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(9));
             plp.setMargins(dp(firstBar?12:5),0,0,0); firstBar=false;
             p.setLayoutParams(plp);
@@ -5595,7 +5622,7 @@ public class MainActivity extends Activity{
             sunIdx++;
         }
         hs.addView(strip);
-        c.addView(fadeRight(hs)); // v4.74 smooth right fade
+        c.addView(fadeRight(hs,56)); // v4.75 earlier right fade
         return c;
     }
     View sunEventCol(String iso,boolean isSunset){
@@ -5793,6 +5820,10 @@ public class MainActivity extends Activity{
             col.addView(loHi);
             final JSONObject dayObj=o; final int dayIdx=i;
             col.setClickable(true);
+            android.util.TypedValue colRip=new android.util.TypedValue();
+            if(getTheme().resolveAttribute(
+                    android.R.attr.selectableItemBackground,colRip,true))
+                col.setBackgroundResource(colRip.resourceId); // v4.75 press ripple
             col.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
                 openDayDetail(ui,daily,dayObj,dayIdx);
             }});
@@ -6117,9 +6148,21 @@ public class MainActivity extends Activity{
         c.setLayoutParams(clp);
         TextView lab=tv(title,12,HOME_SEC,3); lab.setLetterSpacing(0.12f);
         c.addView(lab);
-        TextView big=tv(fmtTime(bigIso),30,HOME_PRI,2); // SemiBold/Medium, never thin
-        big.setPadding(0,dp(4),0,dp(2));
-        c.addView(big);
+        // v4.75 AM/PM at ~60% scale #949494, like km/h unit
+        String bigTime=fmtTime(bigIso);
+        String ampm="";
+        if(bigTime.endsWith(" AM")||bigTime.endsWith(" PM")){
+            ampm=bigTime.substring(bigTime.length()-2);
+            bigTime=bigTime.substring(0,bigTime.length()-3);
+        }
+        LinearLayout bigRow=new LinearLayout(this);
+        bigRow.setOrientation(LinearLayout.HORIZONTAL);
+        bigRow.setGravity(Gravity.BOTTOM);
+        bigRow.setPadding(0,dp(4),0,dp(2));
+        bigRow.addView(tv(bigTime,30,HOME_PRI,2)); // SemiBold/Medium, never thin
+        if(ampm.length()>0){ TextView ap=tv(ampm,18,HOME_SEC,2);
+            ap.setPadding(dp(4),0,0,dp(4)); bigRow.addView(ap); }
+        c.addView(bigRow);
         long diffMin=Math.max(0,(bigMs-now)/60000L);
         String count=diffMin>=60?"In "+(diffMin/60)+"h "+(diffMin%60)+"m"
             :"In "+diffMin+"m";

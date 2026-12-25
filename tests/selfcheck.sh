@@ -1281,7 +1281,7 @@ done
 echo "PASS v4.73 calendar icon nudged up present"
 
 # v4.74 Home flagship polish (locked calendar icon untouched)
-for pat in 'HOME_PRI=0xFFEDEDED' 'HOME_SEC=0xFF949494' 'HOME_DIM=0xFF6E6E6E' 'HOME_CORAL=0xFFE05B5B' 'setFontFeatureSettings("tnum")' 'Updated just now' 'Feels ' 'fadeRight(hs)' 'P. Cloudy' 'setAutoSizeTextTypeUniformWithConfiguration' 'beaufort(windKmh)' 'humidityCue' 'visibilityCue' 'dewCue' 'pressureCue(pressure)' 'aqi>=151?HOME_CORAL' 'NEXT SUNRISE' 'dp(32)' 'setHomeNight(true)' 'setHeroNight(true)' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+for pat in 'HOME_PRI=0xFFEDEDED' 'HOME_SEC=0xFF949494' 'HOME_DIM=0xFF6E6E6E' 'HOME_CORAL=0xFFE05B5B' 'setFontFeatureSettings("tnum")' 'Updated just now' 'Feels ' 'fadeRight(hs)' 'P. Cloudy' 'setAutoSizeTextTypeUniformWithConfiguration' 'beaufortShort(windKmh)' 'humidityCue' 'visibilityCue' 'dewCue' 'pressureCue(pressure)' 'aqi>=151?HOME_CORAL' 'NEXT SUNRISE' 'dp(32)' 'setHomeNight(true)' 'setHeroNight(true)' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.74 home: $pat"; exit 1; }
 done
 for pat in 'setHeroNight' 'setHomeNight' 'crisp pin dot at exact current hPa'; do
@@ -1289,5 +1289,16 @@ for pat in 'setHeroNight' 'setHomeNight' 'crisp pin dot at exact current hPa'; d
 done
 if grep -qF '0xFF212121,0xFF101010' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.74 glossy gradient back"; exit 1; fi
 echo "PASS v4.74 home flagship polish present"
+
+
+# v4.75 Home final micro-polish + freshness ageing
+for pat in 'v4.75 freshness caption' 'String freshnessText()' 'freshTick' 'beaufortShort(windKmh)' 'beaufortShort(gustKmh)' 'dd/MM' 'activeBar' '#EDEDED":"#3A3A3A' 'fadeRight(hs,56)' 'AQI bar +1dp' 'tight %' 'AM/PM at ~60%' 'press ripple' 'dp(60),dp(64)' 'calLp.setMargins(Math.max(0,headW-dp(64)),-dp(3),0,0)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.75 home: $pat"; exit 1; }
+done
+for pat in 'moonNight3D' 'cloudNight3D' '0xFFDEDEDE,0xFFD2D2D2' '0xFF626262' '0xFF4A4A4A' 'homeNightStyle' 'solid range segment'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.75 premium: $pat"; exit 1; }
+done
+if grep -qF '+beaufort(windKmh)' android/src/com/asif/abohawa/MainActivity.java; then echo "FAIL v4.75 wind ellipsis back"; exit 1; fi
+echo "PASS v4.75 home micro polish present"
 
 echo ALL_SELFCHECKS_OK

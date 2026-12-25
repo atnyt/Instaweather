@@ -99,6 +99,40 @@ public class PremiumViews {
         cv.restore();
     }
 
+    // v4.75 Home night palette: crescent soft luminous
+    // silver-white #D2D2D2-#DEDEDE (never over-dimmed),
+    // night cloud darker matte grey #4A4A4A-#626262.
+    static void moonNight3D(Canvas cv, Paint p, float cx, float cy, float r){
+        p.setStyle(Paint.Style.FILL);
+        cv.save();
+        Path cut=new Path();
+        cut.addCircle(cx+r*0.52f,cy-r*0.34f,r*0.88f,Path.Direction.CW);
+        cv.clipOutPath(cut);
+        sphere(cv,p,cx,cy,r,0xFFDEDEDE,0xFFD2D2D2,0xFFB8B8B8);
+        specular(cv,p,cx-r*0.45f,cy-r*0.45f,r*0.30f);
+        cv.restore();
+    }
+    static void cloudNight3D(Canvas cv, Paint p, float cx, float cy, float r){
+        int hi=0xFF626262, mid=0xFF555555, edge=0xFF4A4A4A;
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(cx, cy+r*0.72f, r*1.15f,
+            new int[]{Color.argb(90,0,0,0), Color.argb(0,0,0,0)}, null, Shader.TileMode.CLAMP));
+        cv.save(); cv.scale(1f, 0.34f, cx, cy+r*0.72f);
+        cv.drawCircle(cx, cy+r*0.72f, r*1.15f, p);
+        cv.restore(); p.setShader(null);
+        sphere(cv,p,cx-r*0.62f,cy+r*0.10f,r*0.52f,hi,mid,edge);
+        sphere(cv,p,cx+r*0.64f,cy+r*0.12f,r*0.50f,hi,mid,edge);
+        sphere(cv,p,cx-r*0.28f,cy-r*0.34f,r*0.62f,hi,mid,edge);
+        sphere(cv,p,cx+r*0.34f,cy-r*0.26f,r*0.56f,hi,mid,edge);
+        p.setShader(new LinearGradient(0,cy-r*0.25f,0,cy+r*0.68f,
+            new int[]{mid, edge}, null, Shader.TileMode.CLAMP));
+        cv.drawRoundRect(new RectF(cx-r*1.08f,cy-r*0.05f,cx+r*1.10f,cy+r*0.66f),
+            r*0.36f, r*0.36f, p);
+        p.setShader(null);
+        sphere(cv,p,cx+r*0.10f,cy+r*0.16f,r*0.66f,hi,mid,edge);
+        sphere(cv,p,cx-r*0.58f,cy+r*0.30f,r*0.44f,hi,mid,edge);
+    }
+
     // ---------- real phase moon (Salat panel line) ----------
     // Compact living moon: the disk is rendered once into a cached
     // bitmap (per-pixel sphere shading, supersampled 2x), so the lit
@@ -416,24 +450,25 @@ public class PremiumViews {
             // moon/moon+cloud at night, never bright day cloud.
             int code=this.code;
             if((homeNight||heroNight)&&isDay==0&&code==3) code=2;
+            boolean homeNightStyle=(homeNight||heroNight)&&isDay==0;
             boolean rain=(code>=51&&code<=67)||(code>=80&&code<=82);
             boolean snow=(code>=71&&code<=77)||code==85||code==86;
             if(code==0){
                 if(isDay==1) sun3D(cv,p,cx,cy,u*0.27f,true);
-                else moon3D(cv,p,cx,cy,u*0.29f);
+                else if(homeNightStyle) moonNight3D(cv,p,cx,cy,u*0.29f); else moon3D(cv,p,cx,cy,u*0.29f);
             }else if(code==1){
                 if(isDay==1) sun3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.27f,true);
-                else moon3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.28f);
-                cloud3D(cv,p,cx+u*0.06f,cy+u*0.24f,u*0.30f,isDay==0&&(heroNight||homeNight));
+                else if(homeNightStyle) moonNight3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.28f); else moon3D(cv,p,cx-u*0.10f,cy-u*0.16f,u*0.28f);
+                if(homeNightStyle) cloudNight3D(cv,p,cx+u*0.06f,cy+u*0.24f,u*0.30f); else cloud3D(cv,p,cx+u*0.06f,cy+u*0.24f,u*0.30f,false);
             }else if(code==2){
                 if(isDay==1) sun3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.24f,true);
-                else moon3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.25f);
-                cloud3D(cv,p,cx+u*0.05f,cy+u*0.16f,u*0.36f,isDay==0&&(heroNight||homeNight));
+                else if(homeNightStyle) moonNight3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.25f); else moon3D(cv,p,cx-u*0.20f,cy-u*0.22f,u*0.25f);
+                if(homeNightStyle) cloudNight3D(cv,p,cx+u*0.05f,cy+u*0.16f,u*0.36f); else cloud3D(cv,p,cx+u*0.05f,cy+u*0.16f,u*0.36f,false);
             }else if(code==3){
                 cloud3D(cv,p,cx-u*0.04f,cy-u*0.16f,u*0.34f,true);
                 cloud3D(cv,p,cx+u*0.03f,cy+u*0.14f,u*0.40f,false);
             }else if(code==45||code==48){
-                cloud3D(cv,p,cx,cy-u*0.20f,u*0.36f,isDay==0&&(heroNight||homeNight));
+                if(homeNightStyle) cloudNight3D(cv,p,cx,cy-u*0.20f,u*0.36f); else cloud3D(cv,p,cx,cy-u*0.20f,u*0.36f,false);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 for(int i=0;i<3;i++){
                     float y=cy+u*(0.16f+i*0.16f);
@@ -446,12 +481,12 @@ public class PremiumViews {
                 }
                 p.setShader(null);
             }else if(code>=95){
-                cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,true);
+                if(homeNightStyle) cloudNight3D(cv,p,cx,cy-u*0.22f,u*0.38f); else cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,true);
                 bolt(cv,p,cx,cy+u*0.22f,u*0.24f);
                 drop(cv,p,cx-u*0.34f,cy+u*0.30f,u*0.09f);
                 drop(cv,p,cx+u*0.36f,cy+u*0.30f,u*0.09f);
             }else if(snow){
-                cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,false);
+                if(homeNightStyle) cloudNight3D(cv,p,cx,cy-u*0.22f,u*0.38f); else cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,false);
                 p.setColor(0xFFFFFFFF); p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeWidth(u*0.045f);
                 for(int i=-1;i<=1;i++){
@@ -465,7 +500,7 @@ public class PremiumViews {
             }else if(rain){
                 boolean heavy=(code==65||code==82||code==63||code==81);
                 boolean drizzle=(code>=51&&code<=57);
-                cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,heavy);
+                if(homeNightStyle) cloudNight3D(cv,p,cx,cy-u*0.22f,u*0.38f); else cloud3D(cv,p,cx,cy-u*0.22f,u*0.38f,heavy);
                 int n=drizzle?3:(heavy?4:3);
                 float dr=drizzle?u*0.07f:u*0.10f;
                 for(int i=0;i<n;i++){
@@ -745,10 +780,8 @@ public class PremiumViews {
             double span=Math.max(1.0,wMax-wMin);
             float x0=(float)((lo-wMin)/span)*w, x1=(float)((hi-wMin)/span)*w;
             if(x1-x0<th) x1=x0+th;
-            p.setShader(new LinearGradient(x0,0,x1,0,
-                new int[]{0xFF949494,0xFFEDEDED},null,Shader.TileMode.CLAMP));
+            p.setColor(0xFFEDEDED); // v4.75 solid range segment
             cv.drawRoundRect(new RectF(x0,cy-th/2,x1,cy+th/2),th/2,th/2,p);
-            p.setShader(null);
         }
     }
 
