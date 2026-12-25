@@ -11,6 +11,11 @@ import org.json.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
+// v4.67 Calendar normal icons/search/test: plus and cross
+// normal (not bold), no blur/circle behind cross/tick,
+// homepage 4-dot/plus same-to-same, Calendar test 10 sec,
+// Search opens with the same smooth animation as homepage
+// plus tap (alpha + slide, 220ms decelerate, keyboard 180ms).
 // v4.66 Calendar menu/settings/icons: four-dot menu same
 // size/system as homepage menu (140dp, 42dp rows, chevron),
 // extra options in Calendar Settings, tests in Settings>Test,
@@ -266,7 +271,7 @@ public class CalendarActivity extends Activity{
         LinearLayout head=row();
         // exact reference: plus circle where 3-line menu was (left),
         // month title, 4-dot settings circle at right. No 3-line menu.
-        head.addView(topIcon(PremiumViews.TopIconView.PLUS_BOLD,"Add event",
+        head.addView(topIcon(PremiumViews.TopIconView.PLUS,"Add event",
             new View.OnClickListener(){
             public void onClick(View v){ editSheet(null,selected,-1); }}));
         LinearLayout titles=col(); titles.setPadding(dp(2),0,0,0);
@@ -1253,10 +1258,28 @@ public class CalendarActivity extends Activity{
             public void afterTextChanged(Editable e){}
         });
         runSearch[0].run();
+        // v4.67 Search opens exactly like homepage plus tap
+        // (showPanel): fade in + slide from -10dp, 220ms
+        // decelerate -- smooth, not fast/laggy. Keyboard
+        // after 180ms, same as homepage search.
+        box.setAlpha(0f); box.setTranslationY(-dp(10));
         d.show();
+        box.animate().cancel();
+        box.animate().alpha(1f).translationY(0).setDuration(220)
+            .setInterpolator(
+                new android.view.animation.DecelerateInterpolator())
+            .start();
         q.requestFocus();
-        getWindow().setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        q.postDelayed(new Runnable(){ public void run(){
+            try{
+                android.view.inputmethod.InputMethodManager imm=
+                    (android.view.inputmethod.InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+                if(imm!=null) imm.showSoftInput(q,
+                    android.view.inputmethod.InputMethodManager
+                        .SHOW_IMPLICIT);
+            }catch(Exception e){}
+        }},180);
     }
     View searchRow(String title,Calendar day,boolean holiday,
             View.OnClickListener cl){
@@ -1414,17 +1437,17 @@ public class CalendarActivity extends Activity{
     // Settings > Test page: test options live here only.
     void testSheet(){
         LinearLayout card=col(); card.setBackground(bg(CARD,BORDER2,18));
-        card.addView(settingsRow("Test normal reminder (1 min)",
+        card.addView(settingsRow("Test normal reminder (10 sec)",
             tv("\u203a",18,SECOND,1),new View.OnClickListener(){
                 public void onClick(View v){
                     BdCalendar.testReminder(CalendarActivity.this,false);
-                    snack("Test reminder in 1 minute"); }}));
+                    snack("Test reminder in 10 seconds"); }}));
         divider(card);
-        card.addView(settingsRow("Test Important alarm (1 min)",
+        card.addView(settingsRow("Test Important alarm (10 sec)",
             tv("\u203a",18,SECOND,1),new View.OnClickListener(){
                 public void onClick(View v){
                     BdCalendar.testReminder(CalendarActivity.this,true);
-                    snack("Test Important alarm in 1 minute"); }}));
+                    snack("Test Important alarm in 10 seconds"); }}));
         pageSheet("Test",card).show();
     }
     View optionRow(String title,String sub,View.OnClickListener cl){
@@ -1476,10 +1499,10 @@ public class CalendarActivity extends Activity{
         box.addView(r); d.show();
     }
 
-    // v4.66 bold rounded cross / right tick, same icon size:
-    // identical glyph box and stroke width for both, tick shape
-    // like the reference (short arm down to the vertex, long
-    // arm up-right, round caps/joins). Circle size unchanged.
+    // v4.67 cross normal, tick as reference, same glyph box
+    // size for both (right = cross size), no circle/blur
+    // behind either -- plain glyph on black like homepage
+    // plus/4-dot. Touch size unchanged (40dp).
     class GlyphView extends View{
         final boolean tick;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1493,7 +1516,7 @@ public class CalendarActivity extends Activity{
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStrokeWidth(box*0.20f);
+            paint.setStrokeWidth(box*(tick?0.20f:0.13f)); // cross normal
             paint.setColor(WHITE);
             Path p=new Path();
             if(tick){
@@ -1511,7 +1534,12 @@ public class CalendarActivity extends Activity{
     }
     View circleGlyph(boolean tick,String desc){
         FrameLayout f=new FrameLayout(this);
-        f.setBackground(bg(SHEET,BORDER,20));
+        // v4.67 no back blur/circle: plain glyph, only the
+        // homepage-style borderless ripple on tap
+        android.util.TypedValue rip=new android.util.TypedValue();
+        if(getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackgroundBorderless,rip,true))
+            f.setBackgroundResource(rip.resourceId);
         f.setLayoutParams(new LinearLayout.LayoutParams(dp(40),dp(40)));
         f.setContentDescription(desc);
         f.addView(new GlyphView(tick),new FrameLayout.LayoutParams(

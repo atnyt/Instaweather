@@ -355,7 +355,7 @@ public class BdCalendar{
             catch(Exception ignored){}
         }
     }
-    // v4.50 overflow test buttons: fire in 1 minute.
+    // v4.67 test buttons: fire in 10 seconds.
     public static void testReminder(Context ctx,boolean important){
         try{
             ensureChannel(ctx);
@@ -367,7 +367,7 @@ public class BdCalendar{
             int req=important?710002:710003;
             PendingIntent pi=PendingIntent.getBroadcast(ctx,req,in,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            scheduleOne(ctx,am,System.currentTimeMillis()+60000L,pi,important);
+            scheduleOne(ctx,am,System.currentTimeMillis()+10000L,pi,important);
         }catch(Exception ignored){}
     }
     public static void rescheduleAll(Context ctx){

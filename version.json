@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.66 Calendar menu/settings/icons: homepage-size menu, Settings page, Settings>Test, bold tick/cross/plus same size, clearer toggles; everything else exact.",
- "versionCode": 186,
- "versionName": "4.66"
+ "notes": "v4.67 Calendar normal icons/search/test: plus/cross normal, no blur behind cross/tick, homepage 4-dot/plus same, test 10 sec, Search smooth like homepage plus; everything else exact.",
+ "versionCode": 187,
+ "versionName": "4.67"
 }

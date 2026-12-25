@@ -1117,7 +1117,7 @@ done
 echo "PASS v4.48 calendar server sync present"
 
 # Flagship Calendar v4.50 (supersedes v4.49 design)
-for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'new GlassCircle(0xFF565656,TODAY_HOL,' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (1 min)' 'Important day' 'setFontFeatureSettings("tnum")'; do
+for pat in 'v4.53 Calendar holiday colours' 'TODAY_HOL=0xFF3D3D3D' 'new GlassCircle(0xFF565656,TODAY_HOL,' 'tv("Next holiday",12,SECOND,1)' 'TopIconView.PLUS' 'TopIconView.DOTS' 'GradientDrawable.OVAL' 'CORAL=0xFFFF0000' 'WHITE=0xFFFFFFFF' 'renderYear' 'agendaCard' 'timelineRow' 'searchSheet' 'overflowSheet' 'Test Important alarm (10 sec)' 'Important day' 'setFontFeatureSettings("tnum")'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.50 calendar: $pat"; exit 1; }
 done
 for pat in 'CHANNEL_IMPORTANT' 'setAlarmClock' 'testReminder'; do
@@ -1164,7 +1164,7 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'bold rounded cross / right tick, same icon size' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(96)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabelBn(day)' 'cross normal, tick as reference, same glyph box' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
@@ -1212,10 +1212,20 @@ echo "PASS v4.65 calendar 16 dot clipped fix present"
 
 # Calendar menu/settings/icons v4.66: homepage-size menu,
 # Settings page, Settings>Test, bold tick/cross/plus, clearer toggle.
-for pat in 'v4.66 Calendar menu/settings/icons' 'mw.setLayout(dp(140)' 'menuRowHome("Settings"' 'menuRowHome("Search"' 'void settingsSheet()' 'void testSheet()' 'pageSheet("Test",card)' 'settingsRow("Test"' 'class GlyphView' 'circleGlyph(true,"Save")' 'circleGlyph(false,"Close")' 'PLUS_BOLD' 'v4.66 clearer toggle'; do
+for pat in 'v4.66 Calendar menu/settings/icons' 'mw.setLayout(dp(140)' 'menuRowHome("Settings"' 'menuRowHome("Search"' 'void settingsSheet()' 'void testSheet()' 'pageSheet("Test",card)' 'settingsRow("Test"' 'class GlyphView' 'circleGlyph(true,"Save")' 'circleGlyph(false,"Close")' 'v4.66 clearer toggle'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.66 menu/settings/icons: $pat"; exit 1; }
 done
-if grep -qF 'Test normal reminder (1 min)",' android/src/com/asif/abohawa/CalendarActivity.java; then :; fi
 echo "PASS v4.66 calendar menu settings icons present"
+
+# Calendar normal icons/search/test v4.67: plus/cross normal,
+# no blur/circle behind cross/tick, homepage plus/4-dot same,
+# test 10 sec, Search animation = homepage plus tap.
+for pat in 'v4.67 Calendar normal icons/search/test' 'TopIconView.PLUS,"Add event"' 'TopIconView.DOTS,"Menu"' 'box*(tick?0.20f:0.13f)' 'no back blur/circle' 'Test normal reminder (10 sec)' 'Test Important alarm (10 sec)' 'box.setTranslationY(-dp(10))' 'setDuration(220)' 'DecelerateInterpolator' '},180);'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.67 icons/search/test: $pat"; exit 1; }
+done
+grep -qF 'System.currentTimeMillis()+10000L,pi,important' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.67 test 10s"; exit 1; }
+if grep -qF 'PLUS_BOLD' android/src/com/asif/abohawa/CalendarActivity.java android/src/com/asif/abohawa/PremiumViews.java; then echo "FAIL v4.67 bold plus back"; exit 1; fi
+if grep -qF '(1 min)' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.67 1min test label back"; exit 1; fi
+echo "PASS v4.67 calendar normal icons search test present"
 
 echo ALL_SELFCHECKS_OK
