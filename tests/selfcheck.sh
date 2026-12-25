@@ -1164,7 +1164,7 @@ echo "PASS v4.57 calendar menu glass premium present"
 # Calendar fixes v4.58: compact menu below four-dot, outside
 # tap dismiss, no footnote, centred today, Week one line,
 # Bangla-script date, normal white tick, tap stops editing.
-for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(106)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabel(day)' 'stopEditingOutside' 'class FocusDialog'; do
+for pat in 'v4.58 Calendar fixes' 'same size/system as homepage four-dot menu' 'mw.setLayout(dp(140)' 'lp.y=dp(124)' 'setCanceledOnTouchOutside(true)' 'number+Bangla exact centre' 'titleTv.setTextSize(21)' 'banglaLabel(day)' 'stopEditingOutside' 'class FocusDialog'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.58 calendar fixes: $pat"; exit 1; }
 done
 grep -qF 'banglaLabelBn' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.58 bangla bn"; exit 1; }
@@ -1358,7 +1358,7 @@ done
 echo "PASS v4.83 home grey-white legend + 13sp subtitle present"
 
 # v4.84 Calendar finishing tweaks
-for pat in 'menu offset +10dp' 'lp.y=dp(106)' 'Now dot unclipped oval' 'Now dot never clipped' 'holiday full #E05B5B no Fri/Sat dim' 'zero opacity dimming on holidays' 'Regional badge, bar softer than nationwide' '0xFF8A5F5F'; do
+for pat in 'menu offset +18dp below dots like homepage' 'lp.y=dp(124)' 'Now dot unclipped oval' 'Now dot never clipped' 'holiday full #E05B5B no Fri/Sat dim' 'zero opacity dimming on holidays' 'Regional badge, bar softer than nationwide' '0xFF8A5F5F'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.84 calendar: $pat"; exit 1; }
 done
 grep -qF 'return "Regional"' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.84 regional badge"; exit 1; }
@@ -1370,5 +1370,11 @@ for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'view
 done
 grep -qF 'Regional even if server name drops the suffix' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.85 regional"; exit 1; }
 echo "PASS v4.85 calendar exact 5 bugs present"
+
+# v4.86 Calendar menu below dots + 8 AM label unclipped
+for pat in 'lp.y=dp(124)' 'menu offset +18dp below dots like homepage' '8 AM label fully visible, not clipped' 'int y=dp(6+Math.max(0,mins-60)*56/60f)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.86 calendar: $pat"; exit 1; }
+done
+echo "PASS v4.86 calendar menu below dots + 8 AM label present"
 
 echo ALL_SELFCHECKS_OK

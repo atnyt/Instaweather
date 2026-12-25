@@ -1060,7 +1060,7 @@ public class CalendarActivity extends Activity{
             int mins=onTodayView()
                 ?now.get(Calendar.HOUR_OF_DAY)*60+now.get(Calendar.MINUTE)
                 :9*60;
-            int y=dp(12+8+Math.max(0,mins-60)*56/60f);
+            int y=dp(6+Math.max(0,mins-60)*56/60f); // v4.86 8 AM label fully visible, not clipped at timeline top
             ts.scrollTo(0,Math.max(0,y));
         }});
     }
@@ -1608,7 +1608,7 @@ public class CalendarActivity extends Activity{
             mw.setLayout(dp(140),ViewGroup.LayoutParams.WRAP_CONTENT);
             mw.setGravity(Gravity.TOP|Gravity.END);
             WindowManager.LayoutParams lp=mw.getAttributes();
-            lp.x=dp(14); lp.y=dp(106); // v4.84 menu offset +10dp, trigger dots fully visible
+            lp.x=dp(14); lp.y=dp(124); // v4.86 menu offset +18dp below dots like homepage, trigger dots fully visible
             lp.dimAmount=0.18f; // v4.85 subtle dim only, calendar visible behind (was inside // comment)
             mw.setAttributes(lp);
             mw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);

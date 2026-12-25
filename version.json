@@ -1,6 +1,6 @@
 {
  "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.85 Calendar 5 bugs: menu subtle dim calendar visible, Dec 2027 Bangla 1434 + viewed-month agenda, Week 2027 Now hidden/Today bright/1434, 13 Apr muted hollow ring, Search Regional badge. Home locked icon untouched.",
- "versionCode": 205,
- "versionName": "4.85"
+ "notes": "v4.86 Calendar menu +18dp below dots like homepage, Week 8 AM label unclipped. All else preserved.",
+ "versionCode": 206,
+ "versionName": "4.86"
 }
