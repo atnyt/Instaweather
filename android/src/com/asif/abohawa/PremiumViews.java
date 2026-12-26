@@ -606,9 +606,9 @@ public class PremiumViews {
                 p.setAlpha(80);
                 cv.drawArc(oval,sheenDeg-90f,110f,false,p);
             }
-            p.setColor(Color.WHITE); p.setAlpha(14);
+            p.setColor(Color.WHITE); p.setAlpha(32);
             cv.drawArc(oval,sheenDeg-90f,110f,false,p);
-            p.setAlpha(26);
+            p.setAlpha(55);
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             for(int i=0;i<60;i++){
