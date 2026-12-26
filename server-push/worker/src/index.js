@@ -4646,12 +4646,91 @@ function deliverySummary(recent) {
 // phone-vs-server by eventKey so one sound only.
 const CAL_HOLIDAYS = {"2026-02-04": "Shab-e-Barat *", "2026-02-21": "Shaheed Day & Mother Language Day", "2026-03-17": "Shab-e-Qadr *", "2026-03-19": "Eid-ul-Fitr holiday *", "2026-03-20": "Jumatul Bida *", "2026-03-21": "Eid-ul-Fitr *", "2026-03-22": "Eid-ul-Fitr holiday *", "2026-03-23": "Eid-ul-Fitr holiday *", "2026-03-26": "Independence & National Day", "2026-04-14": "Pahela Boishakh (Bangla New Year)", "2026-05-01": "May Day & Buddha Purnima", "2026-05-26": "Eid-ul-Azha holiday *", "2026-05-27": "Eid-ul-Azha holiday *", "2026-05-28": "Eid-ul-Azha *", "2026-05-29": "Eid-ul-Azha holiday *", "2026-05-30": "Eid-ul-Azha holiday *", "2026-05-31": "Eid-ul-Azha holiday *", "2026-06-26": "Ashura *", "2026-08-05": "July Mass Uprising Day", "2026-08-26": "Eid-e-Miladunnabi *", "2026-09-04": "Janmashtami", "2026-10-20": "Durga Puja (Mahanabami)", "2026-10-21": "Durga Puja (Bijoya Dashami)", "2026-11-07": "National Revolution & Solidarity Day", "2026-12-16": "Victory Day", "2026-12-25": "Christmas Day", "2027-01-24": "Shab-e-Barat *", "2027-02-21": "Shaheed Day & Mother Language Day", "2027-03-05": "Jumatul Bida *", "2027-03-07": "Shab-e-Qadr *", "2027-03-08": "Eid-ul-Fitr holiday *", "2027-03-09": "Eid-ul-Fitr holiday *", "2027-03-10": "Eid-ul-Fitr *", "2027-03-11": "Eid-ul-Fitr holiday *", "2027-03-12": "Eid-ul-Fitr holiday *", "2027-03-26": "Independence & National Day", "2027-04-13": "Chaitra Sankranti (hill districts)", "2027-04-14": "Pahela Boishakh (Bangla New Year)", "2027-05-01": "May Day", "2027-05-15": "Eid-ul-Azha holiday *", "2027-05-16": "Eid-ul-Azha holiday *", "2027-05-17": "Eid-ul-Azha *", "2027-05-18": "Eid-ul-Azha holiday *", "2027-05-19": "Eid-ul-Azha holiday *", "2027-05-20": "Eid-ul-Azha holiday & Buddha Purnima *", "2027-06-16": "Ashura *", "2027-08-05": "July Mass Uprising Day", "2027-08-15": "Eid-e-Miladunnabi *", "2027-08-25": "Janmashtami", "2027-10-09": "Durga Puja (Mahanabami)", "2027-10-10": "Durga Puja (Bijoya Dashami)", "2027-11-07": "National Revolution & Solidarity Day", "2027-12-16": "Victory Day", "2027-12-25": "Christmas Day"};
 let calNextCheckAt = 0; // isolate-memory skip hint only
+// v4.97 holiday deletion protocol: in calendar-holidays-extra,
+// a null / "" / "__deleted__" value is a tombstone that REMOVES
+// the built-in holiday for that date (moon-shift: Eid moves,
+// the old date must disappear). Any other string adds/overrides
+// as before. Clients receive the merged list plus the explicit
+// holidayDeleted tombstones so their built-in floor is removed
+// too, and the 08:00 tick never announces a deleted date.
+function mergedHolidays(extra) {
+  const holidays = { ...CAL_HOLIDAYS };
+  const deleted = [];
+  if (extra && typeof extra === "object" && !Array.isArray(extra)) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (!validDateKey(k)) continue;
+      if (v === null || v === "" || v === "__deleted__") {
+        delete holidays[k];
+        deleted.push(k);
+      } else if (typeof v === "string" && v.trim() &&
+          v.trim().length <= 200) {
+        holidays[k] = v.trim();
+      }
+    }
+  }
+  deleted.sort();
+  return { holidays, deleted };
+}
 // v4.92 calendar merge: full event fields preserved (the old
 // whitelist stripped endMin/allDay/important/location/
 // birthYear, so a server copy applied to a fresh phone lost
 // them), per-event modifiedAt, and deletion tombstones so a
 // stale copy can never resurrect a deleted event. An event
 // edited/restored after its tombstone wins and clears it.
+// v4.97 timezone storage: an event day is a civil dateKey
+// (yyyy-MM-dd) plus its creation tz (IANA). Legacy events have
+// only `date` = Asia/Dhaka local-midnight millis (this is a
+// Bangladesh calendar), so migration reads it in Dhaka and the
+// civil day then survives any phone timezone move. `date` is
+// normalised to midnight in the event tz for older builds.
+function validDateKey(k) {
+  if (typeof k !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(k))
+    return false;
+  const [y, m, d] = k.split("-").map(Number);
+  if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1) return false;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 &&
+    t.getUTCDate() === d;
+}
+function validTz(tz) {
+  if (typeof tz !== "string" || !tz || tz.length > 64) return false;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: tz })
+      .resolvedOptions().timeZone === tz;
+  } catch { return false; }
+}
+function tzOffsetMs(tz, utcMs) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", year: "numeric",
+    month: "2-digit", day: "2-digit", hour: "2-digit",
+    minute: "2-digit", second: "2-digit" })
+    .formatToParts(new Date(utcMs));
+  const v = {};
+  for (const x of parts) v[x.type] = Number(x.value);
+  return Date.UTC(v.year, v.month - 1, v.day, v.hour % 24,
+    v.minute, v.second) - Math.floor(utcMs / 1000) * 1000;
+}
+// Epoch millis of a civil date + wall minutes in tz (DST-safe).
+function zonedToUtc(dateKey, mins, tz) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const guess = Date.UTC(y, m - 1, d) + mins * 60000;
+  let t = guess - tzOffsetMs(tz, guess);
+  t = guess - tzOffsetMs(tz, t); // offset at the real instant
+  return t;
+}
+function dateKeyInTz(ms, tz) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz, year: "numeric", month: "2-digit",
+    day: "2-digit" }).formatToParts(new Date(ms));
+  const v = {};
+  for (const x of parts) v[x.type] = x.value;
+  return v.year + "-" + v.month + "-" + v.day;
+}
+function addDaysKey(dateKey, days) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days))
+    .toISOString().slice(0, 10);
+}
 function cleanCalendarEvents(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [], seenIds = new Map();
@@ -4659,8 +4738,10 @@ function cleanCalendarEvents(raw) {
     if (!e || typeof e !== "object") continue;
     const id = Math.round(num(e.id) || 0);
     const date = Math.round(num(e.date) || 0);
-    if (!id || !date ||
-        date < Date.UTC(2020, 0, 1) || date > Date.UTC(2100, 0, 1))
+    // v4.97 a valid civil dateKey stands alone; the legacy
+    // millis are only required when there is no dateKey.
+    if (!id || (!validDateKey(e.dateKey) && (!date ||
+        date < Date.UTC(2020, 0, 1) || date > Date.UTC(2100, 0, 1))))
       continue;
     const allDay = !!e.allDay || !!e.importantDay;
     const startMin = allDay ? 540 :
@@ -4668,7 +4749,11 @@ function cleanCalendarEvents(raw) {
     let endMin = allDay ? 600 :
       Math.min(1440, Math.max(0, Math.round(num(e.endMin) ?? (startMin + 60))));
     if (endMin <= startMin) endMin = Math.min(1440, startMin + 60);
-    const cleaned = { id, date,
+    const tz = validTz(e.tz) ? e.tz : "Asia/Dhaka";
+    const dateKey = validDateKey(e.dateKey) ? e.dateKey
+      : dateKeyInTz(date, "Asia/Dhaka");
+    const cleaned = { id, date: zonedToUtc(dateKey, 0, tz),
+      dateKey, tz,
       title: String(e.title || "Event").slice(0, 120),
       startMin, endMin, allDay,
       important: !!e.important || !!e.importantDay,
@@ -4838,47 +4923,54 @@ async function calendarSync(req, env) {
   if (accepted) calNextCheckAt = 0;
   const extra = (await cacheGet("calendar-holidays-extra")
     .catch(() => null)) || {};
+  const hol = mergedHolidays(extra);
   return json({ ok: true, accepted, stale: !!stale,
     conflict: !!conflict,
     events: rec.events || [], tombstones: rec.tombstones || [],
     updatedAt: rec.updatedAt || 0,
-    holidays: { ...CAL_HOLIDAYS, ...extra } });
+    holidays: hol.holidays, holidayDeleted: hol.deleted });
 }
 function calOccurrence(e, fromMs) {
-  const base = e.date + e.startMin * 60000;
-  if (base >= fromMs) return base;
-  if (e.repeat === 1) {
-    const n = Math.ceil((fromMs - base) / 86400000);
-    return base + n * 86400000;
-  }
-  if (e.repeat === 2) {
-    const n = Math.ceil((fromMs - base) / (7 * 86400000));
-    return base + n * 7 * 86400000;
+  // v4.97 civil + event-tz occurrence, identical instant to
+  // the phone's nextStart (same dedupe key) in any phone zone.
+  // Repeat steps are civil, so DST moves the instant, never
+  // the wall time. Legacy rows are migrated by
+  // cleanCalendarEvents before they reach here.
+  const tz = validTz(e.tz) ? e.tz : "Asia/Dhaka";
+  const key = validDateKey(e.dateKey) ? e.dateKey
+    : dateKeyInTz(e.date, "Asia/Dhaka");
+  const base = zonedToUtc(key, e.startMin, tz);
+  if (e.repeat === 0) return base >= fromMs ? base : 0;
+  if (e.repeat === 1 || e.repeat === 2) {
+    const step = e.repeat === 1 ? 1 : 7;
+    const fromKey = dateKeyInTz(fromMs, tz);
+    const diffDays = Math.round((Date.parse(fromKey + "T00:00:00Z") -
+      Date.parse(key + "T00:00:00Z")) / 86400000);
+    let k = Math.max(0, Math.floor(diffDays / step) - 1);
+    for (let i = 0; i < 4; i++, k++) {
+      const t = zonedToUtc(addDaysKey(key, k * step), e.startMin, tz);
+      if (t >= fromMs) return t;
+    }
+    return 0;
   }
   if (e.repeat === 3 || e.repeat === 4) {
-    // Monthly/yearly with day CLAMPING from the original date:
-    // Jan 31 monthly -> Feb 28 -> Mar 31 (not Mar 3 drift, and
-    // not stuck on the 28th); Feb 29 yearly -> Feb 28 in common
-    // years, back to Feb 29 in leap years. Each occurrence is
-    // computed from the base components, never by mutating the
-    // previous occurrence.
-    const d0 = new Date(base + 6 * 3600000); // Dhaka wall clock
-    const y0 = d0.getUTCFullYear(), m0 = d0.getUTCMonth();
-    const day0 = d0.getUTCDate();
-    const todMs = ((d0.getUTCHours() * 60 + d0.getUTCMinutes()) * 60 +
-      d0.getUTCSeconds()) * 1000 + d0.getUTCMilliseconds();
-    const from = new Date(fromMs + 6 * 3600000);
+    // Monthly/yearly day CLAMPING from the original civil
+    // date: Jan 31 -> Feb 28 -> Mar 31; Feb 29 yearly ->
+    // Feb 28 in common years, back to Feb 29 in leap years.
+    const [y0, m0, day0] = key.split("-").map(Number);
+    const fromKey = dateKeyInTz(fromMs, tz);
+    const [fy, fm] = fromKey.split("-").map(Number);
     let k = e.repeat === 3
-      ? (from.getUTCFullYear() - y0) * 12 + (from.getUTCMonth() - m0) - 1
-      : from.getUTCFullYear() - y0 - 1;
+      ? (fy - y0) * 12 + (fm - m0) - 1 : fy - y0 - 1;
     if (k < 1) k = 1;
     for (let i = 0; i < 600; i++, k++) {
-      const y = e.repeat === 3 ? y0 + Math.floor((m0 + k) / 12)
-        : y0 + k;
-      const m = e.repeat === 3 ? (m0 + k) % 12 : m0;
-      const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-      const t = Date.UTC(y, m, Math.min(day0, lastDay)) +
-        todMs - 6 * 3600000;
+      const months = e.repeat === 3 ? k : k * 12;
+      const total = y0 * 12 + (m0 - 1) + months;
+      const y = Math.floor(total / 12), m = total % 12 + 1;
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const occKey = y + "-" + String(m).padStart(2, "0") + "-" +
+        String(Math.min(day0, lastDay)).padStart(2, "0");
+      const t = zonedToUtc(occKey, e.startMin, tz);
       if (t >= fromMs) return t;
     }
   }
@@ -4980,7 +5072,7 @@ async function calendarTickInner(env, now) {
       rec.holidaySentDay !== todayKey) {
     const extra = (await cacheGet("calendar-holidays-extra")
       .catch(() => null)) || {};
-    const all = { ...CAL_HOLIDAYS, ...extra };
+    const all = mergedHolidays(extra).holidays;
     const tomorrowKey = calDhakaDate(now + 86400000);
     const candidates = [];
     // Extra-holiday values come from kv: coerce to String so
@@ -5041,8 +5133,9 @@ async function calendarTickInner(env, now) {
   let sentCount = 0;
   for (const d of due) {
     if (!dueAllowed()) { retrySoon = true; break; }
-    const when = new Date(d.start + 6 * 3600000).toISOString()
-      .slice(0, 16).replace("T", " ");
+    const when = dateKeyInTz(d.start, d.e.tz || "Asia/Dhaka") +
+      " " + String(Math.floor(d.e.startMin / 60)).padStart(2, "0") +
+      ":" + String(d.e.startMin % 60).padStart(2, "0");
     const alertId = "cal-" + d.key.replace(":", "-");
     const title = d.e.title, body = when +
       (d.e.location ? "  ·  " + d.e.location : "") +
@@ -5517,4 +5610,5 @@ async function ensureHeartbeat(env) {
 // on the Worker runtime).
 export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   parseLightning, calOccurrence, validateBmdCap,
-  fcmDeadTokenPure, tokenHashPure, syncToken, syncLatLonPure };
+  fcmDeadTokenPure, tokenHashPure, syncToken, syncLatLonPure,
+  mergedHolidays, cleanCalendarEvents, zonedToUtc, validDateKey };

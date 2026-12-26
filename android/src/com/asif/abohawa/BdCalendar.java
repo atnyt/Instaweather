@@ -152,9 +152,25 @@ public class BdCalendar{
     }
     // Server list wins (sudden holiday added server-side shows
     // without an app update); built-in list is the offline floor.
+    // v4.97 deletion protocol: a server holidayDeleted tombstone
+    // removes even a built-in holiday (moon-shift: the old date
+    // must disappear, not just be overridden).
+    static java.util.HashSet<String> deletedHolidayKeys(Context ctx){
+        java.util.HashSet<String> out=new java.util.HashSet<>();
+        try{
+            JSONArray a=new JSONArray(ctx.getSharedPreferences(PREFS,
+                Context.MODE_PRIVATE).getString("serverHolidayDeleted","[]"));
+            for(int i=0;i<a.length();i++){
+                String k=a.optString(i,"");
+                if(validDateKey(k)) out.add(k);
+            }
+        }catch(Exception ignored){}
+        return out;
+    }
     public static String holiday(Context ctx,Calendar c){
         String key=String.format(Locale.ENGLISH,"%04d-%02d-%02d",
             c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH));
+        if(deletedHolidayKeys(ctx).contains(key)) return null;
         try{
             JSONObject srv=new JSONObject(ctx.getSharedPreferences(PREFS,
                 Context.MODE_PRIVATE).getString("serverHolidays","{}"));
@@ -162,6 +178,32 @@ public class BdCalendar{
             if(v.length()>0) return v;
         }catch(Exception ignored){}
         return HOLIDAYS.get(key);
+    }
+    // Built-in + server holidays minus server deletions, sorted.
+    // One merge for Search / Next holiday so a deleted built-in
+    // can never reappear in a list while hidden in the grid.
+    public static java.util.TreeMap<String,String> allHolidays(Context ctx){
+        java.util.TreeMap<String,String> all=new java.util.TreeMap<>(HOLIDAYS);
+        try{
+            JSONObject srv=new JSONObject(ctx.getSharedPreferences(PREFS,
+                Context.MODE_PRIVATE).getString("serverHolidays","{}"));
+            java.util.Iterator<String> it=srv.keys();
+            while(it.hasNext()){ String k=it.next();
+                if(validDateKey(k)&&srv.optString(k,"").length()>0)
+                    all.put(k,srv.optString(k)); }
+        }catch(Exception ignored){}
+        for(String k:deletedHolidayKeys(ctx)) all.remove(k);
+        return all;
+    }
+    // Pure deletion merge (tested): deletions win over both lists.
+    static java.util.TreeMap<String,String> applyHolidayDeletions(
+            java.util.Map<String,String> base,
+            java.util.Collection<String> deleted){
+        java.util.TreeMap<String,String> out=
+            new java.util.TreeMap<>(base);
+        if(deleted!=null) for(String k:deleted)
+            if(validDateKey(k)) out.remove(k);
+        return out;
     }
 
     // ---- events (local store; backup/restore = own local sync) ----
@@ -196,6 +238,12 @@ public class BdCalendar{
                 if(e==null) bad=true; else out.put(e);
             }
             if(bad) quarantine(ctx,raw);
+            // v4.97 one-time timezone migration of the stored
+            // set (no sync churn: migrated fields ride the next
+            // normal sync; canonical compare sees no user edit
+            // because old/new are both read migrated).
+            if(!bad&&migrateEvents(out))
+                pr.edit().putString("events",out.toString()).commit();
             return out;
         }catch(Exception e){
             quarantine(ctx,raw);
@@ -204,6 +252,111 @@ public class BdCalendar{
             return new JSONArray();
         }
     }
+    // ---- v4.97 timezone storage migration ----
+    // An event's day is a CIVIL date (dateKey yyyy-MM-dd) plus the
+    // timezone it was created in (tz, IANA). Legacy events stored
+    // only `date` = local-midnight epoch millis, so moving the
+    // phone BD(+6) -> Germany(+1/+2) shifted every event a day
+    // earlier. Legacy `date` was written by this Bangladesh
+    // calendar in Asia/Dhaka, so migration interprets it there
+    // deterministically, whatever the phone zone is now. `date`
+    // is kept as midnight in the event tz for older builds and
+    // the server; display/occurrence use dateKey + tz only.
+    static final String LEGACY_TZ="Asia/Dhaka";
+    static boolean validDateKey(String k){
+        if(k==null||!k.matches("\\d{4}-\\d{2}-\\d{2}")) return false;
+        try{
+            int y=Integer.parseInt(k.substring(0,4));
+            int m=Integer.parseInt(k.substring(5,7));
+            int d=Integer.parseInt(k.substring(8,10));
+            if(y<1970||y>2100||m<1||m>12||d<1) return false;
+            Calendar c=Calendar.getInstance(
+                TimeZone.getTimeZone("UTC"));
+            c.setLenient(false); c.set(y,m-1,d,0,0,0);
+            c.getTimeInMillis();
+            return c.get(Calendar.DAY_OF_MONTH)==d;
+        }catch(Exception e){ return false; }
+    }
+    static String dateKeyOfMillis(long ms,String tzId){
+        Calendar c=Calendar.getInstance(TimeZone.getTimeZone(
+            validTz(tzId)?tzId:LEGACY_TZ));
+        c.setTimeInMillis(ms);
+        return String.format(Locale.ENGLISH,"%04d-%02d-%02d",
+            c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,
+            c.get(Calendar.DAY_OF_MONTH));
+    }
+    static boolean validTz(String tzId){
+        if(tzId==null||tzId.length()==0||tzId.length()>64) return false;
+        // getTimeZone silently falls back to GMT for unknown ids;
+        // only accept an exact round-trip (GMT/UTC included).
+        return TimeZone.getTimeZone(tzId).getID().equals(tzId);
+    }
+    static String eventTz(JSONObject e){
+        String tz=e==null?"":e.optString("tz","");
+        return validTz(tz)?tz:LEGACY_TZ;
+    }
+    static String eventDateKey(JSONObject e){
+        if(e==null) return null;
+        String k=e.optString("dateKey","");
+        if(validDateKey(k)) return k;
+        long date=e.optLong("date",0);
+        return date>0?dateKeyOfMillis(date,LEGACY_TZ):null;
+    }
+    // Epoch millis of dateKey + mins wall-clock in tzId (DST-safe:
+    // Calendar resolves the offset for that civil date).
+    static long zonedMillis(String dateKey,int mins,String tzId){
+        int y=Integer.parseInt(dateKey.substring(0,4));
+        int m=Integer.parseInt(dateKey.substring(5,7));
+        int d=Integer.parseInt(dateKey.substring(8,10));
+        Calendar c=Calendar.getInstance(TimeZone.getTimeZone(
+            validTz(tzId)?tzId:LEGACY_TZ));
+        c.set(y,m-1,d,mins/60,mins%60,0);
+        c.set(Calendar.MILLISECOND,0);
+        return c.getTimeInMillis();
+    }
+    // Civil date as a local Calendar (display only; Y/M/D exact
+    // in any phone zone).
+    static Calendar civilCalendar(String dateKey){
+        Calendar c=Calendar.getInstance();
+        c.set(Integer.parseInt(dateKey.substring(0,4)),
+            Integer.parseInt(dateKey.substring(5,7))-1,
+            Integer.parseInt(dateKey.substring(8,10)),0,0,0);
+        c.set(Calendar.MILLISECOND,0);
+        return c;
+    }
+    static String civilKey(Calendar c){
+        return String.format(Locale.ENGLISH,"%04d-%02d-%02d",
+            c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,
+            c.get(Calendar.DAY_OF_MONTH));
+    }
+    // Add dateKey/tz to a legacy event and normalise `date` to
+    // midnight in the event tz. Returns true when changed.
+    static boolean migrateEvent(JSONObject e){
+        if(e==null) return false;
+        try{
+            String key=eventDateKey(e);
+            if(key==null) return false;
+            String tz=eventTz(e);
+            long date=zonedMillis(key,0,tz);
+            boolean changed=!key.equals(e.optString("dateKey",""))
+                ||!tz.equals(e.optString("tz",""))
+                ||e.optLong("date",0)!=date;
+            if(changed){
+                e.put("dateKey",key); e.put("tz",tz);
+                e.put("date",date);
+            }
+            return changed;
+        }catch(Exception ex){ return false; }
+    }
+    static boolean migrateEvents(JSONArray a){
+        boolean changed=false;
+        if(a!=null) for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i);
+            if(e!=null&&migrateEvent(e)) changed=true;
+        }
+        return changed;
+    }
+
     // Unique id even for several creates/duplicates in the
     // same millisecond: millis scaled + counter, checked
     // against the live set.
@@ -507,6 +660,10 @@ public class BdCalendar{
             if(!(e.opt("date") instanceof Number)
                     ||e.optLong("date")<=0
                     ||e.optLong("date")>4102444800000L) return false;
+            if(e.has("dateKey")&&(!(e.opt("dateKey") instanceof String)
+                    ||!validDateKey(e.optString("dateKey")))) return false;
+            if(e.has("tz")&&(!(e.opt("tz") instanceof String)
+                    ||!validTz(e.optString("tz")))) return false;
             if(e.has("repeat")&&(!(e.opt("repeat") instanceof Number)
                     ||e.optInt("repeat",0)!=clampRepeat(
                         e.optInt("repeat",0)))) return false;
@@ -644,6 +801,10 @@ public class BdCalendar{
             for(String f:boolFields)
                 if(e.has(f)&&!(e.opt(f) instanceof Boolean))
                     return false;
+            String[] tzFields={"dateKey","tz"};
+            for(String f:tzFields)
+                if(e.has(f)&&!(e.opt(f) instanceof String))
+                    return false;
             String[] strFields={"location","note"};
             for(String f:strFields){
                 if(e.has(f)&&!(e.opt(f) instanceof String))
@@ -655,6 +816,13 @@ public class BdCalendar{
                 e.put("reminderMin",clampReminderMin(
                     e.optInt("reminderMin",-1)));
                 e.remove("alarmCode"); // local codes only
+                // v4.97: legacy server copy gains dateKey/tz;
+                // an invalid dateKey/tz is repaired from the
+                // legacy Dhaka date, never trusted as-is.
+                if(!validDateKey(e.optString("dateKey","")))
+                    e.remove("dateKey");
+                if(!validTz(e.optString("tz",""))) e.remove("tz");
+                migrateEvent(e);
             }catch(Exception ignored){ return false; }
         }
         return true;
@@ -864,8 +1032,16 @@ public class BdCalendar{
                 // rerun (single-flight) so server converges.
                 if(pushBack) syncAsync(ctx,null);
                 JSONObject hol=r.optJSONObject("holidays");
-                if(hol!=null&&hol.length()>0)
-                    mergeServerHolidays(ctx,hol);
+                JSONArray holDel=null;
+                if(r.has("holidayDeleted")&&!r.isNull("holidayDeleted")){
+                    holDel=r.optJSONArray("holidayDeleted");
+                    if(holDel==null||holDel.length()>1000) return false;
+                    for(int i=0;i<holDel.length();i++)
+                        if(!validDateKey(holDel.optString(i,"")))
+                            return false;
+                }
+                if((hol!=null&&hol.length()>0)||holDel!=null)
+                    mergeServerHolidays(ctx,hol,holDel);
                 else attemptPendingHolidayNotifies(ctx);
                 pr.edit().putLong("lastSyncAt",
                     System.currentTimeMillis()).commit();
@@ -956,13 +1132,22 @@ public class BdCalendar{
         }catch(Exception ignored){}
         finally{ HOLIDAY_NOTIFYING.set(false); }
     }
-    static void mergeServerHolidays(Context ctx,JSONObject hol){
+    static void mergeServerHolidays(Context ctx,JSONObject hol,
+            JSONArray holDel){
         try{
-            if(hol==null||hol.length()==0||hol.length()>1000){
+            if((hol==null||hol.length()==0||hol.length()>1000)
+                    &&(holDel==null||holDel.length()>1000)){
                 attemptPendingHolidayNotifies(ctx); return;
             }
+            java.util.HashSet<String> deleted=new java.util.HashSet<>();
+            if(holDel!=null) for(int i=0;i<holDel.length();i++){
+                String k=holDel.optString(i,"");
+                if(validDateKey(k)) deleted.add(k);
+            }
             JSONObject clean=new JSONObject();
-            java.util.Iterator<String> kit=hol.keys();
+            java.util.Iterator<String> kit=hol==null
+                ?java.util.Collections.<String>emptyIterator()
+                :hol.keys();
             while(kit.hasNext()){
                 String k=kit.next(); Object v=hol.opt(k);
                 if(parseHolidayDate(k)>0&&v instanceof String
@@ -970,7 +1155,9 @@ public class BdCalendar{
                         &&((String)v).trim().length()<=200)
                     clean.put(k,((String)v).trim());
             }
-            if(clean.length()==0){
+            // Deletions win over a same-date server entry too.
+            for(String k:deleted) clean.remove(k);
+            if(clean.length()==0&&deleted.isEmpty()){
                 attemptPendingHolidayNotifies(ctx); return;
             }
             synchronized(LOCK){
@@ -986,7 +1173,8 @@ public class BdCalendar{
                 // Prune pending the server no longer lists
                 // (or that now matches the built-in list).
                 for(String date:new ArrayList<>(pending.keySet()))
-                    if(!clean.has(date)||clean.optString(date,"")
+                    if(deleted.contains(date)||!clean.has(date)
+                            ||clean.optString(date,"")
                             .equals(HOLIDAYS.get(date)))
                         pending.remove(date);
                 if(!first){
@@ -1004,7 +1192,13 @@ public class BdCalendar{
                         pending.put(date,name);
                     }
                 }
+                JSONArray delArr=new JSONArray();
+                java.util.ArrayList<String> delSorted=
+                    new ArrayList<>(deleted);
+                Collections.sort(delSorted);
+                for(String k:delSorted) delArr.put(k);
                 pr.edit().putString("serverHolidays",clean.toString())
+                    .putString("serverHolidayDeleted",delArr.toString())
                     .putString("holidayNotifyPending",
                         pendingHolidayArray(pending).toString())
                     .commit();
@@ -1033,9 +1227,13 @@ public class BdCalendar{
     // Monthly/yearly clamp: Jan 31 -> Feb 28/29 -> Mar 31;
     // Feb 29 yearly -> Feb 28 in non-leap years. occursOn and
     // nextStart use this same rule, so they always agree.
+    // v4.97 civil-date occurrence: the viewed day and the
+    // event base are compared as yyyy-MM-dd civil dates, so a
+    // phone timezone change can never shift an event's day.
     static boolean occursOn(JSONObject e,Calendar day){
-        Calendar s=Calendar.getInstance(); s.setTimeInMillis(e.optLong("date"));
-        Calendar d=strip(day), base=strip(s);
+        String key=eventDateKey(e);
+        if(key==null||day==null) return false;
+        Calendar base=civilCalendar(key), d=strip(day);
         if(d.before(base)) return false;
         int rep=e.optInt("repeat",0);
         if(rep==0) return sameDay(base,d);
@@ -1061,46 +1259,46 @@ public class BdCalendar{
             &&a.get(Calendar.MONTH)==b.get(Calendar.MONTH)
             &&a.get(Calendar.DAY_OF_MONTH)==b.get(Calendar.DAY_OF_MONTH);
     }
-    static Calendar clampedMonth(Calendar base,int monthsLater,int mins){
+    // Civil date monthsLater from base (day clamped), as a key.
+    static String clampedMonthKey(Calendar base,int monthsLater){
         int total=base.get(Calendar.YEAR)*12+base.get(Calendar.MONTH)
             +monthsLater;
         Calendar c=Calendar.getInstance();
-        c.set(total/12,total%12,1,mins/60,mins%60,0);
+        c.set(total/12,total%12,1,0,0,0);
         c.set(Calendar.MILLISECOND,0);
         c.set(Calendar.DAY_OF_MONTH,Math.min(
             base.get(Calendar.DAY_OF_MONTH),
             c.getActualMaximum(Calendar.DAY_OF_MONTH)));
-        return c;
+        return civilKey(c);
     }
     // Next occurrence start millis strictly after 'after', or -1.
-    // Arithmetic jump (no 400-step cap): a daily event created
-    // years ago still resolves.
+    // Wall time (startMin) is read in the EVENT timezone, so the
+    // phone and the server backup compute the identical instant
+    // (same dedupe key) wherever the phone is. Repeat steps are
+    // civil, so DST changes the instant, never the wall time.
     static long nextStart(JSONObject e,long after){
-        Calendar base0=Calendar.getInstance();
-        base0.setTimeInMillis(e.optLong("date"));
-        Calendar base=strip(base0);
+        String key=eventDateKey(e);
+        if(key==null) return -1;
+        String tz=eventTz(e);
+        Calendar base=civilCalendar(key);
         int mins=anchorMin(e);
         int rep=e.optInt("repeat",0);
-        Calendar afterCal=Calendar.getInstance();
-        afterCal.setTimeInMillis(after);
         if(rep==0){
-            Calendar c=(Calendar)base.clone();
-            c.set(Calendar.HOUR_OF_DAY,mins/60);
-            c.set(Calendar.MINUTE,mins%60);
-            return c.getTimeInMillis()>after?c.getTimeInMillis():-1;
+            long t=zonedMillis(key,mins,tz);
+            return t>after?t:-1;
         }
+        // 'after' as a civil date in the event timezone.
+        Calendar afterCal=civilCalendar(dateKeyOfMillis(after,tz));
         if(rep==1||rep==2){
             long stepDays=rep==1?1:7;
-            long diffDays=(strip(afterCal).getTimeInMillis()
+            long diffDays=(afterCal.getTimeInMillis()
                 -base.getTimeInMillis())/86400000L;
             long k=Math.max(0,diffDays/stepDays-1);
             for(int i=0;i<4;i++,k++){
                 Calendar c=(Calendar)base.clone();
                 c.add(Calendar.DAY_OF_YEAR,(int)(k*stepDays));
-                c.set(Calendar.HOUR_OF_DAY,mins/60);
-                c.set(Calendar.MINUTE,mins%60);
-                c.set(Calendar.SECOND,0); c.set(Calendar.MILLISECOND,0);
-                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+                long t=zonedMillis(civilKey(c),mins,tz);
+                if(t>after) return t;
             }
             return -1;
         }
@@ -1109,8 +1307,8 @@ public class BdCalendar{
                 +afterCal.get(Calendar.MONTH)-base.get(Calendar.MONTH);
             int k=Math.max(0,diff-1);
             for(int i=0;i<4;i++,k++){
-                Calendar c=clampedMonth(base,k,mins);
-                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+                long t=zonedMillis(clampedMonthKey(base,k),mins,tz);
+                if(t>after) return t;
             }
             return -1;
         }
@@ -1118,8 +1316,8 @@ public class BdCalendar{
             int diff=afterCal.get(Calendar.YEAR)-base.get(Calendar.YEAR);
             int k=Math.max(0,diff-1);
             for(int i=0;i<4;i++,k++){
-                Calendar c=clampedMonth(base,k*12,mins);
-                if(c.getTimeInMillis()>after) return c.getTimeInMillis();
+                long t=zonedMillis(clampedMonthKey(base,k*12),mins,tz);
+                if(t>after) return t;
             }
             return -1;
         }

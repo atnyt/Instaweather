@@ -1264,6 +1264,53 @@ public class SelfCheck{
            "lightning poll retries after 429 expiry v4.95");
         ok(!(Boolean)lDue2.invoke(null,t0+24*3600*1000L,0L,2,0,"401",t0),
            "lightning 401 never expires v4.95");
+        // v4.97 timezone migration + holiday deletion (pure).
+        Method vdk=bdc.getDeclaredMethod("validDateKey",String.class);
+        vdk.setAccessible(true);
+        ok((Boolean)vdk.invoke(null,"2028-02-29")
+            &&!(Boolean)vdk.invoke(null,"2027-02-29")
+            &&!(Boolean)vdk.invoke(null,"2027-13-01"),
+           "civil dateKey validation v4.97");
+        Method zm=bdc.getDeclaredMethod("zonedMillis",
+            String.class,int.class,String.class);
+        zm.setAccessible(true);
+        // 09:00 Asia/Dhaka 2027-01-15 = 03:00Z.
+        ok((Long)zm.invoke(null,"2027-01-15",540,"Asia/Dhaka")
+            ==java.time.Instant.parse("2027-01-15T03:00:00Z")
+                .toEpochMilli(),
+           "Dhaka wall time instant v4.97");
+        // Berlin DST: Mar 27 09:00 CET = 08:00Z, Mar 29 CEST = 07:00Z.
+        ok((Long)zm.invoke(null,"2027-03-27",540,"Europe/Berlin")
+            ==java.time.Instant.parse("2027-03-27T08:00:00Z")
+                .toEpochMilli()
+            &&(Long)zm.invoke(null,"2027-03-29",540,"Europe/Berlin")
+            ==java.time.Instant.parse("2027-03-29T07:00:00Z")
+                .toEpochMilli(),
+           "Berlin wall time across DST v4.97");
+        Method dkm=bdc.getDeclaredMethod("dateKeyOfMillis",
+            long.class,String.class);
+        dkm.setAccessible(true);
+        // Legacy Dhaka midnight millis read back as the same
+        // civil day even though Berlin is still Jan 14 then.
+        long legacyMid=java.time.Instant
+            .parse("2027-01-14T18:00:00Z").toEpochMilli();
+        ok("2027-01-15".equals(dkm.invoke(null,legacyMid,"Asia/Dhaka"))
+            &&"2027-01-14".equals(
+                dkm.invoke(null,legacyMid,"Europe/Berlin")),
+           "legacy migration reads Dhaka civil day v4.97");
+        Method ahd=bdc.getDeclaredMethod("applyHolidayDeletions",
+            java.util.Map.class,java.util.Collection.class);
+        ahd.setAccessible(true);
+        java.util.TreeMap<String,String> holBase=
+            new java.util.TreeMap<>();
+        holBase.put("2027-03-10","Eid-ul-Fitr *");
+        holBase.put("2027-03-11","Eid-ul-Fitr holiday *");
+        java.util.TreeMap<?,?> holOut=(java.util.TreeMap<?,?>)
+            ahd.invoke(null,holBase,
+                java.util.Arrays.asList("2027-03-10","bad"));
+        ok(!holOut.containsKey("2027-03-10")
+            &&holOut.containsKey("2027-03-11"),
+           "holiday deletion removes built-in v4.97");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

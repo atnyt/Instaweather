@@ -1509,7 +1509,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=216'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=217'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1528,5 +1528,15 @@ grep -qF sanitizeServerEvents android/src/com/asif/abohawa/BdCalendar.java || { 
 grep -qF transitionDelivered server-push/watchdog/src/index.js || { echo FAIL-v496-watchdog; exit 1; }
 grep -qF USE_FULL_SCREEN_INTENT android/AndroidManifest.xml || { echo FAIL-v496-manifest; exit 1; }
 echo PASS-v496-phase6
+
+# v4.97 deferred: calendar tz migration + holiday deletion
+for pat in 'migrateEvent' 'eventDateKey' 'zonedMillis' 'allHolidays' 'serverHolidayDeleted' 'applyHolidayDeletions'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.97 bdcal: $pat"; exit 1; }
+done
+for pat in 'mergedHolidays' 'holidayDeleted' 'zonedToUtc' 'dateKeyInTz'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.97 worker: $pat"; exit 1; }
+done
+node tests/phase7-pure-test.mjs || { echo "FAIL v4.97 phase7 pure"; exit 1; }
+echo PASS-v497-deferred
 
 echo ALL_SELFCHECKS_OK

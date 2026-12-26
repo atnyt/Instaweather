@@ -2,7 +2,7 @@
 // functions from the worker and exercise them directly.
 const fs = require("fs");
 const src = fs.readFileSync("server-push/worker/src/index.js", "utf8");
-const start = src.indexOf("function cleanCalendarEvents(raw)");
+const start = src.indexOf("function validDateKey(k)"); // v4.97 tz helpers
 const end = src.indexOf("async function calendarSync(req, env)");
 if (start < 0 || end < 0) { console.error("FAIL extract"); process.exit(1); }
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : null; };

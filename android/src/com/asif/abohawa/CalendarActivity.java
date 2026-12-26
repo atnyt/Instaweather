@@ -906,14 +906,7 @@ public class CalendarActivity extends Activity{
 
     // next upcoming govt holiday strictly after day (built-in + server)
     Object[] nextHoliday(Calendar day){
-        TreeMap<String,String> all=new TreeMap<>(BdCalendar.HOLIDAYS);
-        try{
-            JSONObject srv=new JSONObject(getSharedPreferences(
-                BdCalendar.PREFS,MODE_PRIVATE).getString("serverHolidays","{}"));
-            Iterator<String> it=srv.keys();
-            while(it.hasNext()){ String k=it.next();
-                if(srv.optString(k,"").length()>0) all.put(k,srv.optString(k)); }
-        }catch(Exception ignored){}
+        TreeMap<String,String> all=BdCalendar.allHolidays(this);
         String todayKey=String.format(Locale.ENGLISH,"%04d-%02d-%02d",
             day.get(Calendar.YEAR),day.get(Calendar.MONTH)+1,
             day.get(Calendar.DAY_OF_MONTH));
@@ -1761,7 +1754,10 @@ public class CalendarActivity extends Activity{
                     // repeating: show/sort/jump to next occurrence
                     final Calendar day=Calendar.getInstance();
                     long occ=BdCalendar.nextStart(e,today0-1);
-                    day.setTimeInMillis(occ>0?occ:e.optLong("date"));
+                    // v4.97 civil fallback: no tz day shift
+                    if(occ>0) day.setTimeInMillis(occ);
+                    else day.setTimeInMillis(BdCalendar.civilCalendar(
+                        BdCalendar.eventDateKey(e)).getTimeInMillis());
                     rows.add(new Object[]{day.getTimeInMillis(),searchRow(e.optString("title","Event"),
                         day,false,"Event",new View.OnClickListener(){
                             public void onClick(View v){
@@ -1771,13 +1767,7 @@ public class CalendarActivity extends Activity{
             }
             // holidays 2026-2027
             if(filter[0]!=1){
-                TreeMap<String,String> all=new TreeMap<>(BdCalendar.HOLIDAYS);
-                try{ JSONObject srv=new JSONObject(getSharedPreferences(
-                    BdCalendar.PREFS,MODE_PRIVATE).getString("serverHolidays","{}"));
-                    Iterator<String> it=srv.keys();
-                    while(it.hasNext()){ String k=it.next();
-                        if(srv.optString(k,"").length()>0) all.put(k,srv.optString(k)); }
-                }catch(Exception ignored){}
+                TreeMap<String,String> all=BdCalendar.allHolidays(CalendarActivity.this);
                 for(Map.Entry<String,String> en:all.entrySet()){
                     if(s.length()>0&&!holName(en.getValue())
                             .toLowerCase(Locale.ENGLISH).contains(s)) continue;
@@ -2093,6 +2083,10 @@ public class CalendarActivity extends Activity{
             for(String f:boolFields)
                 if(e.has(f)&&!(e.opt(f) instanceof Boolean))
                     throw new Exception(f);
+            String[] tzFields={"dateKey","tz"};
+            for(String f:tzFields)
+                if(e.has(f)&&!(e.opt(f) instanceof String))
+                    throw new Exception(f);
             String[] strFields={"location","note"};
             for(String f:strFields){
                 if(e.has(f)&&!(e.opt(f) instanceof String))
@@ -2114,6 +2108,13 @@ public class CalendarActivity extends Activity{
             n.put("birthYear",birthYear);
             if(!n.has("location")) n.put("location","");
             if(!n.has("note")) n.put("note","");
+            // v4.97 legacy backup gains dateKey/tz (Dhaka);
+            // invalid values repaired, never trusted.
+            if(!BdCalendar.validDateKey(n.optString("dateKey","")))
+                n.remove("dateKey");
+            if(!BdCalendar.validTz(n.optString("tz","")))
+                n.remove("tz");
+            BdCalendar.migrateEvent(n);
             long id=(e.opt("id") instanceof Number)?e.optLong("id"):0;
             if(id<=0||ids.contains(id)) id=BdCalendar.newEventId(out);
             // newEventId checks out-so-far; also avoid future raw ids
@@ -2259,7 +2260,10 @@ public class CalendarActivity extends Activity{
         final boolean[] important={false};
         final boolean[] impDay={false};
         if(existing!=null){
-            day.setTimeInMillis(existing.optLong("date"));
+            // v4.97 civil date: edit shows the stored day in
+            // any phone timezone, never shifted.
+            day.setTimeInMillis(BdCalendar.civilCalendar(
+                BdCalendar.eventDateKey(existing)).getTimeInMillis());
             startMin[0]=existing.optInt("startMin",540);
             endMin[0]=existing.optInt("endMin",startMin[0]+60);
             reminder[0]=existing.optInt("reminderMin",-1);
@@ -2520,8 +2524,17 @@ public class CalendarActivity extends Activity{
                                 :BdCalendar.newEventId(a)); a.put(e); }
                     } else { e=new JSONObject();
                         e.put("id",BdCalendar.newEventId(a)); a.put(e); }
-                    Calendar sd=BdCalendar.strip(day);
-                    e.put("title",t); e.put("date",sd.getTimeInMillis());
+                    // v4.97 civil storage: dateKey is the day,
+                    // tz anchors the wall time (kept on edit;
+                    // new events use the phone zone). `date`
+                    // stays midnight in that tz for old builds.
+                    String saveKey=BdCalendar.civilKey(day);
+                    String saveTz=existing!=null
+                        ?BdCalendar.eventTz(existing)
+                        :java.util.TimeZone.getDefault().getID();
+                    e.put("title",t);
+                    e.put("dateKey",saveKey); e.put("tz",saveTz);
+                    e.put("date",BdCalendar.zonedMillis(saveKey,0,saveTz));
                     e.put("startMin",(impDay[0]||allDay[0])?540:startMin[0]);
                     e.put("endMin",(impDay[0]||allDay[0])?600:endMin[0]);
                     e.put("allDay",allDay[0]||impDay[0]);
