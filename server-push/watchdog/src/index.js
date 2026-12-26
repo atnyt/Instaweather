@@ -247,11 +247,20 @@ function fcmDeadTokenPure(status, bodyText) {
     /registration token/i.test(msg) &&
     /(not a valid|invalid|unregistered)/i.test(msg);
 }
+const TOKEN_DEAD_TTL_MS = 7 * 24 * 3600 * 1000;
+function tokenDeadActive(sync, nowMs) {
+  if (!sync || !sync.tokenDeadHash) return false;
+  const at = Number(sync.tokenDeadAt) || 0;
+  // 7-day marker expiry (same as main worker): a config fix
+  // or wrongly-dead token resumes; a changed DEVICE_TOKEN
+  // (different hash) resumes at once, still-dead re-marks.
+  return !at || (nowMs || Date.now()) - at < TOKEN_DEAD_TTL_MS;
+}
 function syncToken(env, sync) {
   if (sync && sync.token) return sync.token;
   const fb = env && env.DEVICE_TOKEN;
   if (!fb) return null;
-  if (sync && sync.tokenDeadHash &&
+  if (tokenDeadActive(sync) &&
       tokenHashPure(fb) === sync.tokenDeadHash) return null;
   return fb;
 }
@@ -437,7 +446,7 @@ async function sendDirect(env, control) {
   const sync = await kvGet(env, "sync");
   const token = syncToken(env, sync);
   if (!token) return { ok: false, error: "no device token",
-    deadToken: !!(sync && sync.tokenDeadHash) };
+    deadToken: tokenDeadActive(sync) };
   let access;
   try { access = await getAccessToken(env); }
   catch { return { ok: false, error: "oauth failed" }; }
@@ -662,11 +671,11 @@ async function check(env, simulate) {
   if (!wantDown && !wantUp) {
     try { resend = await maybeResendControl(env, down, st); } catch {}
   }
-  // A capped control (resend/creation cap reached) counts
-  // as delivered for the transition: the cap means this
-  // episode was already pushed the maximum times, and
-  // leaving the transition unrecorded retried forever.
-  const transitionDelivered = result.alerted || !!result.capped;
+  // A capped control is NOT delivered: counting it as such
+  // recorded a down/up transition the phone never heard
+  // about. The transition stays pending and retries under
+  // the notify backoff until a send/ack actually lands.
+  const transitionDelivered = !!result.alerted;
   const confirmedDown = transitionDelivered ? down : !!st.down;
   const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
     healthyCount: confirmedDown && down ? 0 : healthyCount,
@@ -848,4 +857,4 @@ export class WatchdogDO {
 // on the Worker runtime).
 export { validateSuspect, nextHealthyCount, recoveryReady,
   healthDownReason, cleanEpoch, fcmDeadTokenPure,
-  tokenHashPure, syncToken };
+  tokenHashPure, syncToken, tokenDeadActive };

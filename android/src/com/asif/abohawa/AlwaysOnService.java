@@ -69,34 +69,43 @@ public class AlwaysOnService extends Service {
     // automatic pothe panel service kokhonoi launch hobe na.
     // Emergency listener coordinator-e, server-down listener
     // health-e chole. Manual/test dormant rollback thake.
-    static boolean manualOrTestOpen(Context ctx) {
+    static boolean manualOpen(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        String r = pr.getString("alwaysOnReason", "");
-        return ("manual".equals(r) || "test".equals(r))
+        return "manual".equals(pr.getString("alwaysOnReason", ""))
             && pr.getLong("alwaysOnEmergencyUntil", 0)
                 > System.currentTimeMillis();
+    }
+    static boolean testOpen(Context ctx) {
+        SharedPreferences pr = prefs(ctx);
+        long now = System.currentTimeMillis();
+        if (pr.getLong("alwaysOnTestUntil", 0) > now) return true;
+        return "test".equals(pr.getString("alwaysOnReason", ""))
+            && pr.getLong("alwaysOnEmergencyUntil", 0) > now;
+    }
+    static boolean manualOrTestOpen(Context ctx) {
+        return manualOpen(ctx) || testOpen(ctx);
+    }
+    // Automatic paths NEVER launch the panel, not even
+    // inside a manual/test window (only manual/test
+    // themselves launch), and never stop a manual/test
+    // service that is already running.
+    static void automaticNoLaunch(Context ctx) {
+        prefs(ctx).edit()
+            .putLong("alwaysOnServerUntil", 0).apply();
+        if (!manualOrTestOpen(ctx)) {
+            prefs(ctx).edit().putLong("alwaysOnUntil", 0).apply();
+            stop(ctx);
+        } else syncUntil(ctx);
     }
     public static void start(Context ctx, String reason) {
         if ("emergency".equals(reason))
             EmergencyCoordinator.onSev3(ctx, "", "alwayson-redirect");
-        if (!manualOrTestOpen(ctx)) {
-            // Automatic window prefs porishkar: stale shouldBeOn
-            // jeno bar bar revival/panel na chay.
-            prefs(ctx).edit()
-                .putLong("alwaysOnServerUntil", 0)
-                .putLong("alwaysOnUntil", 0).apply();
-            stop(ctx);
-        } else launch(ctx); // v4.94 manual/test window: revive
+        automaticNoLaunch(ctx);
     }
 
     // Fresh confirmed-down: panel na, listener health dayitto.
     public static void startServerConfirmed(Context ctx) {
-        if (!manualOrTestOpen(ctx)) {
-            prefs(ctx).edit()
-                .putLong("alwaysOnServerUntil", 0)
-                .putLong("alwaysOnUntil", 0).apply();
-            stop(ctx);
-        } else launch(ctx); // v4.94 manual/test window: revive
+        automaticNoLaunch(ctx);
     }
 
     // alwaysOnUntil stays as the display/back-compat deadline:
@@ -104,10 +113,11 @@ public class AlwaysOnService extends Service {
     static void syncUntil(Context ctx) {
         SharedPreferences pr = prefs(ctx);
         long emerg = pr.getLong("alwaysOnEmergencyUntil", 0);
+        long test = pr.getLong("alwaysOnTestUntil", 0);
         long server = ServerWatch.isServerDown(ctx)
             ? pr.getLong("alwaysOnServerUntil", 0) : 0;
         pr.edit().putLong("alwaysOnUntil",
-            Math.max(emerg, server)).apply();
+            Math.max(Math.max(emerg, test), server)).apply();
     }
 
     // Live reason, never a stale stored pref: server only with
@@ -118,12 +128,10 @@ public class AlwaysOnService extends Service {
         if (ServerWatch.isServerDown(ctx)
                 && pr.getLong("alwaysOnServerUntil", 0) > now)
             return "server";
-        if (pr.getLong("alwaysOnEmergencyUntil", 0) > now) {
-            String stored = pr.getString("alwaysOnReason", "emergency");
-            if ("test".equals(stored)) return "test";
-            if ("manual".equals(stored)) return "manual";
+        if (manualOpen(ctx)) return "manual";
+        if (testOpen(ctx)) return "test";
+        if (pr.getLong("alwaysOnEmergencyUntil", 0) > now)
             return "emergency";
-        }
         return "off";
     }
 
@@ -164,13 +172,19 @@ public class AlwaysOnService extends Service {
     // emergency. Server deadline untouched (capped, not renewed).
     public static void startTest(Context ctx, long until) {
         SharedPreferences pr = prefs(ctx);
-        long keep = Math.max(until,
-            pr.getLong("alwaysOnEmergencyUntil", 0));
-        // Reason is always "test": "server" here made
-        // manualOrTestOpen() false, so the test window was
-        // cleared and the service stopped itself at once.
-        pr.edit().putString("alwaysOnReason", "test")
-            .putLong("alwaysOnEmergencyUntil", keep).commit();
+        if (manualOpen(ctx)) {
+            // Never overwrite the manual reason/window: the
+            // test rides in its own deadline slot, and test
+            // teardown cannot kill the manual window.
+            pr.edit().putLong("alwaysOnTestUntil", until)
+                .commit();
+        } else {
+            long keep = Math.max(until,
+                pr.getLong("alwaysOnEmergencyUntil", 0));
+            pr.edit().putString("alwaysOnReason", "test")
+                .putLong("alwaysOnEmergencyUntil", keep)
+                .putLong("alwaysOnTestUntil", until).commit();
+        }
         ensureDeadline(ctx);
         syncUntil(ctx);
         launch(ctx);
@@ -188,8 +202,11 @@ public class AlwaysOnService extends Service {
         // kore bondho kahini na shunte hoy.
         try { EmergencyCoordinator.maybeRebind(ctx); }
         catch (Exception ignored) {}
-        if (!manualOrTestOpen(ctx)) { stop(ctx); return; }
-        launch(ctx);
+        // Automatic revival must not launch the panel even
+        // in a manual/test window; only manual/test start
+        // launches. A running manual/test service is left
+        // alone (not stopped).
+        if (!manualOrTestOpen(ctx)) stop(ctx);
     }
 
     // Pure deadline decision for tests (v3.61).

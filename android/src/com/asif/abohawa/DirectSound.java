@@ -48,6 +48,61 @@ public class DirectSound {
     private static int deferredSev=0;
     private static String deferredOwner="";
     private static long deferredGen=0;
+    // Explicit user pause (pause button / pauseIfOwner):
+    // a same-owner sev3 duplicate must stay silent then.
+    // A pause from any other cause is re-vibrated/unpaused
+    // by the duplicate instead of staying silent.
+    private static boolean userPaused=false;
+    // Outcome of play() on the calling thread, so the
+    // notify path can tell deferred (sound not yet heard:
+    // do not claim dedupe/ack yet) from played/duplicate.
+    private static final ThreadLocal<String> PLAY_OUTCOME=
+        new ThreadLocal<String>();
+    static String lastPlayOutcome(){
+        String o=PLAY_OUTCOME.get(); return o==null?"":o;
+    }
+    static synchronized boolean isDeferred(String owner){
+        return deferredSev>0&&owner!=null
+            &&owner.equals(deferredOwner);
+    }
+    // Deferred delivery callbacks by owner: onPlayed runs
+    // only when the deferred sound actually starts;
+    // onExpired runs when it never plays (expiry/failure),
+    // so the caller can requeue instead of having acked a
+    // sound nobody heard. Stop cancels both silently.
+    private static final java.util.Map<String,Runnable[]>
+        DEFERRED_CBS=new java.util.HashMap<String,Runnable[]>();
+    static synchronized void registerDeferredCallback(
+            String owner,Runnable onPlayed,Runnable onExpired){
+        if(owner==null||owner.length()==0) return;
+        // Chain with any existing callback (dedupe claim
+        // from the notify path + ack from its caller):
+        // registering must never overwrite the other.
+        final Runnable[] prev=DEFERRED_CBS.get(owner);
+        if(prev==null){
+            DEFERRED_CBS.put(owner,
+                new Runnable[]{onPlayed,onExpired});
+            return;
+        }
+        final Runnable fp=onPlayed, fe=onExpired;
+        DEFERRED_CBS.put(owner,new Runnable[]{
+            new Runnable(){public void run(){
+                if(prev[0]!=null) prev[0].run();
+                if(fp!=null) fp.run(); }},
+            new Runnable(){public void run(){
+                if(prev[1]!=null) prev[1].run();
+                if(fe!=null) fe.run(); }}});
+    }
+    static void fireDeferredCallback(String owner,boolean played){
+        Runnable[] cb;
+        synchronized(DirectSound.class){ cb=DEFERRED_CBS.remove(owner); }
+        if(cb==null) return;
+        Runnable r=played?cb[0]:cb[1];
+        if(r!=null) try{ r.run(); }catch(Throwable ignored){}
+    }
+    static synchronized void dropDeferredCallbacksLocked(){
+        DEFERRED_CBS.clear();
+    }
     private static int pendingSev=0;
     private static String pendingOwner="";
     private static boolean pendingPaused=false;
@@ -101,10 +156,32 @@ public class DirectSound {
             } else emergWakeLock=null;
         }catch(Exception ignored){ emergWakeLock=null; }
     }
-    // Caller holds the class lock. Queue latest sev1/2 only.
-    static void deferLocked(final Context app,int sev,String owner){
+    // Caller holds the class lock. One deferred slot with
+    // severity priority: a sev2 (e.g. calendar) is never
+    // overwritten by a later sev1, and an equal-severity
+    // first arrival is preserved. Only a strictly higher
+    // severity replaces the queued sound. Returns true
+    // when this arrival is the queued one.
+    static boolean deferLocked(final Context app,int sev,String owner){
+        String own=owner==null?"":owner;
+        if(deferredSev>0&&sev<=deferredSev
+                &&!own.equals(deferredOwner)){
+            PLAY_OUTCOME.set("deferred-dropped");
+            return false;
+        }
+        // Replacing a different owner's deferred sound:
+        // its expiry callback fires (requeue), never leaks
+        // or acks a sound that will not play.
+        if(deferredSev>0&&deferredOwner.length()>0
+                &&!deferredOwner.equals(own)){
+            final String replaced=deferredOwner;
+            Thread ft=new Thread(new Runnable(){public void run(){
+                fireDeferredCallback(replaced,false); }});
+            ft.setDaemon(true); ft.start();
+        }
         deferredSev=sev;
-        deferredOwner=owner==null?"":owner;
+        deferredOwner=own;
+        PLAY_OUTCOME.set("deferred");
         final long gen=++deferredGen;
         final int fSev=sev; final String fOwner=deferredOwner;
         Thread t=new Thread(new Runnable(){public void run(){
@@ -119,24 +196,40 @@ public class DirectSound {
                     if(busy) continue;
                     deferredSev=0; deferredOwner="";
                 }
-                play(app,fSev,fOwner);
+                boolean ok=play(app,fSev,fOwner);
+                // Still deferred (busy raced back): keep the
+                // callback for the new deferral. Played:
+                // confirm. Failed: expiry path requeues.
+                if(!isDeferred(fOwner))
+                    fireDeferredCallback(fOwner,ok);
                 return;
             }
+            boolean expired=false;
             synchronized(DirectSound.class){
                 if(gen==deferredGen){
                     deferredSev=0; deferredOwner="";
+                    expired=true;
                     try{ record(app,fSev,"deferred-expired",-1,
                         System.currentTimeMillis(),""); }
                     catch(Exception ignored){}
                 }
             }
+            if(expired) fireDeferredCallback(fOwner,false);
         }});
         t.setDaemon(true); t.start();
+        return true;
+    }
+    // Cancel every deferred sound (Emergency Stop): no
+    // sev1/2 buzz after the user stopped the emergency.
+    static void cancelAllDeferredLocked(){
+        deferredGen++; deferredSev=0; deferredOwner="";
+        dropDeferredCallbacksLocked();
     }
     static void cancelDeferredLocked(String owner){
         if(owner!=null&&owner.length()>0
                 &&owner.equals(deferredOwner)){
             deferredGen++; deferredSev=0; deferredOwner="";
+            DEFERRED_CBS.remove(owner);
         }
     }
     public static synchronized String currentOwner(){
@@ -161,11 +254,10 @@ public class DirectSound {
     // id in the tapped notification is stale/mismatched.
     public static synchronized boolean stopSev3Loop(){
         boolean did=false;
-        // v4.93: a deferred copy of the same emergency owner
-        // must not buzz after the user stopped the loop.
-        String emergOwner=pendingSev>=3?pendingOwner
-            :playingSev>=3?playingOwner:"";
-        if(emergOwner.length()>0) cancelDeferredLocked(emergOwner);
+        // Stop cancels ALL deferred sev1/2 (not only the
+        // emergency owner's): nothing buzzes after Stop.
+        cancelAllDeferredLocked();
+        userPaused=false;
         if(pendingSev>=3){ cancelPendingLocked(); did=true; }
         if(player!=null&&playingSev>=3){ stopLocked(); did=true; }
         return did;
@@ -185,16 +277,45 @@ public class DirectSound {
     public static synchronized boolean pauseIfOwner(String owner){
         if(owner!=null&&pendingSev!=0
                 &&owner.equals(pendingOwner)){
-            pendingPaused=true; return true;
+            pendingPaused=true; userPaused=true; return true;
         }
-        return owner!=null&&owner.equals(playingOwner)&&pause();
+        boolean ok=owner!=null&&owner.equals(playingOwner)&&pause();
+        if(ok) userPaused=true;
+        return ok;
     }
     public static synchronized boolean resumeIfOwner(String owner){
         if(owner!=null&&pendingSev!=0
                 &&owner.equals(pendingOwner)){
-            pendingPaused=false; return true;
+            pendingPaused=false; userPaused=false; return true;
         }
-        return owner!=null&&owner.equals(playingOwner)&&resume();
+        boolean ok=owner!=null&&owner.equals(playingOwner)&&resume();
+        if(ok) userPaused=false;
+        return ok;
+    }
+    // Prompt raised-volume restore when nothing sev3 is
+    // playing/preparing (loop ended, Stop, deadline, test
+    // off, orphaned raise after process death). Restores
+    // only a volume we raised and the user has not changed.
+    public static synchronized void restoreRaisedIfIdle(Context ctx){
+        try{
+            if(ctx!=null&&appCtx==null)
+                appCtx=ctx.getApplicationContext();
+            if(player!=null&&(player.isPlaying()||paused)
+                    &&playingSev>=3) return;
+            if(pendingSev>=3) return;
+            if(raisedFromVol>=0){
+                if(audioMgr==null&&appCtx!=null)
+                    audioMgr=(AudioManager)appCtx.getSystemService(
+                        Context.AUDIO_SERVICE);
+                if(audioMgr!=null&&audioMgr.getStreamVolume(
+                        AudioManager.STREAM_ALARM)==raisedToVol)
+                    audioMgr.setStreamVolume(
+                        AudioManager.STREAM_ALARM,raisedFromVol,0);
+                raisedFromVol=-1; raisedToVol=-1;
+                clearPersistedRaisedLocked(appCtx);
+            }else if(appCtx!=null)
+                restoreOrphanedRaisedLocked(appCtx);
+        }catch(Exception ignored){}
     }
     // v3.72 emergency wake lock: sev3 loop screen-off-e
     // majhpothe thambe na. Manual partial lock prepare/
@@ -338,14 +459,23 @@ public class DirectSound {
         synchronized(DirectSound.class){
             appCtx=app;
             restoreOrphanedRaisedLocked(app);
+            PLAY_OUTCOME.set("playing");
+            // Same-owner duplicate sev3 while paused silent:
+            // unpause + re-vibrate via the takeover below,
+            // unless the user explicitly paused it.
+            boolean pausedDupSev3=sev>=3&&paused&&playingSev>=3
+                &&owner!=null&&owner.equals(playingOwner)
+                &&!userPaused;
             // v4.93 same-owner duplicate gate (see pure helper).
-            if(sameOwnerDuplicatePure(owner,playingOwner,sev,
+            if(!pausedDupSev3&&(
+                sameOwnerDuplicatePure(owner,playingOwner,sev,
                     player!=null&&(player.isPlaying()||paused)
                         ?playingSev:0)
                 ||sameOwnerDuplicatePure(owner,pendingOwner,
                     sev,pendingSev)
                 ||sameOwnerDuplicatePure(owner,deferredOwner,
-                    sev,deferredSev)){
+                    sev,deferredSev))){
+                PLAY_OUTCOME.set("duplicate");
                 record(app,sev,"duplicate-owner-suppressed",
                     -1,t0,playingSource);
                 return true;
@@ -366,7 +496,8 @@ public class DirectSound {
                     // the lock, never runs screen-off bare.
                     acquireWakeLocked(app,true);
                     playingOwner=owner==null?"":owner;
-                    if(paused){ player.start(); paused=false; }
+                    if(paused){ player.start(); paused=false;
+                        userPaused=false; }
                     armSev3Deadline(player);
                     vibrate(app,sev);
                     record(app,sev,"sev3-takeover",vol,t0,playingSource);
@@ -641,11 +772,13 @@ public class DirectSound {
                 playingOwner=owner==null?"":owner;
                 playingSource=source;
                 if(startPaused){
-                    // Pause pressed while preparing.
+                    // Pause pressed while preparing (explicit).
+                    userPaused=true;
                     try{ player.pause(); paused=true; }
                     catch(Exception ignored){}
                     record(app,sev,"playing-paused",vol,t0,source);
                 }else{
+                    userPaused=false;
                     if(sev>=3) armSev3Deadline(player);
                     vibrate(app,sev);
                     record(app,sev,"playing",vol,t0,source);
@@ -1109,7 +1242,7 @@ public class DirectSound {
     public static synchronized boolean pause(){
         try{
             if(player!=null&&player.isPlaying()){
-                player.pause(); paused=true;
+                player.pause(); paused=true; userPaused=true;
                 // Repeating sev3 vibration must not buzz on
                 // while the sound is paused.
                 cancelVibration(appCtx);
@@ -1126,7 +1259,7 @@ public class DirectSound {
                 // governs loudness live, exactly as set by
                 // the user. Never scale, never raise.
                 player.setVolume(1.0f,1.0f);
-                player.start(); paused=false;
+                player.start(); paused=false; userPaused=false;
                 if(playingSev>=3){
                     if(appCtx!=null) acquireWakeLocked(appCtx,true);
                     armSev3Deadline(player);
@@ -1141,7 +1274,7 @@ public class DirectSound {
     // v3.80 last play details history thake, screenshot-e
     // karon bojha jay; stop-e muche fela hoy na.
     public static synchronized void stopAndReset(Context ctx){
-        deferredGen++; deferredSev=0; deferredOwner="";
+        cancelAllDeferredLocked();
         cancelPendingLocked();
         stopLocked();
         try{
@@ -1233,7 +1366,7 @@ public class DirectSound {
             try{ player.stop(); }catch(Exception ignored){}
             try{ player.release(); }catch(Exception ignored){}
         }
-        player=null; playingSev=0; paused=false; generation++; playingOwner="";
+        player=null; playingSev=0; paused=false; userPaused=false; generation++; playingOwner="";
         playingSource="";
         if(openPfd!=null){ try{ openPfd.close(); }
             catch(Exception ignored){} openPfd=null; }
@@ -1264,9 +1397,8 @@ public class DirectSound {
         clearPersistedRaisedLocked(appCtx);
     }
     public static synchronized void stop(){
-        // v4.93: stop means stop - a deferred sev1/2 must
-        // not buzz later (stopAndReset already did this).
-        deferredGen++; deferredSev=0; deferredOwner="";
+        // Stop means stop: every deferred sev1/2 cancelled.
+        cancelAllDeferredLocked();
         cancelPendingLocked();
         stopLocked();
     }

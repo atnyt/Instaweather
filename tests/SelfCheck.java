@@ -149,8 +149,8 @@ public class SelfCheck{
         long eveAfterFull=iso.parse("2026-12-24T12:00Z").getTime();
         ok((Integer)notifyKind.invoke(null,eveAfterFull,18,fullKey,0L)==0,
            "full moon notify deduped next evening");
-        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,0L,0L)==0,
-           "full moon no false tonight claim evening after v4.91");
+        ok((Integer)notifyKind.invoke(null,eveAfterFull,18,0L,0L)==1,
+           "full moon catch-up evening after within 30h v5.00");
         // No night spam, no daytime.
         ok((Integer)notifyKind.invoke(null,eveBeforeFull,2,0L,0L)==0,
            "no moon notify at night");
@@ -1111,7 +1111,7 @@ public class SelfCheck{
         ok((Long)ppt.invoke(null,pt0+3600000L,pt0,60000L)
             ==pt0+60000L,"poll far-future trigger pulled in");
         ok((Long)ppt.invoke(null,pt0-1000L,pt0,60000L)
-            ==pt0+5000L,"poll overdue trigger fires soon v4.92");
+            ==pt0+60000L,"poll just-fired reanchors interval v5.00");
         Class<?> ss=Class.forName("com.asif.abohawa.SecretStore");
         Method sco=ss.getDeclaredMethod("saveClaimOk",
             boolean.class);
@@ -1138,9 +1138,9 @@ public class SelfCheck{
         ok((Boolean)csup.invoke(null,true,"server_ok",ct,
             "server_down","down-a",ct+1000),
            "seen controlId suppressed v4.93");
-        ok((Boolean)csup.invoke(null,false,"server_down",ct,
+        ok(!(Boolean)csup.invoke(null,false,"server_down",ct,
             "server_down","down-b",ct+60000),
-           "other watchdog same-type suppressed v4.93");
+           "other watchdog same-type buzzes v5.00");
         ok(!(Boolean)csup.invoke(null,false,"server_down",ct,
             "server_ok","ok-b",ct+60000),
            "opposite type still buzzes v4.93");
@@ -1178,8 +1178,8 @@ public class SelfCheck{
         fdp.setAccessible(true);
         java.util.List<String> dk=new java.util.ArrayList<>();
         dk.add("hash1#2"); dk.add("id:alert-1#2");
-        ok((Boolean)fdp.invoke(null,dk,"hash1","alert-2",2),
-           "flush same-text copy duplicate v4.93");
+        ok(!(Boolean)fdp.invoke(null,dk,"hash1","alert-2",2),
+           "flush same-text distinct id not duplicate v5.00");
         ok((Boolean)fdp.invoke(null,dk,"other","alert-1",1),
            "flush same-id copy duplicate v4.93");
         ok(!(Boolean)fdp.invoke(null,dk,"hash1","alert-2",3),

@@ -44,18 +44,20 @@ public class WeatherEngine {
         if(code==81)return shortForm?"Rain":"Rain Showers";
         if(code==82)return shortForm?"Heavy Rain":"Violent Rain Showers";
         if(code==85||code==86)return shortForm?"Snow":"Snow Showers";
-        if(code==95)return "Thunderstorm";
         if(code==96||code==99)return shortForm?"Thunderstorm":"Thunderstorm with Hail";
+        // Unknown codes above 99 (and 95/97/98) are
+        // thunderstorm-class, never plain "Changing".
+        if(code>=95)return "Thunderstorm";
         return shortForm?"Changing":"Changing Weather";
     }
     public static String conditionBn(int code){
         return conditionName(code,false);
     }
-    // Bounded WMO rain codes only: an unknown code above 99
-    // is not rain/thunder by default.
+    // Rain codes; unknown codes >=95 are rain/thunder
+    // class (a future/extended code above 99 must not
+    // read as dry).
     static boolean isRainCode(int c){
-        return (c>=51&&c<=67)||(c>=80&&c<=82)
-            ||c==95||c==96||c==99;
+        return (c>=51&&c<=67)||(c>=80&&c<=82)||c>=95;
     }
     // Moon phase by calculation (no API), Meeus low-precision series
     // (Astronomical Algorithms ch. 25 Sun + ch. 47 Moon, largest terms).
@@ -190,11 +192,12 @@ public class WeatherEngine {
         return diff>180?diff-360:diff;
     }
     // Full/new moon notification decision (pure): evening only
-    // (17:00-21:59 local, no night spam), and only on the
-    // evening NEAREST the event (event within 12h of tonight
-    // 20:00), so "tonight" is true and the dedupe key cannot
-    // burn the correct night a day early. Never twice for the
-    // same event (dedupe key = event hour).
+    // (17:00-21:59 local, no night spam), on the evening
+    // NEAREST the event (event up to 12h after tonight
+    // 20:00), with a 30h catch-up: an event up to 30h
+    // before tonight 20:00 still notifies tonight if its
+    // evening was missed (phone off), dedupe key prevents
+    // a second night. Never twice for the same event.
     // Returns 0 none, 1 full, 2 new.
     static int moonNotifyKind(long nowMs,int localHour,
                               long lastFullKey,long lastNewKey){
@@ -203,7 +206,8 @@ public class WeatherEngine {
         for(int kind=1;kind<=2;kind++){
             long ev=moonEventInstantNear(nowMs,kind);
             if(ev==0) continue;
-            if(Math.abs(ev-tonight20)>12L*3600*1000) continue;
+            if(ev-tonight20>12L*3600*1000
+                    ||tonight20-ev>30L*3600*1000) continue;
             long key=ev/3600000L;
             if(kind==1&&key==lastFullKey) continue;
             if(kind==2&&key==lastNewKey) continue;
@@ -1252,12 +1256,19 @@ public class WeatherEngine {
         for(int i=0;i<s.length();i++){ h2^=s.charAt(i); h2*=1099511628211L; }
         return s.length()+":"+s.hashCode()+":"+h2;
     }
-    // Distinct alerts (different canonical id) with identical
-    // text are NOT duplicates; the same id repeating is.
+    // Identical text dedupes within the window when the
+    // canonical id is the same or either side has none;
+    // distinct non-empty ids (distinct calendar events,
+    // repeats) are NOT duplicates. The hash itself is
+    // text-only; the claimed id rides in the entry.
     static String alertHashFor(String title,String body,String canonicalId){
-        String h=alertHash(title,body);
-        return canonicalId!=null&&canonicalId.length()>0
-            ?h+"|"+canonicalId:h;
+        return alertHash(title,body);
+    }
+    static boolean duplicateIdMatches(String claimedId,
+            String incomingId){
+        if(claimedId==null||claimedId.length()==0) return true;
+        if(incomingId==null||incomingId.length()==0) return true;
+        return claimedId.equals(incomingId);
     }
     static boolean duplicateSuppressed(String lastHash,long lastAt,
             String hash,long now){
@@ -1277,21 +1288,45 @@ public class WeatherEngine {
     // alert already delivered at >= this severity suppresses;
     // a higher severity always bypasses and buzzes.
     static boolean notifyHashSeen(SharedPreferences pr,String hash,long now){
-        return notifyHashSeen(pr,hash,now,1);
+        return notifyHashSeen(pr,hash,now,1,null);
     }
     static boolean notifyHashSeen(SharedPreferences pr,String hash,long now,int sev){
+        return notifyHashSeen(pr,hash,now,sev,null);
+    }
+    // Entry: textHash@ts#sev|encCanonicalId (legacy entries
+    // may carry the id inside the hash segment: hash|id@ts).
+    static boolean notifyHashSeen(SharedPreferences pr,String hash,
+            long now,int sev,String canonicalId){
         for(String e:pr.getString("lastNotifyHashes","").split(";")){
             int at=e.lastIndexOf('@'); if(at<=0) continue;
-            if(!e.substring(0,at).equals(hash)) continue;
+            String hashSeg=e.substring(0,at);
+            String claimedId="";
+            int bar=hashSeg.indexOf('|');
+            if(bar>=0){
+                claimedId=hashSeg.substring(bar+1);
+                hashSeg=hashSeg.substring(0,bar);
+            }
+            if(!hashSeg.equals(hash)) continue;
             try{
                 String rest=e.substring(at+1);
                 int hashMark=rest.indexOf('#');
                 long ts=Long.parseLong(hashMark<0?rest
                     :rest.substring(0,hashMark));
-                int seenSev=hashMark<0?1
-                    :Integer.parseInt(rest.substring(hashMark+1));
+                int seenSev=1;
+                if(hashMark>=0){
+                    String tail=rest.substring(hashMark+1);
+                    int bar2=tail.indexOf('|');
+                    if(bar2>=0){
+                        claimedId=java.net.URLDecoder.decode(
+                            tail.substring(bar2+1),"UTF-8");
+                        tail=tail.substring(0,bar2);
+                    }
+                    seenSev=Integer.parseInt(tail);
+                }
                 if(seenSev>=sev&&now-ts>=0
-                        &&now-ts<DUPLICATE_WINDOW_MS) return true;
+                        &&now-ts<DUPLICATE_WINDOW_MS
+                        &&duplicateIdMatches(claimedId,canonicalId))
+                    return true;
             }catch(Exception ignored){}
         }
         // Legacy single slot: only suppresses sev1 (see above).
@@ -1300,16 +1335,41 @@ public class WeatherEngine {
             pr.getLong("lastNotifyAt",0),hash,now);
     }
     static void claimNotifyHash(SharedPreferences pr,String hash,long now){
-        claimNotifyHash(pr,hash,now,1);
+        claimNotifyHash(pr,hash,now,1,null);
     }
     static void claimNotifyHash(SharedPreferences pr,String hash,long now,int sev){
+        claimNotifyHash(pr,hash,now,sev,null);
+    }
+    static void claimNotifyHash(SharedPreferences pr,String hash,
+            long now,int sev,String canonicalId){
+        String encId="";
+        try{ encId=canonicalId==null?""
+            :java.net.URLEncoder.encode(canonicalId,"UTF-8"); }
+        catch(Exception ignored){}
         StringBuilder sb=new StringBuilder(hash).append('@')
             .append(now).append('#').append(Math.max(1,sev));
+        if(encId.length()>0) sb.append('|').append(encId);
         int kept=1;
         for(String e:pr.getString("lastNotifyHashes","").split(";")){
             int at=e.lastIndexOf('@');
             if(at<=0||kept>=12) continue;
-            if(e.substring(0,at).equals(hash)) continue;
+            String hashSeg=e.substring(0,at);
+            int bar=hashSeg.indexOf('|');
+            String oldId=bar>=0?hashSeg.substring(bar+1):"";
+            if(bar>=0) hashSeg=hashSeg.substring(0,bar);
+            if(oldId.length()==0){
+                String rest0=e.substring(at+1);
+                int bar2=rest0.indexOf('|');
+                if(bar2>=0) try{ oldId=java.net.URLDecoder
+                    .decode(rest0.substring(bar2+1),"UTF-8"); }
+                    catch(Exception ignored){}
+            }
+            // Drop only the same text+same/empty id entry;
+            // a distinct-id identical-text entry stays.
+            if(hashSeg.equals(hash)
+                    &&duplicateIdMatches(oldId,canonicalId)
+                    &&duplicateIdMatches(canonicalId,oldId))
+                continue;
             try{
                 String rest=e.substring(at+1);
                 int hashMark=rest.indexOf('#');
@@ -1394,6 +1454,15 @@ public class WeatherEngine {
     }
     // eventTs = when the alert actually happened (0 = now);
     // only used to sort an old emergency below the latest.
+    // Set by notifyAlertSevInner on the calling thread when
+    // the sound was deferred (posted, not yet heard): the
+    // wrapper/flush must not ack/mark-seen until it plays.
+    static final ThreadLocal<Boolean> LAST_DEFERRED=
+        new ThreadLocal<Boolean>();
+    static boolean wasLastNotifyDeferred(){
+        Boolean b=LAST_DEFERRED.get();
+        return b!=null&&b.booleanValue();
+    }
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final long eventTs){
         // v3.82 audit: main thread-e sound copy/prepare na.
         // Truthful return: main-thread delivery is async, so
@@ -1405,6 +1474,32 @@ public class WeatherEngine {
             final Context app=ctx.getApplicationContext();
             new Thread(new Runnable(){public void run(){
                 boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId,eventTs);
+                if(ok&&wasLastNotifyDeferred()){
+                    // Sound not heard yet: ack/mark-seen only
+                    // when the deferred sound actually plays;
+                    // on expiry the pending copy stays queued
+                    // for a retry flush (requeue).
+                    final String owner=canonicalId!=null
+                        &&canonicalId.length()>0?canonicalId
+                        :alertHash(title,body);
+                    if("deferred".equals(
+                            DirectSound.lastPlayOutcome()))
+                        DirectSound.registerDeferredCallback(owner,
+                            new Runnable(){public void run(){
+                                if(canonicalId!=null
+                                        &&canonicalId.length()>0)
+                                    PendingAlerts.onAsyncDelivered(
+                                        app,canonicalId);
+                                if(onDelivered!=null) try{
+                                    onDelivered.run(); }
+                                    catch(Exception ignored){}
+                            }},
+                            new Runnable(){public void run(){
+                                PendingAlerts.flushAsync(app,
+                                    "deferred-expired");
+                            }});
+                    return;
+                }
                 if(ok){
                     if(canonicalId!=null&&canonicalId.length()>0)
                         PendingAlerts.onAsyncDelivered(app,canonicalId);
@@ -1416,12 +1511,34 @@ public class WeatherEngine {
             return false;
         }
         boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs);
+        if(ok&&wasLastNotifyDeferred()){
+            final Context app=ctx.getApplicationContext();
+            final String owner=canonicalId!=null
+                &&canonicalId.length()>0?canonicalId
+                :alertHash(title,body);
+            if("deferred".equals(DirectSound.lastPlayOutcome()))
+                DirectSound.registerDeferredCallback(owner,
+                    new Runnable(){public void run(){
+                        if(onDelivered!=null) try{
+                            onDelivered.run(); }
+                            catch(Exception ignored){}
+                    }},
+                    new Runnable(){public void run(){
+                        PendingAlerts.flushAsync(app,
+                            "deferred-expired");
+                    }});
+            // Posted but unheard: caller (pending flush)
+            // checks wasLastNotifyDeferred and keeps the
+            // entry queued/unacked until the sound plays.
+            return ok;
+        }
         if(ok&&onDelivered!=null){
             try{ onDelivered.run(); }catch(Exception ignored){}
         }
         return ok;
     }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
+        LAST_DEFERRED.set(Boolean.FALSE);
         try{
         boolean emerg=sev>=3;
         ensureDirectChannels(ctx);
@@ -1447,7 +1564,7 @@ public class WeatherEngine {
         String hash=alertHashFor(title,body,canonicalId);
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
-        if(!testAlert&&notifyHashSeen(pr,hash,nowMs,sev))
+        if(!testAlert&&notifyHashSeen(pr,hash,nowMs,sev,canonicalId))
             return true; // already delivered at >=sev, duplicate sunno
         // No dedupe claim yet: claim only after confirmed
         // delivery below, so a blocked/failed alert is never
@@ -1458,7 +1575,7 @@ public class WeatherEngine {
             pr.edit().putString("emergNotifBlockedAt",
                 String.valueOf(nowMs)).apply();
             boolean ok=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
-            if(ok&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
+            if(ok&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
             return ok;
         }
         // v3.72 central sev3 window: sob path (push/local/
@@ -1481,12 +1598,15 @@ public class WeatherEngine {
         // definite failure falls back to old sounding channel,
         // so never double sound, never silent.
         boolean directOk=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
-        // Sound already heard: claim the dedupe hash NOW,
-        // before build/post. If posting then throws, the
-        // catch returns false and a retry must not replay
-        // the sound. (Fallback-channel sound is claimed
-        // after posting below, as before.)
-        if(directOk&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
+        String playOutcome=DirectSound.lastPlayOutcome();
+        boolean deferredSound=directOk
+            &&("deferred".equals(playOutcome)
+                ||"deferred-dropped".equals(playOutcome));
+        if(deferredSound) LAST_DEFERRED.set(Boolean.TRUE);
+        // Dedupe hash is claimed only after a successful
+        // post (below), and for a deferred sound only when
+        // it actually plays: a failed post / unheard sound
+        // must never burn the duplicate gate.
         String channelId=directOk?directId
             :(emerg?EMERGENCY_CHANNEL:CHANNEL);
         Notification.Builder b;
@@ -1507,7 +1627,12 @@ public class WeatherEngine {
          .setPriority(emergNotif&&!oldEmerg
              ?Notification.PRIORITY_MAX:Notification.PRIORITY_HIGH)
          .setCategory(Notification.CATEGORY_ALARM)
-         .setVisibility(Notification.VISIBILITY_PUBLIC)
+         // Calendar reminders (normal, important backup)
+         // are private on the lock screen, consistently.
+         .setVisibility(canonicalId!=null
+             &&canonicalId.startsWith("calendar:")
+             ?Notification.VISIBILITY_PRIVATE
+             :Notification.VISIBILITY_PUBLIC)
          .setWhen(oldEmerg?eventTs:nowMs)
          .setShowWhen(true);
         if(emergNotif) b.setSortKey(oldEmerg?"2-emergency-old":"0-emergency");
@@ -1551,8 +1676,24 @@ public class WeatherEngine {
         if(isNormalWeather(title,sev))
             cancelOlderNormalWeather(ctx,nm,
                 canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
-        // Confirmed posted: now claim the dedupe hash.
-        if(!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
+        // Confirmed posted: now claim the dedupe hash --
+        // unless the sound is deferred, in which case the
+        // claim waits until the sound actually plays (the
+        // wrapper registers the ack callback alongside).
+        if(!testAlert&&!deferredSound)
+            claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
+        if(!testAlert&&"deferred".equals(playOutcome)){
+            final SharedPreferences fpr=pr;
+            final String fHash=hash; final int fSev=sev;
+            final String fCanon=canonicalId;
+            // Chain with any wrapper callback: register a
+            // combined claim+previous callback.
+            DirectSound.registerDeferredCallback(ownerId,
+                new Runnable(){public void run(){
+                    claimNotifyHash(fpr,fHash,
+                        System.currentTimeMillis(),fSev,fCanon);
+                }},null);
+        }
         return true;
         }catch(Exception e){ return false; }
     }

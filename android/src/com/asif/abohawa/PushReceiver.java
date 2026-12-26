@@ -182,10 +182,12 @@ public class PushReceiver extends BroadcastReceiver {
     static boolean controlSuppressPure(boolean seenId,
             String buzzType, long buzzAt, String type,
             String controlId, long now) {
-        if (seenId) return true;
-        if (isSimControl(controlId)) return false;
-        return type != null && type.equals(buzzType)
-            && serverSuppresses(buzzAt, now);
+        // Only the SAME controlId is suppressed. A different
+        // watchdog's same-type control is a distinct episode
+        // signal and must buzz; sliding same-type suppression
+        // silenced it for 2h and each suppressed receipt
+        // renewed the window.
+        return seenId;
     }
     static boolean controlSeen(SharedPreferences pr,
             String controlId0, long now) {
@@ -224,24 +226,21 @@ public class PushReceiver extends BroadcastReceiver {
               .putLong("controlBuzzAt", now);
         ed.commit();
     }
-    // Silent receipt of an already-buzzed control: refresh
-    // both windows so hourly reminders keep renewing instead
-    // of re-buzzing once the first buzz is >2h old.
+    // Silent receipt of an already-buzzed control: the
+    // dedupe set entry is kept, but its timestamp (and the
+    // buzz window) is NOT renewed -- a suppressed receipt
+    // must not extend suppression. First sighting only
+    // (companion confirmed before data copy) records it.
     static synchronized void refreshControlSeen(Context ctx,
             String controlId0, String type, long now) {
         String controlId = canonicalControlId(controlId0);
         if (controlId == null || controlId.length() == 0) return;
         SharedPreferences pr = prefs(ctx);
-        SharedPreferences.Editor ed = pr.edit()
-            .putString("controlSeenIds", idSetAdd(
+        if (controlSeenPure(pr.getString("controlSeenIds", ""),
+                controlId, now)) return; // keep original stamp
+        pr.edit().putString("controlSeenIds", idSetAdd(
                 pr.getString("controlSeenIds", ""), controlId,
-                now, CONTROL_DEDUPE_MS, 32))
-            .putString("lastControlId", controlId)
-            .putLong("lastControlAt", now);
-        if (!isSimControl(controlId) && type != null
-                && type.equals(pr.getString("controlBuzzType", "")))
-            ed.putLong("controlBuzzAt", now);
-        ed.commit();
+                now, CONTROL_DEDUPE_MS, 32)).commit();
     }
 
     // Control ts is a SERVER send time: accept seconds or
@@ -254,15 +253,129 @@ public class PushReceiver extends BroadcastReceiver {
         if (raw < 100000000000L) raw *= 1000L;
         return Math.min(raw, now + 5 * 60 * 1000L);
     }
+    // Pending companions are a MAP (several controls can be
+    // in flight at once; the old single slot lost all but
+    // the last). Stored as encId|type|serverTs|at entries
+    // separated by ';', capped, legacy single-slot keys
+    // mirrored for older readers/status.
+    static synchronized void addPendingCompanion(Context ctx,
+            String controlId, String type, long serverTs,
+            long now) {
+        String id = canonicalControlId(controlId);
+        if (id == null || id.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append(encId(id)).append('|')
+          .append(type == null ? "" : type).append('|')
+          .append(serverTs).append('|').append(now);
+        int kept = 1;
+        for (String e : pr.getString("pendingCompanions", "")
+                .split(";")) {
+            String[] p = e.split("\\|", -1);
+            if (p.length != 4 || kept >= 16) continue;
+            if (p[0].equals(encId(id))) continue;
+            try {
+                long at = Long.parseLong(p[3]);
+                if (now - at < 3600 * 1000L) {
+                    sb.append(';').append(e); kept++;
+                }
+            } catch (Exception ignored) {}
+        }
+        pr.edit().putString("pendingCompanions", sb.toString())
+            .putString("pendingCompanionId", id)
+            .putString("pendingCompanionType",
+                type == null ? "" : type)
+            .putLong("pendingCompanionTs", serverTs)
+            .putLong("pendingCompanionAt", now).commit();
+    }
+    // Returns {type, serverTs} or null. Caller may hold the
+    // class lock (synchronized is reentrant).
+    static synchronized String[] pendingCompanionEntry(
+            SharedPreferences pr, String controlId) {
+        String id = canonicalControlId(controlId);
+        if (id == null) return null;
+        for (String e : pr.getString("pendingCompanions", "")
+                .split(";")) {
+            String[] p = e.split("\\|", -1);
+            if (p.length == 4 && p[0].equals(encId(id)))
+                return new String[]{p[1], p[2]};
+        }
+        if (id.equals(canonicalControlId(
+                pr.getString("pendingCompanionId", ""))))
+            return new String[]{
+                pr.getString("pendingCompanionType", ""),
+                String.valueOf(pr.getLong("pendingCompanionTs", 0))};
+        return null;
+    }
+    static synchronized boolean removePendingCompanion(
+            Context ctx, String controlId) {
+        String id = canonicalControlId(controlId);
+        if (id == null) return false;
+        SharedPreferences pr = prefs(ctx);
+        boolean found = pendingCompanionEntry(pr, id) != null;
+        StringBuilder sb = new StringBuilder();
+        for (String e : pr.getString("pendingCompanions", "")
+                .split(";")) {
+            String[] p = e.split("\\|", -1);
+            if (p.length != 4 || p[0].equals(encId(id))) continue;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e);
+        }
+        SharedPreferences.Editor ed = pr.edit()
+            .putString("pendingCompanions", sb.toString());
+        if (id.equals(canonicalControlId(
+                pr.getString("pendingCompanionId", ""))))
+            ed.remove("pendingCompanionId")
+              .remove("pendingCompanionType")
+              .remove("pendingCompanionTs")
+              .remove("pendingCompanionAt");
+        ed.commit();
+        return found;
+    }
+    // Fallback-rendered marker: a companion posting that
+    // arrives after the fallback claimed/rendered is
+    // cancelled by the listener, never a double sound.
+    static synchronized void markFallbackClaimed(Context ctx,
+            String controlId, long now) {
+        String id = canonicalControlId(controlId);
+        if (id == null || id.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        pr.edit().putString("fallbackClaimedIds", idSetAdd(
+            pr.getString("fallbackClaimedIds", ""), id, now,
+            10 * 60 * 1000L, 32)).commit();
+    }
+    static boolean fallbackClaimed(SharedPreferences pr,
+            String controlId, long now) {
+        return idSetSeen(pr.getString("fallbackClaimedIds", ""),
+            canonicalControlId(controlId), now, 10 * 60 * 1000L);
+    }
+    static synchronized void clearFallbackClaimed(Context ctx,
+            String controlId) {
+        String id = canonicalControlId(controlId);
+        SharedPreferences pr = prefs(ctx);
+        StringBuilder sb = new StringBuilder();
+        for (String e : pr.getString("fallbackClaimedIds", "")
+                .split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at <= 0 || e.substring(0, at).equals(encId(id)))
+                continue;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e);
+        }
+        pr.edit().putString("fallbackClaimedIds", sb.toString())
+            .commit();
+    }
+
     // Companion fallback: if the listener has not confirmed
     // the system companion posting within the timeout (it
     // was suppressed, or the listener is off/dead), render
-    // the control once ourselves. The claim under the class
-    // lock re-checks the pending id + dedupe and removes the
-    // pending record, so a confirmed companion never gets a
-    // second render and the fallback itself renders at most
-    // once. Seen is marked only after confirmed delivery,
-    // exactly like the non-companion path.
+    // the control once ourselves. The claim is atomic under
+    // the class lock (pending-map removal + fallback marker
+    // in the same critical section the listener uses), so
+    // a confirmed companion never gets a second render and
+    // a late companion posting is cancelled instead of
+    // double-sounding. Seen is marked only after confirmed
+    // delivery, stamped with the server ts when known.
     static final long COMPANION_FALLBACK_MS = 15 * 1000L;
     static void scheduleCompanionFallback(final Context ctx,
             final String controlId, final String type,
@@ -271,18 +384,16 @@ public class PushReceiver extends BroadcastReceiver {
         Thread t = new Thread(new Runnable() { public void run() {
             try { Thread.sleep(COMPANION_FALLBACK_MS); }
             catch (Exception ignored) {}
+            long serverTs = 0;
             synchronized (PushReceiver.class) {
                 SharedPreferences pr = prefs(app);
-                String pending = canonicalControlId(
-                    pr.getString("pendingCompanionId", ""));
-                if (controlId == null
-                        || !controlId.equals(pending)) return;
+                String[] entry = pendingCompanionEntry(pr, controlId);
+                if (entry == null) return; // confirmed/claimed
+                try { serverTs = Long.parseLong(entry[1]); }
+                catch (Exception ignored) {}
                 long now = System.currentTimeMillis();
                 if (controlSuppress(pr, type, controlId, now)) {
-                    pr.edit().remove("pendingCompanionId")
-                        .remove("pendingCompanionType")
-                        .remove("pendingCompanionTs")
-                        .remove("pendingCompanionAt").commit();
+                    removePendingCompanion(app, controlId);
                     return;
                 }
                 // Companion may have posted while the listener
@@ -302,35 +413,39 @@ public class PushReceiver extends BroadcastReceiver {
                             if (sbn != null && controlId.equals(
                                     canonicalControlId(
                                         sbn.getTag()))) {
-                                recordControlBuzz(app,
-                                    controlId, type, now);
-                                pr.edit()
-                                    .remove("pendingCompanionId")
-                                    .remove("pendingCompanionType")
-                                    .remove("pendingCompanionTs")
-                                    .remove("pendingCompanionAt")
-                                    .commit();
+                                recordControlBuzz(app, controlId,
+                                    type, serverTs > 0
+                                        ? serverTs : now);
+                                removePendingCompanion(app,
+                                    controlId);
                                 return;
                             }
                         }
                     }
                 } catch (Exception ignored) {}
-                pr.edit().remove("pendingCompanionId")
-                    .remove("pendingCompanionType")
-                    .remove("pendingCompanionTs")
-                    .remove("pendingCompanionAt").commit();
+                // Atomic claim: remove pending + mark fallback
+                // before rendering, under the listener's lock.
+                removePendingCompanion(app, controlId);
+                markFallbackClaimed(app, controlId, now);
             }
+            final long buzzTs = serverTs;
             int nid = 300000
                 + (controlId.hashCode() & Integer.MAX_VALUE)
                     % 90000;
-            WeatherEngine.notifyAlertSev(app,
+            boolean ok = WeatherEngine.notifyAlertSev(app,
                 title == null || title.length() == 0
                     ? "Instaweather" : title,
                 body == null ? "" : body, nid, 1, null,
                 new Runnable() { public void run() {
                     recordControlBuzz(app, controlId, type,
-                        System.currentTimeMillis());
+                        buzzTs > 0 ? buzzTs
+                            : System.currentTimeMillis());
                 }});
+            if (!ok && !WeatherEngine.wasLastNotifyDeferred()) {
+                // Render genuinely failed: clear the marker
+                // so a late companion/resend can still buzz.
+                clearFallbackClaimed(app, controlId);
+            }
         }});
         t.setDaemon(true);
         try { t.start(); } catch (Throwable ignored) {}
@@ -469,10 +584,14 @@ public class PushReceiver extends BroadcastReceiver {
     // recent local alert at >= this severity, or the exact
     // eventId was fired locally. A severity escalation or a
     // genuinely new key in the bundle still buzzes.
-    static boolean localAlreadyBuzzed(SharedPreferences pr,
+    // 0 = not covered, 1 = held local claim only (queued,
+    // not yet buzzed: server backup must NOT be terminal-
+    // acked, it is the fallback if the held copy dies),
+    // 2 = actually buzzed locally.
+    static int localBuzzState(SharedPreferences pr,
             String[] localKeys, String eventId, int sev, long now) {
-        if (eventSeen(pr, "localEventIds", eventId, now)) return true;
-        if (localKeys == null || localKeys.length == 0) return false;
+        if (eventSeen(pr, "localEventIds", eventId, now)) return 2;
+        if (localKeys == null || localKeys.length == 0) return 0;
         // v4.13 H6 held claim: a queued held local alert covering
         // every bundle key at >= sev suppresses the server copy
         // while held; expiry/eviction removes the entry and the
@@ -503,16 +622,76 @@ public class PushReceiver extends BroadcastReceiver {
                     }
                     if (!found) { covers = false; break; }
                 }
-                if (covers) return true;
+                if (covers) {
+                    // Held claim only unless every key also
+                    // actually buzzed (checked below).
+                    boolean allBuzzed = true;
+                    for (String k : localKeys) {
+                        long at = pr.getLong("alert_" + k, 0);
+                        int ls = pr.getInt("alertsev_" + k, 0);
+                        if (!serverSuppresses(at, now) || ls < sev)
+                            allBuzzed = false;
+                    }
+                    return allBuzzed ? 2 : 1;
+                }
             }
         } catch (Exception ignored) {}
         for (String k : localKeys) {
             long at = pr.getLong("alert_" + k, 0);
             int localSev = pr.getInt("alertsev_" + k, 0);
             if (!serverSuppresses(at, now) || localSev < sev)
-                return false;
+                return 0;
         }
-        return true;
+        return 2;
+    }
+    static boolean localAlreadyBuzzed(SharedPreferences pr,
+            String[] localKeys, String eventId, int sev, long now) {
+        return localBuzzState(pr, localKeys, eventId, sev, now) == 2;
+    }
+    // Original local buzz stamp (for suppression records:
+    // terminal ack must not renew the 2h window from now).
+    static long localBuzzAt(SharedPreferences pr,
+            String[] localKeys, String eventId, long now) {
+        long best = 0;
+        if (localKeys != null) for (String k : localKeys) {
+            long at = pr.getLong("alert_" + k, 0);
+            if (serverSuppresses(at, now)) best = Math.max(best, at);
+        }
+        if (best == 0 && eventId != null)
+            for (String e : pr.getString("localEventIds", "")
+                    .split(";")) {
+                int at = e.lastIndexOf('@');
+                if (at > 0 && e.substring(0, at)
+                        .equals(encId(eventId))) {
+                    try { best = Long.parseLong(
+                        e.substring(at + 1)); }
+                    catch (Exception ignored) {}
+                }
+            }
+        return best;
+    }
+    // Earliest known original buzz stamp for a terminal
+    // record (local buzz, tray landing, or prior record).
+    static long originalBuzzStamp(SharedPreferences pr,
+            String alertId, String[] localKeys, String eventId,
+            long now) {
+        long stamp = localBuzzAt(pr, localKeys, eventId, now);
+        if (stamp <= 0) stamp = idSetAt(
+            pr.getString("trayAlertIds", ""), alertId);
+        if (stamp <= 0) stamp = idSetAt(
+            pr.getString("serverAlertIds", ""), alertId);
+        return stamp > 0 && stamp <= now ? stamp : now;
+    }
+    static long idSetAt(String all, String id) {
+        if (id == null) return 0;
+        for (String e : (all == null ? "" : all).split(";")) {
+            int at = e.lastIndexOf('@');
+            if (at > 0 && e.substring(0, at).equals(encId(id))) {
+                try { return Long.parseLong(e.substring(at + 1)); }
+                catch (Exception ignored) {}
+            }
+        }
+        return 0;
     }
 
     static String syncBody(double lat, double lon, String token) {
@@ -888,17 +1067,26 @@ public class PushReceiver extends BroadcastReceiver {
                     // token, at most once per token per 6h so a
                     // still-dead token cannot loop register/sync.
                     if (resp.contains("\"tokenDead\":true")) {
-                        long lastTry = pr.getLong(
-                            "tokenDeadRegisterAt", 0);
-                        if (pr.getInt("tokenDeadForHash", 0)
-                                != token.hashCode()
-                                || System.currentTimeMillis() - lastTry
-                                    > 6*3600*1000L) {
+                        // Churn guard per token hash (a set,
+                        // not one slot alternating tokens can
+                        // defeat): re-register at most once
+                        // per dead token per 6h.
+                        long nowMs = System.currentTimeMillis();
+                        String deadKey = String.valueOf(
+                            token.hashCode());
+                        long lastTry = idSetAt(pr.getString(
+                            "tokenDeadHashes", ""), deadKey);
+                        if (nowMs - lastTry > 6*3600*1000L) {
                             pr.edit()
+                                .putString("tokenDeadHashes",
+                                    idSetAdd(pr.getString(
+                                        "tokenDeadHashes", ""),
+                                        deadKey, nowMs,
+                                        7*24*3600*1000L, 8))
                                 .putInt("tokenDeadForHash",
                                     token.hashCode())
                                 .putLong("tokenDeadRegisterAt",
-                                    System.currentTimeMillis()).apply();
+                                    nowMs).apply();
                             register(ctx);
                         }
                     }
@@ -1089,20 +1277,22 @@ public class PushReceiver extends BroadcastReceiver {
                 String cBody = first(intent,
                     "gcm.notification.body", "body");
                 prefs(ctx).edit().putLong("fcmLastPushAt", now).apply();
-                if (eventKey != null && BdCalendar.wasShown(ctx, eventKey))
+                // Atomic wasShown claim before buzz (phone
+                // alarm vs this backup: exactly one sounds),
+                // stable nid from the eventKey, private
+                // lock-screen via the calendar: canonical id.
+                if (eventKey != null && eventKey.length() > 0
+                        && !CalendarReminderReceiver.claimShown(
+                            ctx, eventKey))
                     return;
-                // v4.92 burn dedupe only after confirmed delivery
-                final String shownKey = eventKey;
+                CalendarReminderReceiver.ensurePrivateChannels(ctx);
                 WeatherEngine.notifyAlertSev(ctx,
                     cTitle == null || cTitle.length() == 0
                         ? "Calendar" : cTitle,
                     cBody == null ? "" : cBody,
-                    740000 + ((eventKey == null ? ""
-                        : eventKey).hashCode() & Integer.MAX_VALUE) % 90000, 2,
-                    null, new Runnable() { public void run() {
-                        if (shownKey != null)
-                            BdCalendar.markShown(ctx, shownKey);
-                    }});
+                    CalendarReminderReceiver.stableNid(eventKey), 2,
+                    eventKey == null || eventKey.length() == 0
+                        ? null : "calendar:" + eventKey, null);
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -1181,11 +1371,8 @@ public class PushReceiver extends BroadcastReceiver {
                     // now broke the server-ts-only rule). Record
                     // pending; the listener marks seen only when
                     // the own notification (tag=controlId) posts.
-                    prefs(ctx).edit()
-                        .putString("pendingCompanionId", controlId)
-                        .putString("pendingCompanionType", normType)
-                        .putLong("pendingCompanionTs", pushTs)
-                        .putLong("pendingCompanionAt", now).apply();
+                    addPendingCompanion(ctx, controlId,
+                        normType, pushTs, now);
                     scheduleCompanionFallback(ctx, controlId,
                         normType,
                         first(intent,
@@ -1212,7 +1399,7 @@ public class PushReceiver extends BroadcastReceiver {
                     final Context capp = ctx.getApplicationContext();
                     final String fControlId = controlId;
                     final String fType = normType;
-                    final long fNow = now;
+                    final long fNow = pushTs > 0 ? pushTs : now;
                     WeatherEngine.notifyAlertSev(ctx, title, body,
                         nid, 1, null, new Runnable() {
                             public void run() {
@@ -1283,7 +1470,10 @@ public class PushReceiver extends BroadcastReceiver {
                     && alertId.length() > 0
                     && trayAlertSeen(pr, alertId, now)) {
                 recordServerAlert(ctx, alertId, serverType,
-                    bundleKeys, eventId, now, true);
+                    bundleKeys, eventId, now, true,
+                    originalBuzzStamp(pr, alertId,
+                        bundleLocalKeys(bundleKeys, serverType),
+                        eventId, now));
                 pr.edit().putLong("fcmLastPushAt", now).apply();
                 try { PendingAlerts.ackStageAsync(ctx, alertId,
                     "shown"); } catch (Exception ignored) {}
@@ -1297,7 +1487,9 @@ public class PushReceiver extends BroadcastReceiver {
             String[] localKeys = bundleLocalKeys(bundleKeys, serverType);
             if (localAlreadyBuzzed(pr, localKeys, eventId, sev, now)) {
                 recordServerAlert(ctx, alertId, serverType,
-                    bundleKeys, eventId, now, true);
+                    bundleKeys, eventId, now, true,
+                    originalBuzzStamp(pr, alertId, localKeys,
+                        eventId, now));
                 pr.edit().putLong("fcmLastPushAt", now).apply();
                 try { PendingAlerts.ackStageAsync(ctx, alertId,
                     "shown"); } catch (Exception ignored) {}
@@ -1519,6 +1711,16 @@ public class PushReceiver extends BroadcastReceiver {
     static synchronized void recordServerAlert(Context ctx, String alertId,
             String serverType, String bundleKeys, String eventId,
             long now, boolean delivered) {
+        recordServerAlert(ctx, alertId, serverType, bundleKeys,
+            eventId, now, delivered, now);
+    }
+    // stamp = original buzz time: a terminal ack/record for
+    // an alert that buzzed earlier must not renew the
+    // suppression/dedupe windows from the ack time.
+    static synchronized void recordServerAlert(Context ctx, String alertId,
+            String serverType, String bundleKeys, String eventId,
+            long now, boolean delivered, long stamp) {
+        if (stamp <= 0 || stamp > now) stamp = now;
         SharedPreferences.Editor ed = prefs(ctx).edit();
         if (alertId != null && alertId.length() > 0) {
             // v4.95 legacy delivered inheritance fix: the
@@ -1532,7 +1734,7 @@ public class PushReceiver extends BroadcastReceiver {
             if (delivered) ed.putString("serverAlertId", alertId);
             if (delivered) {
                 StringBuilder sb = new StringBuilder();
-                sb.append(encId(alertId)).append('@').append(now);
+                sb.append(encId(alertId)).append('@').append(stamp);
                 int kept = 1;
                 for (String e : prefs(ctx).getString("serverAlertIds", "").split(";")) {
                     int at = e.lastIndexOf('@');
@@ -1553,20 +1755,20 @@ public class PushReceiver extends BroadcastReceiver {
         // blank/undelivered must not suppress offline emergency
         if (delivered)
             ed.putString("serverAlertType", serverType == null ? "" : serverType)
-              .putLong("serverAlertAt", now)
+              .putLong("serverAlertAt", stamp)
               .putBoolean("serverAlertDelivered", true);
         // Local-backup suppression only after confirmed
         // delivery: a blank/undelivered push must not silence
         // the local same-key alert for 2 hours.
         if (delivered)
             for (String key : bundleLocalKeys(bundleKeys, serverType))
-                ed.putLong("serverAlert_" + key, now);
+                ed.putLong("serverAlert_" + key, stamp);
         // Event identity blocks re-queue only once delivered;
         // a blocked first copy must stay retryable via pending.
         if (delivered && eventId != null && eventId.length() > 0) {
             ed.putString("serverEventIds", eventSetAdd(
                 prefs(ctx).getString("serverEventIds", ""),
-                eventId, now, 64));
+                eventId, stamp, 64));
             ed.putString("serverEventId", eventId);
         }
         ed.commit();

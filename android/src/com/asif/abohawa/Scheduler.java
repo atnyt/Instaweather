@@ -101,24 +101,18 @@ public class Scheduler{
             long armedAt=pr.getLong("watchdogArmedAt",0);
             long armedMs=pr.getLong("watchdogArmedMs",0);
             long firstAt=pr.getLong("watchdogFirstAt",0);
-            // v4.92 always re-arm (update/permission change can
-            // cancel it) but preserve the earliest first-fire
-            // so it cannot starve by being pushed forward on
-            // every schedule() or interval change. An overdue
-            // stored first-fire is re-based (re-arming with a
-            // past trigger would fire at once on every
-            // schedule() call); a future one is only ever
-            // pulled in, never pushed out.
-            if(firstAt>now)
-                firstAt=Math.min(firstAt,trigger+2*60*1000);
-            else
-                firstAt=trigger+2*60*1000;
-            am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
-                firstAt,watchdogMs,pi2);
-            pr.edit().putLong("watchdogArmedAt",
-                    System.currentTimeMillis())
-                .putLong("watchdogArmedMs",watchdogMs)
-                .putLong("watchdogFirstAt",firstAt).apply();
+            if(watchdogRearmPure(armedAt,armedMs,watchdogMs,now)){
+                // Preserve the original phase grid: the next
+                // fire is the next grid point, never pushed
+                // out by this re-arm.
+                long phase=watchdogPhasePure(firstAt,now,watchdogMs);
+                if(firstAt<=0) phase=trigger+2*60*1000;
+                am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
+                    phase,watchdogMs,pi2);
+                pr.edit().putLong("watchdogArmedAt",now)
+                    .putLong("watchdogArmedMs",watchdogMs)
+                    .putLong("watchdogFirstAt",phase).apply();
+            }
         }catch(Exception e){}
         }catch(Exception e){}
     }
@@ -271,9 +265,33 @@ public class Scheduler{
     // shrank) is pulled in, never trusted as-is.
     static long pendingPollTriggerPure(long next,long now,
             long intervalMs){
-        // v4.92 overdue poll fires in 5s, not another interval
-        return next>now?Math.min(next,now+intervalMs)
-                       :(next>0?now+5000:now+intervalMs);
+        // Future trigger kept (never pushed out). Just-fired
+        // (overdue within one interval) re-anchors to the
+        // next interval -- a +5s catch-up there made every
+        // poll reschedule 5s later forever. Genuinely missed
+        // (overdue by more than an interval) catches up in
+        // 5s once; the stored future trigger then holds.
+        if(next>now) return Math.min(next,now+intervalMs);
+        if(next>0&&now-next>intervalMs) return now+5000;
+        return now+intervalMs;
+    }
+    // Watchdog repeat phase: next fire on the original
+    // phase grid, never pushed out by re-arming.
+    static long watchdogPhasePure(long firstAt,long now,long periodMs){
+        if(firstAt>now) return firstAt;
+        if(firstAt<=0||periodMs<=0) return now+2*60*1000L;
+        long k=(now-firstAt)/periodMs+1;
+        return firstAt+k*periodMs;
+    }
+    // Re-arm the repeating watchdog only when its period
+    // changed or the last arming is a full period old
+    // (update/permission cancellation recovery). Re-arming
+    // on every schedule() reset the repeat phase and could
+    // starve the watchdog indefinitely.
+    static boolean watchdogRearmPure(long armedAt,long armedMs,
+            long watchdogMs,long now){
+        if(armedAt<=0||armedMs!=watchdogMs) return true;
+        return now-armedAt>=watchdogMs;
     }
     public static synchronized void schedulePendingPoll(Context ctx){
         try{

@@ -32,34 +32,41 @@ public class SecretStore {
     private static final String TRANSFORMATION =
         "AES/GCM/NoPadding";
 
-    // One regeneration per process for a truly
-    // unrecoverable/invalidated alias: without it every
-    // future save fails forever and the user can never
-    // re-enter a key. Old ciphertext under a dead key is
-    // already unreadable, so nothing recoverable is lost.
-    private static boolean regeneratedOnce = false;
-
-    private static SecretKey key() throws Exception {
+    // NEVER delete/regenerate the alias on a read: a
+    // transient Keystore failure (container freeze, lock
+    // state) would destroy the only key that can decrypt
+    // every stored secret. Reads keep the ciphertext and
+    // report missing; writes fail honestly. Regeneration
+    // happens only when no ciphertext exists at all (so
+    // nothing recoverable can be lost) or via the explicit
+    // user-reset entry point below.
+    private static SecretKey existingKey() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        if (ks.containsAlias(ALIAS)) {
-            try {
-                SecretKey k = (SecretKey) ks.getKey(ALIAS, null);
-                if (k == null) throw new java.security
-                    .UnrecoverableKeyException("null key");
-                // Probe: an invalidated key returns from
-                // getKey but fails cipher init.
-                Cipher probe = Cipher.getInstance(TRANSFORMATION);
-                probe.init(Cipher.ENCRYPT_MODE, k);
-                return k;
-            } catch (java.security.UnrecoverableKeyException
-                    | java.security.InvalidKeyException e) {
-                if (regeneratedOnce) throw e;
-                regeneratedOnce = true;
-                ks.deleteEntry(ALIAS);
-                // fall through: generate a fresh alias once
-            }
-        }
+        if (!ks.containsAlias(ALIAS))
+            throw new java.security.UnrecoverableKeyException(
+                "no alias");
+        SecretKey k = (SecretKey) ks.getKey(ALIAS, null);
+        if (k == null) throw new java.security
+            .UnrecoverableKeyException("null key");
+        // Probe: an invalidated key returns from getKey but
+        // fails cipher init. Probing never deletes it.
+        Cipher probe = Cipher.getInstance(TRANSFORMATION);
+        probe.init(Cipher.ENCRYPT_MODE, k);
+        return k;
+    }
+    private static boolean anyCiphertext(SharedPreferences pr) {
+        try {
+            for (java.util.Map.Entry<String, ?> en
+                    : pr.getAll().entrySet())
+                if (en.getKey().endsWith("_enc")
+                        && en.getValue() instanceof String
+                        && ((String) en.getValue()).length() > 0)
+                    return true;
+        } catch (Exception ignored) { return true; }
+        return false;
+    }
+    private static SecretKey generateKey() throws Exception {
         KeyGenerator kg = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         kg.init(new KeyGenParameterSpec.Builder(ALIAS,
@@ -72,10 +79,43 @@ public class SecretStore {
             .build());
         return kg.generateKey();
     }
+    // Write key: reuse the existing alias; create it only
+    // when absent, or when it is provably dead AND no
+    // ciphertext remains anywhere (explicit removal of the
+    // last secret), so regeneration can never orphan a
+    // stored secret.
+    private static SecretKey keyForWrite(SharedPreferences pr)
+            throws Exception {
+        try { return existingKey(); }
+        catch (Exception e) {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(ALIAS)) return generateKey();
+            if (pr != null && !anyCiphertext(pr)) {
+                ks.deleteEntry(ALIAS);
+                return generateKey();
+            }
+            throw e;
+        }
+    }
+    // Explicit user reset ONLY (Safe UI must warn that every
+    // stored secret becomes unreadable first). No read,
+    // write or migration path calls this.
+    public static synchronized boolean resetKeystoreForUserReset(
+            SharedPreferences pr) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
+            generateKey();
+            return true;
+        } catch (Exception e) { return false; }
+    }
 
-    private static String encrypt(String plain) throws Exception {
+    private static String encrypt(SharedPreferences pr,
+            String plain) throws Exception {
         Cipher c = Cipher.getInstance(TRANSFORMATION);
-        c.init(Cipher.ENCRYPT_MODE, key());
+        c.init(Cipher.ENCRYPT_MODE, keyForWrite(pr));
         byte[] iv = c.getIV();
         byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
         byte[] out = new byte[iv.length + ct.length];
@@ -99,7 +139,8 @@ public class SecretStore {
         byte[] iv = new byte[ivLen];
         System.arraycopy(all, 0, iv, 0, ivLen);
         Cipher c = Cipher.getInstance(TRANSFORMATION);
-        c.init(Cipher.DECRYPT_MODE, key(),
+        // Read key only: never delete/regenerate on get().
+        c.init(Cipher.DECRYPT_MODE, existingKey(),
             new GCMParameterSpec(128, iv));
         return new String(c.doFinal(all, ivLen,
             all.length - ivLen), "UTF-8");
@@ -122,7 +163,7 @@ public class SecretStore {
                     if (plain != null && plain.length() > 0) {
                         try {
                             pr.edit().putString(name + "_enc",
-                                    encrypt(plain))
+                                    encrypt(pr, plain))
                                 .remove(name)
                                 .remove(errorKey(name)).commit();
                         } catch (Exception e2) {
@@ -144,7 +185,7 @@ public class SecretStore {
             if (plain == null || plain.length() == 0) return "";
             // Migrate: encrypt, commit, drop plaintext.
             try {
-                String migrated = encrypt(plain);
+                String migrated = encrypt(pr, plain);
                 pr.edit().putString(name + "_enc", migrated)
                     .remove(name).remove(errorKey(name))
                     .commit();
@@ -171,7 +212,7 @@ public class SecretStore {
                 return true;
             }
             try {
-                String enc = encrypt(value);
+                String enc = encrypt(pr, value);
                 return pr.edit().putString(name + "_enc", enc)
                     .remove(name).remove(errorKey(name))
                     .commit();

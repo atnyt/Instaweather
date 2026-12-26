@@ -198,6 +198,70 @@ public class MainActivity extends Activity{
         t.setLineSpacing(dp(2),1.0f);
         return t;
     }
+    // Invisible hit expansion toward 48dp without changing
+    // the locked visual size/position: at most 10dp past any
+    // visible edge, never outside the parent. The delegate
+    // that takes ACTION_DOWN keeps the whole gesture.
+    static class MultiTouchDelegate extends android.view.TouchDelegate{
+        final java.util.ArrayList<android.graphics.Rect> rects=
+            new java.util.ArrayList<>();
+        final java.util.ArrayList<View> views=new java.util.ArrayList<>();
+        View targeted=null;
+        MultiTouchDelegate(View any){
+            super(new android.graphics.Rect(),any); }
+        void put(android.graphics.Rect r,View v){
+            int k=views.indexOf(v);
+            if(k>=0) rects.set(k,r);
+            else { rects.add(r); views.add(v); }
+        }
+        public boolean onTouchEvent(MotionEvent e){
+            int act=e.getActionMasked();
+            if(act==MotionEvent.ACTION_DOWN){
+                targeted=null;
+                for(int k=0;k<views.size();k++)
+                    if(rects.get(k).contains((int)e.getX(),(int)e.getY())){
+                        targeted=views.get(k); break; }
+                if(targeted==null) return false;
+            }
+            if(targeted==null) return false;
+            MotionEvent c=MotionEvent.obtain(e);
+            c.setLocation(e.getX()-targeted.getLeft(),
+                e.getY()-targeted.getTop());
+            boolean hit=targeted.dispatchTouchEvent(c);
+            c.recycle();
+            if(act==MotionEvent.ACTION_UP
+                    ||act==MotionEvent.ACTION_CANCEL) targeted=null;
+            return hit;
+        }
+    }
+    void expandTouch(final View v){
+        v.post(new Runnable(){ public void run(){
+            View parent=(View)v.getParent();
+            if(parent==null||v.getWidth()==0||v.getHeight()==0) return;
+            android.graphics.Rect r=new android.graphics.Rect();
+            v.getHitRect(r);
+            int cap=dp(10);
+            int needW=dp(48)-r.width(), needH=dp(48)-r.height();
+            if(needW>0){
+                r.left-=Math.min(cap,needW/2);
+                r.right+=Math.min(cap,needW-needW/2);
+            }
+            if(needH>0){
+                r.top-=Math.min(cap,needH/2);
+                r.bottom+=Math.min(cap,needH-needH/2);
+            }
+            r.left=Math.max(0,r.left); r.top=Math.max(0,r.top);
+            r.right=Math.min(parent.getWidth(),r.right);
+            r.bottom=Math.min(parent.getHeight(),r.bottom);
+            android.view.TouchDelegate cur=parent.getTouchDelegate();
+            if(cur instanceof MultiTouchDelegate)
+                ((MultiTouchDelegate)cur).put(r,v);
+            else if(cur==null){
+                MultiTouchDelegate m=new MultiTouchDelegate(v);
+                m.put(r,v); parent.setTouchDelegate(m);
+            }
+        }});
+    }
     TextView label(String text){
         TextView t=tv(text.toUpperCase(Locale.ENGLISH),12,LABEL,3);
         t.setLetterSpacing(0.12f);
@@ -505,7 +569,12 @@ public class MainActivity extends Activity{
             c.addView(bar);
         }
         TextView s=tv(sub!=null?sub:"",compact?11:13,HOME_SEC,2);
-        s.setSingleLine(true); s.setEllipsize(TextUtils.TruncateAt.END);
+        s.setSingleLine(true);
+        // Full label always fits (e.g. "NE \u00B7 Violent storm",
+        // "NE \u00B7 Gale"): shrink instead of ellipsising.
+        s.setAutoSizeTextTypeUniformWithConfiguration(
+            compact?8:9,compact?11:13,1,
+            android.util.TypedValue.COMPLEX_UNIT_SP);
         s.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(18)));
         c.addView(s);
@@ -1194,7 +1263,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -1421,7 +1490,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -1499,7 +1568,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -1599,7 +1668,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -1855,7 +1924,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
@@ -1966,7 +2035,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -2212,7 +2281,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -2427,7 +2496,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -2514,7 +2583,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep(); }});
@@ -3427,16 +3496,18 @@ public class MainActivity extends Activity{
             viewOy=Math.max(-my,Math.min(my,viewOy));
         }
         public boolean onTouchEvent(MotionEvent e){
-            // Scroll trap fix: only a horizontal / multi-touch
-            // (map) intent disallows parent intercept. A vertical
-            // drag stays the page ScrollView's, so the radar page
-            // can always be scrolled past the map.
+            // v4.90 restored: a drag that starts on the radar
+            // map pans the map on BOTH axes, so parent intercept
+            // is disallowed from ACTION_DOWN for that gesture.
+            // The page still scrolls from any drag starting
+            // outside the radar map.
             int act=e.getActionMasked();
             if(act==MotionEvent.ACTION_DOWN){
                 lastTx=downTx=e.getX(); lastTy=downTy=e.getY();
                 downAt=System.currentTimeMillis(); touchMoved=false;
-                mapIntent=false; scrollIntent=false;
+                mapIntent=true; scrollIntent=false;
                 activePointerId=e.getPointerId(0);
+                if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
             }else if(act==MotionEvent.ACTION_POINTER_DOWN){
                 // Second finger = map intent; re-anchor so the
                 // pan does not jump to the new pointer.
@@ -3465,15 +3536,6 @@ public class MainActivity extends Activity{
                 float totalDx=x-downTx, totalDy=y-downTy;
                 if(Math.abs(totalDx)>dp(8)||Math.abs(totalDy)>dp(8))
                     touchMoved=true;
-                if(!mapIntent&&!scrollIntent&&touchMoved){
-                    if(Math.abs(totalDx)>Math.abs(totalDy)){
-                        mapIntent=true;
-                        if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
-                    }else{
-                        scrollIntent=true;
-                        if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
-                    }
-                }
                 if(mapIntent&&touchMoved){ viewOx+=dx; viewOy+=dy; clampPan(); invalidate(); }
                 lastTx=x; lastTy=y;
             }else if(act==MotionEvent.ACTION_CANCEL){
@@ -3915,7 +3977,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",30,Color.WHITE,1);
         back.setPadding(0,0,dp(14),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
@@ -4733,7 +4795,7 @@ public class MainActivity extends Activity{
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView back=tv("\u2039",28,Color.WHITE,1);
         back.setPadding(dp(2),0,dp(12),dp(4));
-        back.setMinWidth(dp(48)); back.setMinHeight(dp(48)); // v4.92 touch
+        expandTouch(back); // hit area only; header layout unchanged
         back.setGravity(Gravity.CENTER_VERTICAL);
         back.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){backOneStep();}});
@@ -4802,8 +4864,9 @@ public class MainActivity extends Activity{
             this,PremiumViews.TopIconView.PIN);
         pinBtn.setTint(0xFF2F7CFF); // blue location icon, no text
         pinBtn.setContentDescription("Current location");
-        pinBtn.setPadding(dp(10),dp(10),dp(10),dp(10));
-        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48))); // v4.92 touch, same 28dp visual
+        pinBtn.setPadding(0,0,0,0);
+        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // 28dp visual, as before
+        expandTouch(pinBtn); // hit area only; search bar height unchanged
         pinBtn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();updateLocation();}});
         inputRow.addView(pinBtn);
@@ -4861,7 +4924,7 @@ public class MainActivity extends Activity{
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setBackground(glassBg());
-                row.setPadding(dp(14),dp(3),dp(6),dp(3)); // v4.92 48dp delete defines height
+                row.setPadding(dp(14),dp(12),dp(10),dp(12));
                 LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.setMargins(0,dp(4),0,0); row.setLayoutParams(rlp);
@@ -4872,12 +4935,12 @@ public class MainActivity extends Activity{
                 nm.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){selectPlace(name,la,lo);}});
                 row.addView(nm);
-                row.setMinimumHeight(dp(48)); // v4.92 touch
                 row.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){selectPlace(name,la,lo);}});
                 TextView del=tv("\u00D7",17,SUB,1); // small delete icon at the side
                 del.setGravity(Gravity.CENTER);
-                del.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48))); // v4.92 touch
+                del.setPadding(dp(8),dp(2),dp(4),dp(2));
+                expandTouch(del); // hit area only; row layout unchanged
                 del.setContentDescription("Delete "+name);
                 del.setOnClickListener(new View.OnClickListener(){
                     public void onClick(View v){
@@ -4981,17 +5044,9 @@ public class MainActivity extends Activity{
             c.get(Calendar.HOUR_OF_DAY),c.get(Calendar.MINUTE),false).show();
     }
     void setSearchMode(boolean route){
-        if(routeMode!=route){
-            // Mode switch invalidates any in-flight search
-            // and clears its results: a stale result tapped
-            // after switching would act in the NEW mode
-            // (route vs place) instead of the searched one.
-            ++searchGen;
-            if(liveRunnable!=null)
-                searchHandler.removeCallbacks(liveRunnable);
-            if(searchResults!=null)
-                searchResults.removeAllViews();
-        }
+        // Mode switch preserves the typed query and its
+        // results: the same places are valid in either mode,
+        // and tapping one acts in the now-selected mode.
         routeMode=route;
         if(modeRouteTv!=null){ modeRouteTv.setBackground(pillBg(route));
             modeRouteTv.setTextColor(route?Color.WHITE:SUB); }
@@ -5292,7 +5347,6 @@ public class MainActivity extends Activity{
             b.setTextSize(13);
             b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
             b.setPadding(dp(14),dp(6),dp(14),dp(6));
-            b.setMinHeight(dp(48)); // v4.92 touch
             b.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
             b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
@@ -6053,7 +6107,8 @@ public class MainActivity extends Activity{
         head.setPadding(0,dp(10),0,dp(4));
         TextView back=tv("<  "+dayLabel(date,dayIdx),20,Color.WHITE,3);
         back.setClickable(true); back.setPadding(0,dp(6),dp(16),dp(6));
-        back.setMinHeight(dp(48)); back.setGravity(Gravity.CENTER_VERTICAL); // v4.92 touch
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        expandTouch(back); // hit area only; header layout unchanged
         back.setOnClickListener(new View.OnClickListener(){public void onClick(View v){ backOneStep(); }});
         head.addView(back);
         dayBody.addView(head);

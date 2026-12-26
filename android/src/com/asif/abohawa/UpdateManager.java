@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=219;
-    static final String SELF_NAME="4.99";
+    static final int SELF_CODE=220;
+    static final String SELF_NAME="5.00";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -61,7 +61,7 @@ public class UpdateManager {
         int pending=pr.getInt("pendingCode",0);
         // Poisoned pending (absurdly far ahead) can never be
         // installed and would block every real update: drop it.
-        if(pending>installedCode(ctx)+50){
+        if(pending>installedCode(ctx)+500){
             clearPending(ctx); return true;
         }
         if(pending>0&&pending<=installedCode(ctx)){
@@ -128,10 +128,29 @@ public class UpdateManager {
     // no URL (it only proves latest).
     static boolean mirrorUsablePure(int code,int installed,
             String vName,boolean apkUrlAllowed){
-        if(code<=0||code>installed+50) return false;
+        // Poison cap +500 (the old +50 hard-expired genuine
+        // updates after a long gap), plus versionName
+        // sanity: a plausible dotted numeric name only.
+        if(code<=0||code>installed+500) return false;
         if(code>installed&&(vName==null||vName.length()==0
-                ||!apkUrlAllowed)) return false;
+                ||!apkUrlAllowed||!versionNameSane(vName)))
+            return false;
         return true;
+    }
+    static boolean versionNameSane(String vName){
+        if(vName==null) return false;
+        String[] p=vName.trim().split("\\.");
+        if(p.length<2||p.length>3) return false;
+        try{
+            int major=Integer.parseInt(p[0]);
+            int minor=Integer.parseInt(p[1]);
+            if(major<0||major>99||minor<0||minor>999) return false;
+            if(p.length==3){
+                int patch=Integer.parseInt(p[2]);
+                if(patch<0||patch>999) return false;
+            }
+            return true;
+        }catch(Exception e){ return false; }
     }
     // Returns: "new" update available, "latest" already latest, "skip" too soon, "error"
     static final java.util.concurrent.atomic.AtomicBoolean CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -262,15 +281,20 @@ public class UpdateManager {
                         ?j.optString("notes","").substring(0,500)
                         :j.optString("notes",""));
                 ped.apply();
-                if(pr.getInt("notifiedUpdateCode",0)!=code){
+                if(pr.getInt("notifiedUpdateCode",0)!=code
+                        ||!vName.equals(pr.getString(
+                            "notifiedUpdateName",""))){
                     // Mark notified only after confirmed
                     // delivery (async on main thread).
                     final int fCode=code;
+                    final String fName=vName;
                     WeatherEngine.notifyAlertSev(ctx,
                         "Instaweather update available",
                         "Version "+vName+" is here. Open the app and tap Update.",
                         2001,1,null,new Runnable(){public void run(){
-                            pr.edit().putInt("notifiedUpdateCode",fCode).apply();
+                            pr.edit().putInt("notifiedUpdateCode",fCode)
+                                .putString("notifiedUpdateName",fName)
+                                .apply();
                         }});
                 }
                 lastError="";
@@ -427,7 +451,12 @@ public class UpdateManager {
             if(!ctx.getPackageName().equals(pi.packageName))
                 throw new Exception("wrong app package");
             int vc=Build.VERSION.SDK_INT>=28?(int)pi.getLongVersionCode():pi.versionCode;
-            if(vc<=installedCode(ctx)||vc!=pendingCode)
+            // Racing newer APK accepted: vc at or above the
+            // pending code (mirror raced ahead of the
+            // version.json we read), within the poison cap.
+            // Package + signer below still fail closed.
+            if(vc<=installedCode(ctx)||vc<pendingCode
+                    ||vc>installedCode(ctx)+500)
                 throw new Exception("server sent old version "+vc+", try again in a few minutes");
             String mine=signerDigest(pm.getPackageInfo(ctx.getPackageName(),flags));
             String theirs=signerDigest(pi);

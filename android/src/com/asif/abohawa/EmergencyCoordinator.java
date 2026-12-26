@@ -67,17 +67,23 @@ public class EmergencyCoordinator {
             // Empty id gets a unique synthetic id: an empty
             // stored id broke ack matching and the sound
             // deadline (deadlineAppliesPure needs a real id).
-            if (alertId == null || alertId.length() == 0)
-                alertId = "sev3-" + now;
             String existing = pr.getString("emergAlertId", "");
             long until = pr.getLong("emergWindowUntil", 0);
+            if (alertId == null || alertId.length() == 0) {
+                // Empty id: reuse the open window's id instead
+                // of minting a fresh synthetic id every time,
+                // which renewed the 60-min window forever.
+                alertId = until > now && existing.length() > 0
+                    ? existing : "sev3-" + now;
+            }
             if (!shouldRenew(existing, alertId, until, now)) {
                 // Monitoring window is NOT renewed, but the
                 // sound deadline follows the DirectSound
                 // takeover re-arm, or the heartbeat deadline
                 // check would cut the restarted loop early.
                 pr.edit().putString("emergLastSource", source)
-                    .putLong("emergSoundUntil", now + SOUND_MS)
+                    .putLong("emergSoundUntil",
+                        Math.min(now + SOUND_MS, until))
                     .apply();
                 return;
             }
@@ -119,27 +125,21 @@ public class EmergencyCoordinator {
     // alert id, lose a race with a new sev3 renewing the
     // window, then mark the NEW emergency acked.
     public static synchronized boolean ack(Context ctx,String how,String owner){
-        String current=prefs(ctx).getString("emergAlertId","");
-        if(owner==null||owner.length()==0) owner=current;
-        boolean matches=current.length()==0||owner.equals(current);
-        // Only a matching owner stops the loop: a stale Stop
-        // from an older notification must not silence a
-        // newer emergency's loop (or a test/manual loop).
-        // A missing owner defaults to the current emergency
-        // above, so a generic Stop/tap still works.
+        // Emergency Stop ALWAYS stops the sev3 loop and acks,
+        // even on owner mismatch: a stale/mismatched Stop id
+        // must never leave an emergency loop sounding with no
+        // way to silence it. stopSev3Loop also cancels every
+        // deferred sev1/2, so nothing buzzes after Stop.
         boolean stopped=false;
-        if(matches){
-            try { stopped=DirectSound.stopIfOwner(owner); }
-            catch (Exception ignored) {}
-        }
-        // Only a matching owner marks the current emergency
-        // acked; a stale Stop neither silences nor acks a
-        // newer emergency's monitoring window.
-        if(!matches) return stopped;
+        try { stopped=DirectSound.stopSev3Loop(); }
+        catch (Exception ignored) {}
+        try { DirectSound.restoreRaisedIfIdle(ctx); }
+        catch (Exception ignored) {}
         try {
             prefs(ctx).edit().putBoolean("emergAcked", true)
                 .putLong("emergAckedAt", System.currentTimeMillis())
-                .putString("emergAckHow", how).apply();
+                .putString("emergAckHow", how)
+                .putLong("emergSoundUntil", 0).apply();
         } catch (Exception ignored) {}
         return true;
     }
@@ -150,8 +150,10 @@ public class EmergencyCoordinator {
     public static synchronized void checkSoundDeadline(Context ctx) { // v4.94 phase4 lock
         try {
             long until = soundUntil(ctx);
+            // No acked gate: if the loop is still sounding
+            // past its deadline (ack raced/mismatched), the
+            // deadline still stops it and restores volume.
             if (until > 0 && System.currentTimeMillis() > until
-                    && !prefs(ctx).getBoolean("emergAcked", false)
                     && DirectSound.playerState()
                         .startsWith("playing sev3")
                     && deadlineAppliesPure(
@@ -159,8 +161,10 @@ public class EmergencyCoordinator {
                         prefs(ctx).getString("emergAlertId", ""))) {
                 DirectSound.stopIfOwner(
                     prefs(ctx).getString("emergAlertId", ""));
+                DirectSound.restoreRaisedIfIdle(ctx);
                 prefs(ctx).edit()
                     .putBoolean("emergAcked", true)
+                    .putLong("emergSoundUntil", 0)
                     .putString("emergAckHow", "deadline").apply();
             }
         } catch (Exception ignored) {}
@@ -197,16 +201,19 @@ public class EmergencyCoordinator {
     public static synchronized void clearIfTest(Context ctx, String testId) {
         try {
             SharedPreferences pr = prefs(ctx);
+            // Always stop the test's own loop + restore any
+            // raised volume, even if a real emergency has
+            // since taken over the window id (the test loop
+            // may still be the one sounding). Only the
+            // test's owner is stopped, never a real loop.
+            if (testId != null && testId.length() > 0) {
+                try { DirectSound.stopIfOwner(testId); }
+                catch (Exception ignored) {}
+                try { DirectSound.restoreRaisedIfIdle(ctx); }
+                catch (Exception ignored) {}
+            }
             if (testId != null && testId.length() > 0
                     && testId.equals(pr.getString("emergAlertId",""))) {
-                // Stop the test sound too: clearing only the
-                // window left the sev3 loop playing.
-                try {
-                    // Only the test's own loop: falling back to
-                    // stopSev3Loop could silence a real
-                    // emergency that took over meanwhile.
-                    DirectSound.stopIfOwner(testId);
-                } catch (Exception ignored) {}
                 pr.edit().putLong("emergWindowUntil", 0)
                     .putLong("emergSoundUntil", 0)
                     .putBoolean("emergAcked", true)

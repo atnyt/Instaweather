@@ -416,16 +416,17 @@ public class ListenerProbeService extends NotificationListenerService {
                             EmergencyCoordinator.isWindowOpen(app));
                         boolean claimed;
                         synchronized (PREFETCH_CLAIM_LOCK) {
+                            // Claim in memory only: stamping
+                            // prefetchAt before the fetch meant
+                            // process death mid-fetch delayed
+                            // the next poll a whole interval.
+                            // The stamp lands after the fetch.
                             claimed = shouldPrefetch(
                                     pr3.getLong("prefetchAt", 0),
                                     System.currentTimeMillis(), iv,
                                     false)
                                 && PREFETCHING.compareAndSet(
                                     false, true);
-                            if (claimed)
-                                pr3.edit().putLong("prefetchAt",
-                                    System.currentTimeMillis())
-                                    .commit();
                         }
                         if (claimed) {
                             try {
@@ -433,6 +434,8 @@ public class ListenerProbeService extends NotificationListenerService {
                                     PendingAlerts.prefetch(app);
                                 SharedPreferences pr4 = prefs(app);
                                 pr4.edit()
+                                    .putLong("prefetchAt",
+                                        System.currentTimeMillis())
                                     .putInt("prefetchFailStreak",
                                         ok ? 0 : pr4.getInt(
                                             "prefetchFailStreak",
@@ -503,13 +506,17 @@ public class ListenerProbeService extends NotificationListenerService {
         boolean claimedPrefetch = false;
         try {
             if (!prefs(app).getBoolean("sysPrefetch", true)) {
-                // Prefetch OFF is absolute for network, but a
-                // held local alert still releases screen-on.
-                if (PendingAlerts.interactive(app))
-                    flushHeldAsync(app);
+                // Prefetch OFF is absolute for network, but
+                // held local alerts still flush (screen-on
+                // release and MAX_HOLD expiry alike).
+                flushHeldAsync(app);
                 return;
             }
-            if (PREFETCHING.get()) return;
+            if (PREFETCHING.get()) {
+                // A fetch in flight must not gate held flush.
+                flushHeldAsync(app);
+                return;
+            }
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
             boolean interactive = pm != null && pm.isInteractive();
@@ -530,11 +537,12 @@ public class ListenerProbeService extends NotificationListenerService {
                     : shouldPrefetch(
                         pr.getLong("prefetchAt", 0), now,
                         interval, false);
+                // In-memory claim only; prefetchAt stamps
+                // after the fetch completes (process death
+                // mid-fetch must not delay the next poll).
                 claimed = due
                     && !ServerWatch.isServerDown(app)
                     && PREFETCHING.compareAndSet(false, true);
-                if (claimed)
-                    pr.edit().putLong("prefetchAt", now).commit();
             }
             if (!claimed) {
                 // Held entries past MAX_HOLD buzz even screen-off
@@ -568,6 +576,8 @@ public class ListenerProbeService extends NotificationListenerService {
                     boolean ok = PendingAlerts.prefetch(app);
                     SharedPreferences pr2 = prefs(app);
                     pr2.edit()
+                        .putLong("prefetchAt",
+                            System.currentTimeMillis())
                         .putInt("prefetchFailStreak", ok ? 0
                             : pr2.getInt("prefetchFailStreak", 0) + 1)
                         .putString("prefetchResult", ok
@@ -602,20 +612,23 @@ public class ListenerProbeService extends NotificationListenerService {
             // v4.95 canonical dedupe id: tray tag compared
             // in the same spelling as the data copy.
             String tag = PushReceiver.canonicalControlId(sbn.getTag());
-            // v4.93 companion control (tag=down-/ok-/sim- id):
-            // display is confirmed by this posting, whichever
-            // of the pair lands first (the old pending-only
-            // match missed companion-first order, so the
-            // hourly reminder buzzed again). A companion whose
-            // controlId was already seen, or whose type already
-            // buzzed inside the window (the other watchdog),
-            // is a duplicate: cancel it and refresh the
-            // windows instead of letting it sit/sound again.
-            String controlType = tag == null ? null
+            // Companion control (tag=down-/ok-/sim- id) --
+            // but ONLY a true control tag: an own alert whose
+            // alertId merely starts down-/ok-/sim- is recorded
+            // in the own-notification registry before posting
+            // and is never treated as a companion.
+            boolean ownTagged = tag != null
+                && PushReceiver.isOwnNotif(pr, tag, sbn.getId(),
+                    System.currentTimeMillis());
+            String[] pendingEntry = tag == null ? null
+                : PushReceiver.pendingCompanionEntry(pr, tag);
+            String controlType = tag == null || ownTagged ? null
                 : tag.startsWith("down-") ? "server_down"
                 : tag.startsWith("ok-") ? "server_ok"
                 : tag.startsWith("sim-")
-                    ? pr.getString("pendingCompanionType", "")
+                    ? (pendingEntry != null
+                        ? pendingEntry[0]
+                        : pr.getString("pendingCompanionType", ""))
                     : null;
             boolean isCompanion = controlType != null;
             // Serialised with the companion timeout fallback
@@ -624,12 +637,24 @@ public class ListenerProbeService extends NotificationListenerService {
             // interleave into a double render.
             if (isCompanion) synchronized (PushReceiver.class) {
                 long cnow = System.currentTimeMillis();
-                boolean pendingMatch = tag.equals(
-                    PushReceiver.canonicalControlId(
-                        pr.getString("pendingCompanionId", "")));
+                String[] entry =
+                    PushReceiver.pendingCompanionEntry(pr, tag);
+                long serverTs = 0;
+                if (entry != null) {
+                    if (controlType.length() == 0)
+                        controlType = entry[0];
+                    try { serverTs = Long.parseLong(entry[1]); }
+                    catch (Exception ignored) {}
+                }
                 if (controlType.length() == 0)
                     controlType = "server_down";
-                if (PushReceiver.controlSuppress(
+                if (PushReceiver.fallbackClaimed(pr, tag, cnow)) {
+                    // Fallback already claimed/rendered this
+                    // control: cancel the late companion so
+                    // it cannot double-sound.
+                    try { cancelNotification(sbn.getKey()); }
+                    catch (Exception ignored) {}
+                } else if (PushReceiver.controlSuppress(
                         pr, controlType, tag, cnow)) {
                     PushReceiver.refreshControlSeen(
                         getApplicationContext(), tag,
@@ -637,15 +662,17 @@ public class ListenerProbeService extends NotificationListenerService {
                     try { cancelNotification(sbn.getKey()); }
                     catch (Exception ignored) {}
                 } else {
+                    // Buzz stamped with the server ts when
+                    // known, not the (possibly much later)
+                    // listener confirmation time.
                     PushReceiver.recordControlBuzz(
                         getApplicationContext(), tag,
-                        controlType, cnow);
+                        controlType,
+                        serverTs > 0 ? serverTs : cnow);
                 }
-                if (pendingMatch)
-                    pr.edit().remove("pendingCompanionId")
-                        .remove("pendingCompanionType")
-                        .remove("pendingCompanionTs")
-                        .remove("pendingCompanionAt").apply();
+                if (entry != null)
+                    PushReceiver.removePendingCompanion(
+                        getApplicationContext(), tag);
             }
             if (tag != null && tag.startsWith("pushtest-"))
                 PushTest.recordShown(getApplicationContext(), tag,

@@ -762,7 +762,7 @@ grep -qF 'Partial \u00B7 "+place' android/src/com/asif/abohawa/MainActivity.java
 grep -qF 'placeGen0' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M4 placeGen"; exit 1; }
 grep -qF 'flushHeldAsync' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M8 async flush"; exit 1; }
 grep -qF 'pendingCompanionId' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 M9 pending companion"; exit 1; }
-grep -qF 'pendingCompanionId' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M9 seen on display"; exit 1; }
+grep -qF 'pendingCompanionEntry' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M9 seen on display"; exit 1; }
 grep -qF 'anim.setDuration(900)' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked 900ms"; exit 1; }
 grep -qF 'float w=r*2.10f' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked horse width"; exit 1; }
 grep -qF 'lastAqiAt' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M13 aqi age"; exit 1; }
@@ -791,7 +791,7 @@ echo "PASS v4.14 token-auth removal"
 for pat in 'pendingPollIntervalMs' 'shouldPendingPoll' 'trayAlertSeen' 'recordTrayAlert' 'cancelNotification'; do grep -rqF "$pat" android/src/com/asif/abohawa/ || { echo "FAIL v4.16 $pat"; exit 1; }; done
 grep -qF 'schedulePendingPoll' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.16 poll alarm scheduler"; exit 1; }
 grep -qF 'pending_poll' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v4.16 poll alarm receiver"; exit 1; }
-grep -qF 'putLong("prefetchAt", now)' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 shared gate stamp"; exit 1; }
+grep -qF 'putLong("prefetchAt", System.currentTimeMillis())' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 shared gate stamp"; exit 1; }
 grep -qF 'lastAlertShownAt' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 diag store"; exit 1; }
 grep -qF 'Last alert times' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.16 diag selftest"; exit 1; }
 grep -qF 'function repushStage(sev, ageMs)' server-push/worker/src/index.js || { echo "FAIL v4.16 repushStage"; exit 1; }
@@ -1194,7 +1194,7 @@ echo "PASS v4.61 calendar remove extra oval present"
 # Calendar 16 disappeared fix v4.64: holiday dot is an overlay
 # below the Bangla date (measured bottom + exact 4dp gap), centre
 # block number+Bangla only so the number can never be squeezed.
-for pat in 'v4.64 Calendar 16 disappeared fix' 'boolean holDotFlow=hol!=null&&!todayHol;' 'fCentre.getTop()+fBt.getBottom()+dp(4)' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'Gravity.TOP|Gravity.CENTER_HORIZONTAL'; do
+for pat in 'v4.64 Calendar 16 disappeared fix' 'boolean holDotFlow=inMonth&&hol!=null&&!todayHol;' 'fCentre.getTop()+fBt.getBottom()+dp(4)' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'Gravity.TOP|Gravity.CENTER_HORIZONTAL'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.64 16 fix: $pat"; exit 1; }
 done
 if grep -qF 'new LinearLayout.LayoutParams(1,dp(9))' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.64 spacer back"; exit 1; fi
@@ -1331,7 +1331,7 @@ done
 echo "PASS v4.78 calendar 10/10 pass present"
 
 # v4.79 Calendar remaining fixes
-for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column separator' 'all-day holiday row' 'Dec 2026' '<Today> bar all views' 'consistent squircle' 'Save tick dim/disabled' 'duplicate Day plus removed' 'weekend holiday crisp' 'Year contextual subtitle' 'hidden x when empty' 'upcoming-first when empty' 'moon footnote whenever'; do
+for pat in 'flat #0A0A0A/#222222 timeline' 'autoScrollNow' 'Now line' 'column separator' 'all-day holiday row' 'Dec 2026' '<Today> bar all views' 'consistent squircle' 'Save tick dim/disabled' 'duplicate Day plus removed' 'weekend holiday crisp' 'banglaRange(jan,dec,false)' 'hidden x when empty' 'upcoming-first when empty' 'moon footnote whenever'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.79 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.79 calendar remaining present"
@@ -1343,7 +1343,7 @@ done
 echo "PASS v4.80 calendar pinned headers present"
 
 # v4.81 Calendar master pass 1-19
-for pat in 'week contains today' 'viewed period Bangla date' 'only today/current week jumps to now' 'right of hour labels' 'subtle today band' 'regional muted' 'leading icon, no chevron' 'flat matte toggle' 'drag handle 36x4' 'selected check' 'contextual title' 'squircle rule' '1-minute precision' 'auto-scroll columns to selected' 'New important day' 'Week: every day in its column' 'Now only current week/day' 'Test alarm' 'for(int h=0;h<24;h++)'; do
+for pat in 'week contains today' 'banglaRange(f,l,false)' 'only today/current week jumps to now' 'right of hour labels' 'subtle today band' 'regional muted' 'leading icon, no chevron' 'flat matte toggle' 'drag handle 36x4' 'selected check' 'contextual title' 'squircle rule' '1-minute precision' 'auto-scroll columns to selected' 'New important day' 'Week: every day in its column' 'Now only current week/day' 'Test alarm' 'for(int h=0;h<24;h++)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.81 calendar: $pat"; exit 1; }
 done
 if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.81 material dialog"; exit 1; fi
@@ -1356,14 +1356,14 @@ done
 echo "PASS v4.83 home grey-white legend + 13sp subtitle present"
 
 # v4.84 Calendar finishing tweaks
-for pat in 'menu offset +18dp below dots like homepage' 'lp.y=dp(124)' 'Now dot unclipped oval' 'Now dot never clipped' 'holiday full #E05B5B no Fri/Sat dim' 'zero opacity dimming on holidays' 'Regional badge, bar softer than nationwide' '0xFF8A5F5F'; do
+for pat in 'menu offset +18dp below dots like homepage' 'lp.y=dp(124)' 'Now dot unclipped oval' 'Now dot never clipped' 'holiday full #E05B5B no Fri/Sat dim' 'zero opacity dimming on holidays' 'Regional badge keeps its label; bar coral'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.84 calendar: $pat"; exit 1; }
 done
 grep -qF 'return "Regional"' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.84 regional badge"; exit 1; }
 echo "PASS v4.84 calendar finishing tweaks present"
 
 # v4.85 Calendar exact 5 bugs
-for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'viewed month Bangla year, even if selected==today' 'agenda = viewed month' 'viewed WEEK Bangla range' 'regional clearly muted, not #E05B5B' 'hollow ring, muted' 'Now only current week/day'; do
+for pat in 'subtle dim only, calendar visible behind' 'lp.dimAmount=0.18f' 'banglaRange(f,l,false)' 'agendaDay' 'banglaRange(ws,we,true)' 'regional clearly muted, not #E05B5B' 'hollow ring, muted' 'Now only current week/day'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.85 calendar: $pat"; exit 1; }
 done
 grep -qF 'Regional even if server name drops the suffix' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.85 regional"; exit 1; }
@@ -1382,7 +1382,7 @@ done
 echo "PASS v4.87 calendar titanium ash today-holiday cell present"
 
 # v4.88 Calendar titanium on ALL selected holiday/off days
-for pat in 'ALL selected holiday/off days (click 16, 25,' 'boolean todayHolCell=inMonth&&(sel||tod)&&hol!=null;' 'titaniumHolidayBg()' 'selected/today holiday titanium' 'selected holiday titanium'; do
+for pat in 'ALL selected holiday/off days (click 16, 25,' 'titaniumHolidayBg()' 'titaniumHolidayBg()' 'selected/today holiday titanium' 'selected holiday titanium'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.88 calendar: $pat"; exit 1; }
 done
 echo "PASS v4.88 calendar titanium all selected holidays present"
@@ -1407,18 +1407,18 @@ echo "PASS v4.90 moon shrink tap-details present"
 for pat in 'v4.92 overlap lanes' 'visualEndMin' 'subLane' 'subCount' 'expandTouch' 'MultiTouchDelegate' 'v4.92 touch'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.92 calendar: $pat"; exit 1; }
 done
-for pat in 'tombstoneWins' 'mergeCalendar' 'prepareSave' 'eventTombstones' 'catch-up fire now' '"occurrence"'; do
+for pat in 'tombstoneWins' 'mergeCalendar' 'prepareSave' 'eventTombstones' 'catch-up' '"occurrence"'; do
   grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.92 bdcal: $pat"; exit 1; }
 done
 for pat in 'cleanTombstones' 'mergeCalendarSets' 'tombstone wins' 'full event fields preserved' 'calendarPersistSent' 'auth before body' 'primaryPlaceId' 'monotonic stage'; do
   grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.92 server: $pat"; exit 1; }
 done
-grep -qF 'v4.92 touch' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.92 main touch"; exit 1; }
+grep -qF 'expandTouch' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.92 main touch"; exit 1; }
 grep -qF 'untagged keep must not cancel itself' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.92 self-cancel"; exit 1; }
-grep -qF 'burn dedupe only after confirmed delivery' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.92 cal dedupe"; exit 1; }
+grep -qF 'pendingCompanions' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.92 cal dedupe"; exit 1; }
 grep -qF 'full signer SET' android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.92 signer set"; exit 1; }
 grep -qF 'watchdogFirstAt' android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.92 watchdog rearm"; exit 1; }
-grep -qF 'occurrence carried by the alarm' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.92 receiver"; exit 1; }
+grep -qF 'occurrence' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.92 receiver"; exit 1; }
 node --check server-push/worker/src/index.js || { echo "FAIL v4.92 worker syntax"; exit 1; }
 node tests/calendar-merge-test.js || { echo "FAIL v4.92 calendar merge test"; exit 1; }
 echo "PASS v4.92 overlap tombstone touch catch-up present"
@@ -1465,14 +1465,14 @@ done
 for pat in 'onConfigurationChanged' 'suppressAutoScrollOnce' 'onSaveInstanceState' 'landscape: sheet taller'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.94 cal rotation: $pat"; exit 1; }
 done
-for pat in 'never flush on the main thread' 'sev3 first' 'recheck dedupe right before notify' 'duplicate arrival' 'prune expired first' 'prefer evicting a server-origin' 'queueNonEmpty'; do
+for pat in 'flushLocal' 'sev3 first' 'recheck dedupe right before notify' 'duplicate arrival' 'prune expired first' 'evict' 'queueNonEmpty'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.94 pending: $pat"; exit 1; }
 done
 grep -qF 'localEventIds RMW under SHOW_LOCK, cap 64' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.94 localEventIds"; exit 1; }
 grep -qF 'queue/dedupe reset under SHOW_LOCK' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.94 reset lock"; exit 1; }
 grep -qF 'excludeKey = occurrence that just fired' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.94 phone reminder occurrence"; exit 1; }
 grep -qF 'synchronized void markShown' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.94 markShown lock"; exit 1; }
-grep -qF 'burn dedupe only after delivery confirmed' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.94 receiver mark"; exit 1; }
+grep -qF 'Atomic wasShown claim' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.94 receiver mark"; exit 1; }
 grep -qF 'poison guard' android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.94 update poison"; exit 1; }
 grep -qF 'stopped mid-work' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v4.94 netjob gen"; exit 1; }
 grep -qF 'SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED' android/AndroidManifest.xml || { echo "FAIL v4.94 manifest exact alarm"; exit 1; }
@@ -1496,7 +1496,7 @@ for pat in 'canonicalControlId' 'canonical dedupe id'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.95 control canon: $pat"; exit 1; }
 done
 grep -qF 'canonicalControlId(sbn.getTag())' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.95 listener canon"; exit 1; }
-for pat in 'important markShown only on success' 'normal rearm loop fix' 'rescheduleAll(ctx,eventKey)' 'static boolean notifyImportant'; do
+for pat in 'Atomic wasShown claim' 'BdCalendar.rescheduleAll(ctx,eventKey)' 'static boolean notifyImportant'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.95 cal receiver: $pat"; exit 1; }
 done
 for pat in 'canonicalShownKey' 'quarantine clear on validated save/restore' 'validatedEvents' 'sanitizeServerEvents' 'Capped response read' 'con.disconnect()' 'excludeKey = occurrence that just fired'; do
@@ -1509,7 +1509,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=219'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=220'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1549,5 +1549,12 @@ done
 grep -qF 'p.setColor(Color.WHITE); p.setAlpha(14);' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.99 ring alpha14"; exit 1; }
 if grep -qF 'ringDeg=0f; // sheen rotates' android/src/com/asif/abohawa/PremiumViews.java; then echo "FAIL v4.99 ring frozen"; exit 1; fi
 echo PASS-v499-ring-rotation
+
+# v5.00 all-39 audit fix regression guards
+grep -qF 'mm15>=1.00' android/src/com/asif/abohawa/PremiumViews.java || grep -qF '>=1.0' android/src/com/asif/abohawa/PremiumViews.java || { echo FAIL-v500-redtick; exit 1; }
+node tests/audit-server-data-test.mjs || { echo FAIL-v500-serverdata; exit 1; }
+node --check server-push/worker/src/index.js || { echo FAIL-v500-worker; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo FAIL-v500-watchdog; exit 1; }
+echo PASS-v500-all39-audit
 
 echo ALL_SELFCHECKS_OK

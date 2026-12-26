@@ -107,9 +107,9 @@ public class CalendarActivity extends Activity{
     int mode=1; // 0 year 1 month 2 week 3 day
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
-    // Month/year step anchor day: Jan 31 -> Feb 28 -> Mar 31
-    // (not Mar 28). Re-anchored whenever selected was moved
-    // by anything other than the previous step.
+    // Month/year step anchor day (cursor): Jan 31 -> Feb 28
+    // -> Mar 31 (not Mar 28). Re-anchored whenever the cursor
+    // was moved by anything other than the previous step.
     int anchorDay=0; long anchorExpectedMillis=0;
     LinearLayout body; ScrollView bodyScroll;
     LinearLayout pinned; ScrollView timelineScroll; // v4.80 pinned header
@@ -260,28 +260,40 @@ public class CalendarActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin=dp(m); v.setLayoutParams(lp);
     }
-    // v4.92 feasible touch targets: expand the hit rect to
-    // 48dp without changing the locked visual size, via a
-    // composite TouchDelegate on the parent (several siblings
-    // can each expand; nearest centre wins on overlap).
+    // Feasible touch targets: expand the hit rect toward
+    // 48dp WITHOUT changing the locked visual size, via a
+    // composite TouchDelegate on the parent. Expansion is
+    // limited: at most 10dp past any visible edge and never
+    // outside the parent, so a tap far from a pill can never
+    // trigger it. The delegate that takes ACTION_DOWN keeps
+    // the whole gesture (no probing other delegates on MOVE).
     static class MultiTouchDelegate extends TouchDelegate{
-        final java.util.ArrayList<TouchDelegate> delegates=
-            new java.util.ArrayList<>();
+        final java.util.ArrayList<Rect> rects=new java.util.ArrayList<>();
+        final java.util.ArrayList<View> views=new java.util.ArrayList<>();
+        View targeted=null;
         MultiTouchDelegate(View any){ super(new Rect(),any); }
+        void put(Rect r,View v){
+            int k=views.indexOf(v);
+            if(k>=0) rects.set(k,r); else { rects.add(r); views.add(v); }
+        }
         public boolean onTouchEvent(MotionEvent e){
-            float x=e.getX(),y=e.getY();
-            TouchDelegate best=null; double bestD=Double.MAX_VALUE;
-            for(TouchDelegate d:delegates){
-                // probe by copying the event into delegate space
-                MotionEvent c=MotionEvent.obtain(e);
-                boolean hit=d.onTouchEvent(c);
-                c.recycle();
-                if(hit){
-                    // first hit in DOWN decides; keep it simple
-                    best=d; break;
-                }
+            int act=e.getActionMasked();
+            if(act==MotionEvent.ACTION_DOWN){
+                targeted=null;
+                for(int k=0;k<views.size();k++)
+                    if(rects.get(k).contains((int)e.getX(),(int)e.getY())){
+                        targeted=views.get(k); break; }
+                if(targeted==null) return false;
             }
-            return best!=null;
+            if(targeted==null) return false;
+            MotionEvent c=MotionEvent.obtain(e);
+            c.setLocation(e.getX()-targeted.getLeft(),
+                e.getY()-targeted.getTop());
+            boolean hit=targeted.dispatchTouchEvent(c);
+            c.recycle();
+            if(act==MotionEvent.ACTION_UP
+                    ||act==MotionEvent.ACTION_CANCEL) targeted=null;
+            return hit;
         }
     }
     void expandTouch(final View v){
@@ -290,19 +302,28 @@ public class CalendarActivity extends Activity{
             if(parent==null||v.getWidth()==0||v.getHeight()==0) return;
             Rect r=new Rect();
             v.getHitRect(r);
+            int cap=dp(10);
             int needW=dp(48)-r.width(), needH=dp(48)-r.height();
-            if(needW<=0&&needH<=0) return;
-            if(needW>0){ r.left-=needW/2; r.right+=needW-needW/2; }
-            if(needH>0){ r.top-=needH/2; r.bottom+=needH-needH/2; }
-            TouchDelegate d=new TouchDelegate(r,v);
+            if(needW>0){
+                r.left-=Math.min(cap,needW/2);
+                r.right+=Math.min(cap,needW-needW/2);
+            }
+            if(needH>0){
+                r.top-=Math.min(cap,needH/2);
+                r.bottom+=Math.min(cap,needH-needH/2);
+            }
+            // never trigger from outside the parent's own area
+            r.left=Math.max(0,r.left); r.top=Math.max(0,r.top);
+            r.right=Math.min(parent.getWidth(),r.right);
+            r.bottom=Math.min(parent.getHeight(),r.bottom);
             TouchDelegate cur=parent.getTouchDelegate();
             if(cur instanceof MultiTouchDelegate)
-                ((MultiTouchDelegate)cur).delegates.add(d);
-            else if(cur!=null){
+                ((MultiTouchDelegate)cur).put(r,v);
+            else if(cur==null){
                 MultiTouchDelegate m=new MultiTouchDelegate(v);
-                m.delegates.add(cur); m.delegates.add(d);
-                parent.setTouchDelegate(m);
-            } else parent.setTouchDelegate(d);
+                m.put(r,v); parent.setTouchDelegate(m);
+            }
+            // a foreign delegate already owns the parent: leave it
         }});
     }
     TextView circleBtn(String s,View.OnClickListener cl){
@@ -355,7 +376,8 @@ public class CalendarActivity extends Activity{
     }
     String holName(String hol){ return BdCalendar.displayHoliday(hol); }
     int dayColor(Calendar day,String hol){
-        if(regional(hol,day)) return 0xFF9A7B7B; // regional muted everywhere
+        // Regional muting is Year-only (approved); Month/Week/
+        // agenda/Day keep full coral like any govt holiday.
         if(hol!=null) return CORAL; // v4.53 grid: govt holiday red
         if(isWeekend(day)) return WEEKEND;
         return WHITE;
@@ -425,7 +447,9 @@ public class CalendarActivity extends Activity{
         titles.addView(titleTv);
         subTv=tv("",11,SECOND,1);
         subTv.setSingleLine(true);
-        subTv.setEllipsize(TextUtils.TruncateAt.END);
+        // no truncation: shrink 11->9sp to fit the full subtitle
+        subTv.setAutoSizeTextTypeUniformWithConfiguration(9,11,1,
+            android.util.TypedValue.COMPLEX_UNIT_SP);
         titles.addView(subTv);
         titles.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
@@ -452,7 +476,9 @@ public class CalendarActivity extends Activity{
             segPills[i].setPadding(0,dp(10),0,dp(10));
             segPills[i].setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ mode=m;
-                    cursor=(Calendar)selected.clone(); render(); }});
+                    // tab switch keeps the viewed period (cursor);
+                    // it must not jump to the selected day
+                    render(); }});
             addW(seg,segPills[i],1,i>0?4:0); expandTouch(segPills[i]);
         }
         root.addView(seg);
@@ -494,15 +520,19 @@ public class CalendarActivity extends Activity{
     }
     void step(int dir){
         if(mode==0||mode==1){
-            if(selected.getTimeInMillis()!=anchorExpectedMillis)
-                anchorDay=selected.get(Calendar.DAY_OF_MONTH);
-            Calendar ns=(Calendar)selected.clone();
+            // Month/year navigation moves the viewed period
+            // (cursor) only; the selected day stays put.
+            // Anchor clamp on the cursor: Jan 31 -> Feb 28 ->
+            // Mar 31 (anchor re-taken if cursor moved elsewhere).
+            if(cursor.getTimeInMillis()!=anchorExpectedMillis)
+                anchorDay=cursor.get(Calendar.DAY_OF_MONTH);
+            Calendar ns=(Calendar)cursor.clone();
             ns.set(Calendar.DAY_OF_MONTH,1);
             ns.add(mode==0?Calendar.YEAR:Calendar.MONTH,dir);
             ns.set(Calendar.DAY_OF_MONTH,Math.min(anchorDay,
                 ns.getActualMaximum(Calendar.DAY_OF_MONTH)));
-            selected=ns; cursor=(Calendar)selected.clone();
-            anchorExpectedMillis=selected.getTimeInMillis();
+            cursor=ns;
+            anchorExpectedMillis=cursor.getTimeInMillis();
         } else if(mode==2){
             cursor.add(Calendar.DAY_OF_YEAR,7*dir);
             Calendar ws=(Calendar)cursor.clone();
@@ -527,6 +557,23 @@ public class CalendarActivity extends Activity{
             return false; }
         return isToday(selected);
     }
+    // "Poush \u2013 Magh 1433" / "12\u201318 Poush 1433" /
+    // "28 Poush \u2013 4 Magh 1433"; both years only when the
+    // Bangla year actually changes across the range.
+    String banglaRange(Calendar a,Calendar b,boolean withDays){
+        int[] ba=BdCalendar.banglaDate(a), bb=BdCalendar.banglaDate(b);
+        String ma=BdCalendar.BANGA_MONTHS[ba[1]];
+        String mb=BdCalendar.BANGA_MONTHS[bb[1]];
+        if(ba[1]==bb[1]&&ba[2]==bb[2])
+            return withDays?ba[0]+"\u2013"+bb[0]+" "+mb+" "+bb[2]
+                :mb+" "+bb[2];
+        if(ba[2]==bb[2])
+            return withDays?ba[0]+" "+ma+" \u2013 "+bb[0]+" "+mb+" "+bb[2]
+                :ma+" \u2013 "+mb+" "+bb[2];
+        return withDays?ba[0]+" "+ma+" "+ba[2]+" \u2013 "
+                +bb[0]+" "+mb+" "+bb[2]
+            :ma+" "+ba[2]+" \u2013 "+mb+" "+bb[2];
+    }
     void render(){
         Calendar rn=Calendar.getInstance();
         lastRenderDay=rn.get(Calendar.YEAR)+"-"+rn.get(Calendar.DAY_OF_YEAR);
@@ -539,48 +586,29 @@ public class CalendarActivity extends Activity{
         boolean away=!onTodayView();
         todayPill.setTextColor(away?WHITE:DIM);
         todayPill.setBackground(bg(SHEET,away?WHITE:BORDER2,18));
-        if(mode==1 // v4.85 viewed month Bangla year, even if selected==today
-                &&!(cursor.get(Calendar.YEAR)==Calendar.getInstance().get(Calendar.YEAR)
-                &&cursor.get(Calendar.MONTH)==Calendar.getInstance().get(Calendar.MONTH))){
+        // Subtitle: short v4.90 format, e.g.
+        // "Bangladesh \u00B7 Poush \u2013 Magh 1433" (Bangla year
+        // once at the end unless it changes across the range).
+        // Contextual to the viewed period in every tab, Year
+        // included; autosized in onCreate, never ellipsised.
+        if(mode==1){
             Calendar f=(Calendar)cursor.clone(); f.set(Calendar.DAY_OF_MONTH,1);
             Calendar l=(Calendar)cursor.clone();
             l.set(Calendar.DAY_OF_MONTH,l.getActualMaximum(Calendar.DAY_OF_MONTH));
-            int[] bf=BdCalendar.banglaDate(f), bl=BdCalendar.banglaDate(l);
-            // boundary: full month+year on both sides
-            subTv.setText("Bangladesh  ·  "+BdCalendar.BANGA_MONTHS[bf[1]]
-                +" "+bf[2]
-                +((bf[1]!=bl[1]||bf[2]!=bl[2])
-                    ?" – "+BdCalendar.BANGA_MONTHS[bl[1]]+" "+bl[2]:""));
-        } else if(mode==0&&cursor.get(Calendar.YEAR)
-                !=Calendar.getInstance().get(Calendar.YEAR)){
-            // v4.79 Year contextual subtitle (not today's date)
+            subTv.setText("Bangladesh \u00B7 "+banglaRange(f,l,false));
+        } else if(mode==0){
             Calendar jan=(Calendar)cursor.clone();
             jan.set(Calendar.MONTH,0); jan.set(Calendar.DAY_OF_MONTH,1);
             Calendar dec=(Calendar)cursor.clone();
             dec.set(Calendar.MONTH,11); dec.set(Calendar.DAY_OF_MONTH,31);
-            int[] bj=BdCalendar.banglaDate(jan), bd2=BdCalendar.banglaDate(dec);
-            subTv.setText("Bangladesh  ·  "
-                +BdCalendar.BANGA_MONTHS[bj[1]]+" "+bj[2]+" \u2013 "
-                +BdCalendar.BANGA_MONTHS[bd2[1]]+" "+bd2[2]);
-        } else if(mode==2&&!onTodayView()){
-            // v4.85 viewed WEEK Bangla range (cursor week, not selected/today)
+            subTv.setText("Bangladesh \u00B7 "+banglaRange(jan,dec,false));
+        } else if(mode==2){
             Calendar ws=(Calendar)cursor.clone();
             ws.add(Calendar.DAY_OF_YEAR,-(ws.get(Calendar.DAY_OF_WEEK)-1));
             Calendar we=(Calendar)ws.clone(); we.add(Calendar.DAY_OF_YEAR,6);
-            int[] bw=BdCalendar.banglaDate(ws), be=BdCalendar.banglaDate(we);
-            // boundary week: full label on both sides
-            if(bw[1]==be[1]&&bw[2]==be[2])
-                subTv.setText("Bangladesh  ·  "+bw[0]+"\u2013"+be[0]+" "
-                    +BdCalendar.BANGA_MONTHS[be[1]]+" "+be[2]);
-            else subTv.setText("Bangladesh  ·  "+bw[0]+" "
-                +BdCalendar.BANGA_MONTHS[bw[1]]+" "+bw[2]+" \u2013 "
-                +be[0]+" "+BdCalendar.BANGA_MONTHS[be[1]]+" "+be[2]);
-        } else if(mode==3&&!onTodayView()){
-            // v4.81 viewed period Bangla date, never frozen today
-            subTv.setText("Bangladesh  ·  "
-                +BdCalendar.banglaLabel(selected));
-        } else subTv.setText("Bangladesh  ·  "
-            +BdCalendar.banglaLabel(Calendar.getInstance()));
+            subTv.setText("Bangladesh \u00B7 "+banglaRange(ws,we,true));
+        } else subTv.setText("Bangladesh \u00B7 "
+            +BdCalendar.banglaLabel(selected));
         navRow.setVisibility(View.VISIBLE); // v4.79 <Today> bar all views incl Month
         body.removeAllViews();
         pinned.removeAllViews(); pinned.setVisibility(View.GONE);
@@ -751,7 +779,6 @@ public class CalendarActivity extends Activity{
                 boolean sel=BdCalendar.sameDay(day,selected);
                 boolean tod=isToday(day);
                 String hol=BdCalendar.holiday(this,day);
-                boolean reg=regional(hol,day);
                 LinearLayout cell=col(); cell.setGravity(Gravity.CENTER_HORIZONTAL);
                 cell.setPadding(0,dp(3),0,dp(3));
                 // v4.59 number+Bangla exact centre: FrameLayout so
@@ -768,7 +795,7 @@ public class CalendarActivity extends Activity{
                 // v4.88 ALL selected holiday/off days (click 16, 25,
                 // any holiday) and today+holiday get the titanium
                 // effect, not only today+holiday
-                boolean todayHolCell=inMonth&&(sel||tod)&&hol!=null;
+                boolean todayHolCell=hol!=null&&(sel||(tod&&inMonth)); // selected adjacent-month holiday also titanium
                 if(todayHolCell) inner.setBackground(titaniumHolidayBg());
                 else if(sel){
                     // v4.79 consistent squircle outline Month=Week: coral
@@ -782,13 +809,13 @@ public class CalendarActivity extends Activity{
                         Color.argb(90,255,255,255),Math.max(1,dp(1)),false));
                 // v4.88 selected/today holiday number normal white, normal 23sp size
                 int numColor=todayHolCell?WHITE:(sel?(hol!=null
-                    ?(reg?0xFF9A7B7B:CORAL):WHITE):(tod?BLACK
+                    ?CORAL:WHITE):(tod?BLACK
                     :(!inMonth?0xFF555555:dayColor(day,hol))));
                 // v4.64 holiday dot overlay: centre block stays
                 // number+Bangla only (aligned with neighbours,
                 // never squeezed); dot overlays below it.
                 boolean todayHol=false; // v4.78 Bangla date stays visible today+holiday
-                boolean holDotFlow=hol!=null&&!todayHol;
+                boolean holDotFlow=inMonth&&hol!=null&&!todayHol; // adjacent-month cells: no dots
                 if(holDotFlow){
                     inner.setClipChildren(false);
                     inner.setClipToPadding(false);
@@ -813,20 +840,18 @@ public class CalendarActivity extends Activity{
                 LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
                 dots.setClipChildren(false);
                 if(todayHol) dots.addView(tv("\u25cf",8.5f,CORAL,1));
-                else if(hol!=null){
+                else if(inMonth&&hol!=null){
                     // exact 5dp round dot, centred, below Bangla
                     View hd=new View(this);
                     GradientDrawable hg=new GradientDrawable();
                     hg.setShape(GradientDrawable.OVAL);
-                    hg.setColor(!inMonth?0xFF7A5555
-                        :(reg?0xFF9A7B7B:CORAL));
+                    hg.setColor(CORAL); // regional coral in Month (muting is Year-only)
                     hd.setBackground(hg);
                     hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)));
                     dots.addView(hd);
                 }
-                int evn=BdCalendar.eventsOn(this,day).size();
-                int evDotColor=!inMonth?DIM
-                    :(tod?(todayHolCell?WHITE:BLACK):WHITE);
+                int evn=inMonth?BdCalendar.eventsOn(this,day).size():0;
+                int evDotColor=tod?(todayHolCell?WHITE:BLACK):WHITE;
                 for(int k=0;k<Math.min(3,evn);k++){
                     TextView d=tv("\u25cf",6,evDotColor,1);
                     d.setPadding(dp(1),0,0,0); dots.addView(d);
@@ -880,8 +905,11 @@ public class CalendarActivity extends Activity{
                         cursor=(Calendar)day.clone(); render(); }});
                 cell.setOnLongClickListener(new View.OnLongClickListener(){
                     public boolean onLongClick(View v){
+                        // Never flip/rebuild the grid behind the
+                        // sheet (adjacent-month long-press keeps
+                        // the viewed month); selection updates on
+                        // the sheet's own save/dismiss render.
                         selected=(Calendar)day.clone();
-                        cursor=(Calendar)day.clone(); render();
                         editSheet(null,day,-1); return true; }});
                 addW(rw,cell,1,0);
             }
@@ -916,8 +944,10 @@ public class CalendarActivity extends Activity{
                     Calendar c=Calendar.getInstance();
                     c.setTime(new SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH)
                         .parse(e.getKey()));
-                    // Fri/Sat govt holidays DO count as next
-                    // holiday; regional (hill districts) excluded
+                    // v4.90: Fri/Sat weekend govt holidays do
+                    // NOT count as next holiday; regional
+                    // (hill districts) excluded too
+                    if(isWeekend(c)) continue;
                     if(BdCalendar.isRegional(c,e.getValue())) continue;
                     return new Object[]{c,e.getValue()};
                 }catch(Exception ignored){}
@@ -945,7 +975,6 @@ public class CalendarActivity extends Activity{
             final Calendar hc=(Calendar)nh[0];
             LinearLayout nhBox=col(); nhBox.setGravity(Gravity.END);
             nhBox.setPadding(dp(10),0,0,0);
-            nhBox.setMinimumHeight(dp(48)); // v4.92 touch
             nhBox.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
             TextView nhL=tv("Next holiday",12,SECOND,1);
             nhL.setGravity(Gravity.END); nhBox.addView(nhL);
@@ -959,6 +988,7 @@ public class CalendarActivity extends Activity{
                     selected=(Calendar)hc.clone();
                     cursor=(Calendar)hc.clone(); mode=1; render(); }});
             head.addView(nhBox);
+            expandTouch(nhBox); // invisible hit expansion, visual unchanged
         }
         card.addView(head);
         if(hol!=null){
@@ -968,8 +998,8 @@ public class CalendarActivity extends Activity{
             topMargin(banner,12);
             View bar=new View(this);
             boolean regB=regional(hol,day);
-            int holCol=regB?0xFF9A7B7B:CORAL; // regional muted
-            bar.setBackgroundColor(regB?0xFF9A6A6A:CORAL);
+            int holCol=CORAL; // regional coral in agenda (muting is Year-only)
+            bar.setBackgroundColor(CORAL);
             bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(34)));
             banner.addView(bar);
             TextView ht=tv(holName(hol),14,holCol,3);
@@ -994,7 +1024,6 @@ public class CalendarActivity extends Activity{
     View timelineRow(final JSONObject e,Calendar day,boolean last){
         LinearLayout r=row(); r.setGravity(Gravity.TOP);
         r.setPadding(0,dp(14),0,dp(6));
-        r.setMinimumHeight(dp(48)); // v4.92 touch
         boolean allDay=e.optBoolean("allDay")||e.optBoolean("importantDay");
         boolean important=e.optBoolean("important")||e.optBoolean("importantDay");
         LinearLayout times=col(); times.setGravity(Gravity.END);
@@ -1129,14 +1158,14 @@ public class CalendarActivity extends Activity{
                 cell.addView(t,new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT)); }
-            // holiday AND event dots together, regional muted
+            // holiday AND event dots together
             int evn=BdCalendar.eventsOn(this,day).size();
             LinearLayout wdots=row(); wdots.setGravity(Gravity.CENTER);
             if(hol!=null){
                 View hd=new View(this);
                 GradientDrawable hg=new GradientDrawable();
                 hg.setShape(GradientDrawable.OVAL);
-                hg.setColor(regional(hol,day)?0xFF9A7B7B:CORAL);
+                hg.setColor(CORAL); // regional coral in Week
                 hd.setBackground(hg);
                 wdots.addView(hd,new LinearLayout.LayoutParams(dp(5),dp(5)));
             }
@@ -1175,13 +1204,15 @@ public class CalendarActivity extends Activity{
             if(wh!=null){
                 LinearLayout hr=row(); hr.setBackground(flatBg(14));
                 hr.setPadding(dp(12),dp(8),dp(12),dp(8)); topMargin(hr,8);
-                int whCol=regional(wh,wd2)?0xFF9A7B7B:CORAL;
+                int whCol=CORAL; // regional coral in Week
                 hr.addView(tv("\u25cf ",11,whCol,1));
                 hr.addView(tv(holName(wh)+"  ·  "+fmt(wd2,"EEE d MMM"),13,whCol,2));
                 pinned.addView(hr); // v4.80 pinned all-day holiday row
             }
         }
-        pinned.addView(allDayPills(selected));
+        boolean selInWeek=!BdCalendar.strip(selected).before(BdCalendar.strip(start))
+            &&!BdCalendar.strip(selected).after(BdCalendar.strip(end));
+        if(selInWeek) pinned.addView(allDayPills(selected));
         addTimeline(hourGrid(selected,start)); // v4.80 inner scroll only, Week grid
     }
     void renderDay(){
@@ -1204,8 +1235,8 @@ public class CalendarActivity extends Activity{
             banner.setPadding(dp(12),dp(10),dp(12),dp(10));
             View bar=new View(this);
             boolean regD=regional(hol,selected);
-            int holColD=regD?0xFF9A7B7B:CORAL; // regional muted
-            bar.setBackgroundColor(regD?0xFF9A6A6A:CORAL);
+            int holColD=CORAL; // regional coral in Day (muting is Year-only)
+            bar.setBackgroundColor(CORAL);
             bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(34)));
             banner.addView(bar);
             TextView ht=tv(holName(hol),14,holColD,3);
@@ -1269,7 +1300,6 @@ public class CalendarActivity extends Activity{
             LinearLayout pillRow=row();
             pillRow.setBackground(bg(SHEET,BORDER2,14));
             pillRow.setPadding(dp(12),dp(8),dp(12),dp(8));
-            pillRow.setMinimumHeight(dp(48)); // v4.92 touch
             topMargin(pillRow,8);
             boolean imp=e.optBoolean("important")||e.optBoolean("importantDay");
             pillRow.addView(tv(imp?"\u25cf ":"\u25cb ",11,imp?CORAL:WHITE,1));
@@ -1445,21 +1475,32 @@ public class CalendarActivity extends Activity{
             boolean imp=e.optBoolean("important");
             int colW=weekStart!=null?avail/7:avail;
             int w=Math.max(dp(14),colW/Math.max(1,subCount[i])-dp(2));
-            boolean narrow=w<dp(72);
+            boolean narrow=w<dp(72); // padding only
+            // v4.90 text sizes restored: title 13sp, time 11sp,
+            // time always shown (incl. overlapping Week lanes);
+            // shrink only when a lane is truly tiny (<28dp).
+            boolean tiny=w<dp(28);
             LinearLayout block=col();
             block.setBackground(bg(PILL,imp?CORAL:BORDER,12));
             block.setPadding(narrow?dp(3):dp(10),dp(6),
                 narrow?dp(2):dp(8),dp(6));
+            int blockH=Math.max(dp(48),dp((en-s)*hourH/60f));
             TextView t=tv((imp?"\u25cf ":"")+e.optString("title","Event"),
-                narrow?10:13,imp?CORAL:WHITE,2);
-            t.setEllipsize(TextUtils.TruncateAt.END); t.setMaxLines(2);
+                tiny?10:13,imp?CORAL:WHITE,2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            // 1 title line in a short block so the time line
+            // below is never clipped out of the 48dp minimum
+            t.setMaxLines(blockH>=dp(64)?2:1);
             t.setIncludeFontPadding(false);
             block.addView(t);
-            if(!narrow||subCount[i]==1)
-                block.addView(tv(timeLabel(s)+" – "+timeLabel(en),
-                    narrow?8:11,SECOND,1));
+            TextView tm=tv(timeLabel(s)+" – "+timeLabel(en),
+                tiny?8:11,SECOND,1);
+            tm.setSingleLine(true);
+            tm.setEllipsize(TextUtils.TruncateAt.END);
+            tm.setIncludeFontPadding(false);
+            block.addView(tm);
             FrameLayout.LayoutParams bl=new FrameLayout.LayoutParams(w,
-                Math.max(dp(48),dp((en-s)*hourH/60f))); // v4.92 >=48dp touch
+                blockH); // >=48dp touch height kept
             bl.leftMargin=dp(labelW)+dayCol[i]*colW
                 +subLane[i]*(colW/Math.max(1,subCount[i]));
             bl.topMargin=dp(8+s*hourH/60f);
@@ -1556,7 +1597,7 @@ public class CalendarActivity extends Activity{
             TextView o=tv(options[i]+(i==selectedIdx?"   \u2713":""),15,
                 i==selectedIdx?0xFFF2F2F2:0xFFBDBDBD,i==selectedIdx?3:2); // v4.81 selected check
             o.setPadding(dp(4),dp(14),dp(4),dp(14));
-            o.setMinHeight(dp(48)); o.setGravity(Gravity.CENTER_VERTICAL); // v4.92 touch
+            o.setGravity(Gravity.CENTER_VERTICAL);
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ d.dismiss(); pick.pick(idx); }});
             box.addView(o);
@@ -1576,11 +1617,9 @@ public class CalendarActivity extends Activity{
         LinearLayout r=row(); topMargin(r,18);
         TextView cancel=tv("Cancel",14,SECOND,2); cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0,dp(12),0,dp(12));
-        cancel.setMinHeight(dp(48)); // v4.92 touch
         cancel.setBackground(bg(SHEET,BORDER,16));
         TextView act=tv(action,14,CORAL,3); act.setGravity(Gravity.CENTER);
         act.setPadding(0,dp(12),0,dp(12));
-        act.setMinHeight(dp(48)); // v4.92 touch
         act.setBackground(bg(SHEET,CORAL,16));
         final Dialog d=sheetDialog(box,false);
         cancel.setOnClickListener(new View.OnClickListener(){
@@ -1648,7 +1687,6 @@ public class CalendarActivity extends Activity{
     }
     LinearLayout formRow(String label,View right){
         LinearLayout r=row(); r.setPadding(dp(16),dp(13),dp(16),dp(13));
-        r.setMinimumHeight(dp(48)); // v4.92 touch
         r.addView(tv(label,14,WHITE,2),new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT,1));
         if(right!=null) r.addView(right);
@@ -1826,9 +1864,8 @@ public class CalendarActivity extends Activity{
     View searchRow(String title,Calendar day,boolean holiday,
             String badge,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(11),dp(4),dp(11));
-        r.setMinimumHeight(dp(48)); // v4.92 touch
         View bar=new View(this);
-        bar.setBackgroundColor("Regional".equals(badge)?0xFF8A5F5F:(holiday?CORAL:WHITE)); // v4.84 Regional badge, bar softer than nationwide
+        bar.setBackgroundColor(holiday?CORAL:WHITE); // Regional badge keeps its label; bar coral like Month/agenda/Day/Week
         bar.setLayoutParams(new LinearLayout.LayoutParams(dp(3),dp(36)));
         r.addView(bar);
         LinearLayout c=col(); c.setPadding(dp(12),0,0,0);
@@ -2002,7 +2039,6 @@ public class CalendarActivity extends Activity{
     }
     View optionRow(String title,String sub,View.OnClickListener cl){
         LinearLayout r=row(); r.setPadding(dp(4),dp(10),dp(4),dp(10));
-        r.setMinimumHeight(dp(48)); // v4.92 touch
         LinearLayout c=col();
         c.addView(tv(title,14,WHITE,2));
         if(sub!=null) c.addView(tv(sub,11,SECOND,1));
@@ -2132,11 +2168,9 @@ public class CalendarActivity extends Activity{
         LinearLayout r=row(); topMargin(r,16);
         TextView cancel=tv("Cancel",14,SECOND,2); cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(0,dp(12),0,dp(12));
-        cancel.setMinHeight(dp(48)); // v4.92 touch
         cancel.setBackground(bg(SHEET,BORDER,16));
         TextView act=tv("Restore",14,WHITE,3); act.setGravity(Gravity.CENTER);
         act.setPadding(0,dp(12),0,dp(12));
-        act.setMinHeight(dp(48)); // v4.92 touch
         act.setBackground(bg(PILL,WHITE,16));
         final Dialog d=sheetDialog(box,false);
         cancel.setOnClickListener(new View.OnClickListener(){
@@ -2710,7 +2744,6 @@ public class CalendarActivity extends Activity{
         topMargin(cols,10); box.addView(cols);
         TextView doneBtn=tv("Done",15,WHITE,3); doneBtn.setGravity(Gravity.CENTER);
         doneBtn.setPadding(0,dp(13),0,dp(13));
-        doneBtn.setMinHeight(dp(48)); // v4.92 touch
         doneBtn.setBackground(bg(PILL,WHITE,16));
         topMargin(doneBtn,14); box.addView(doneBtn);
         final Dialog d=sheetDialog(box,false);

@@ -369,6 +369,15 @@ function optionalBudgetOk(reserve) {
   return subreqUsedInRun() + (reserve || 0) <
     SUBREQ_OPTIONAL_BUDGET;
 }
+// Route/lightning are safety work, not optional decoration:
+// they may spend past the optional line, but must leave room
+// for the mandatory tail (dedupe reads, pending store, push,
+// baseline/dedupe writes, lastrun) inside the ~50 cap.
+const SUBREQ_PRIORITY_BUDGET = 42;
+function priorityBudgetOk(reserve) {
+  return subreqUsedInRun() + (reserve || 0) <
+    SUBREQ_PRIORITY_BUDGET;
+}
 export default {
   async scheduled(event, env, ctx) {
     ENV = env;
@@ -673,6 +682,11 @@ async function health(req, env) {
     syncAgeSec: sy && sy.at
       ? Math.round((Date.now() - sy.at) / 1000) : null,
     sources: (last && last.sources) || null,
+    degraded: last && last.sources
+      ? Object.entries(last.sources)
+          .filter(([, v]) => typeof v === "string" &&
+            v.startsWith("degraded:"))
+          .map(([k, v]) => k + "=" + v) : [],
     bmdCap: bmd ? { lastPollAgeSec: bmd.lastPollAt
         ? Math.round((Date.now() - bmd.lastPollAt) / 1000) : null,
       fails: bmd.fails || 0, lastAlertAt: bmd.lastAlertAt || null,
@@ -918,11 +932,21 @@ function syncLatLonPure(sync, envLat, envLon) {
   return { lat: validLatLon(dLa, dLo) ? dLa : DEFAULT_LAT,
     lon: validLatLon(dLa, dLo) ? dLo : DEFAULT_LON, synced: false };
 }
+const TOKEN_DEAD_TTL_MS = 7 * 24 * 3600 * 1000;
+function tokenDeadActive(sync, nowMs) {
+  if (!sync || !sync.tokenDeadHash) return false;
+  const at = Number(sync.tokenDeadAt) || 0;
+  // Marker expires after 7 days: a config fix / token that
+  // FCM wrongly called dead must not park delivery forever.
+  // A changed DEVICE_TOKEN (different hash) resumes at once;
+  // if the same token is still dead, the next send re-marks.
+  return !at || (nowMs || Date.now()) - at < TOKEN_DEAD_TTL_MS;
+}
 function syncToken(env, sync) {
   if (sync && sync.token) return sync.token;
   const fb = env && env.DEVICE_TOKEN;
   if (!fb) return null;
-  if (sync && sync.tokenDeadHash &&
+  if (tokenDeadActive(sync) &&
       tokenHashPure(fb) === sync.tokenDeadHash) return null;
   return fb;
 }
@@ -1953,11 +1977,12 @@ async function sync(req, env) {
   let syncVersion = null;
   if (syncVersionRaw !== undefined) {
     syncVersion = num(syncVersionRaw);
-    if (syncVersion == null || syncVersion < 0 ||
-        syncVersion > now + 5 * 60 * 1000)
+    if (syncVersion == null || syncVersion < 0)
       return json({ ok: false, accepted: false,
         error: "bad sync version" }, 400);
-    syncVersion = Math.round(syncVersion);
+    // Clock skew >5min must not break sync: clamp a future
+    // version to server now instead of rejecting the sync.
+    syncVersion = Math.min(now, Math.round(syncVersion));
   }
   // Places: present-but-invalid is rejected, not silently
   // dropped (a dropped saved place looks like a successful sync
@@ -2046,7 +2071,7 @@ async function sync(req, env) {
       // whenever the resulting token was null, so the
       // DEVICE_TOKEN fallback resurrected the dead token
       // on the very next send.
-      const tokenDead = !!(prev.tokenDeadHash &&
+      const tokenDead = !!(tokenDeadActive(prev, now) &&
         (!token || tokenHashPure(token) === prev.tokenDeadHash));
       if (tokenDead) token = null;
       const route = routeGiven ? routeGivenValue
@@ -2627,29 +2652,32 @@ async function runCheck(env, fast) {
   if (sync && sync.route && !routeExpired(sync, now) &&
       (!fast || (sync.departure > now &&
         sync.departure - now <= 3 * 3600 * 1000))) {
-    // Budget gate (route = up to 2 points x ledger+fetch):
-    // defer to the next check rather than starve the
-    // mandatory alert tail; dedupe is not burned.
-    if (optionalBudgetOk(4)) {
+    // Priority budget (route = up to 2 points x ledger+fetch):
+    // safety work spends past the optional line, reserving
+    // only the mandatory alert tail. A skip is degraded and
+    // visible in authed /health sources, never silent.
+    if (priorityBudgetOk(4)) {
       const ra = await routeAlerts(sync, now, prevRaw).catch(() => []);
       alerts.push(...ra);
-    } else sources.route = "skipped-budget";
+      sources.route = "ok";
+    } else sources.route = "degraded:skipped-budget";
   }
 
   // Real lightning within 15 km (Xweather, risk-gated, capped).
   if (env.XWEATHER_CLIENT_ID && env.XWEATHER_CLIENT_SECRET) {
     const risk = lightningRiskLevel(code, thunderNext, nowRaining,
       rainProbNext, minutelyProbNext, gustNext);
-    // Budget gate: lightningAlert spends ~10 ops (status/day/
-    // ledger claims + fetch). Emergency risk keeps a lower
-    // reserve; routine risk defers to the next check.
-    const la = risk > 0 && !optionalBudgetOk(risk >= 2 ? 2 : 6)
+    // Priority budget: lightningAlert spends ~10 ops (status/
+    // day/ledger claims + fetch). It is safety work, so it
+    // spends past the optional line; only the mandatory tail
+    // reserve can defer it, and that skip reads degraded.
+    const la = risk > 0 && !priorityBudgetOk(risk >= 2 ? 2 : 6)
       ? null
       : await lightningAlert(env, lat, lon, risk, now).catch(() => null);
     sources.xweather = risk > 0
       ? (la ? "alert"
-        : !optionalBudgetOk(risk >= 2 ? 2 : 6)
-          ? "skipped-budget" : "polled/none")
+        : !priorityBudgetOk(risk >= 2 ? 2 : 6)
+          ? "degraded:skipped-budget" : "polled/none")
       : "gated";
     if (la) alerts.push(la);
   }
@@ -2770,7 +2798,7 @@ async function runCheck(env, fast) {
         .catch(() => {});
     } else {
       // No token yet: still pending, app open after sync flushes.
-      // delivered stays false: burn below needs keptPending.
+      // delivered stays false: burn below needs both legs.
       delivered = false;
       sources.push = "pending-no-token";
       await recordDelivery(alertId, { eventId, keys, place: bundlePlace,
@@ -2784,13 +2812,14 @@ async function runCheck(env, fast) {
   // failed push does not burn the alert. Batched with the riskmode
   // write into one D1 batch (Bug5).
   const endWrites = [];
-  // Burn baseline/dedupe when EITHER guarantee holds: the
-  // pending row is kept (app-open flush + repush cover a
-  // failed push) OR FCM accepted (push in flight even if
-  // the pending row evicted itself at cap). Requiring both
-  // re-fired the same alert next check in either case.
-  // Both failed = do not burn, retry next check.
-  if (delivered || keptPending) {
+  // Burn baseline/dedupe only when BOTH guarantees hold:
+  // FCM accepted AND the pending row is kept (app-open flush
+  // + repush). Burning on either alone lost the alert when
+  // the other leg had failed (push accepted but pending
+  // evicted + phone frozen; pending kept but push failed and
+  // repush capped). Not burned = retry next check; pending
+  // eventId dedupe prevents a duplicate row.
+  if (delivered && keptPending) {
     endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: fresh.some(a => a.key === "route_departure")
@@ -3006,13 +3035,13 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
         sentAt: Date.now(), fcmOk: delivered }).catch(() => {});
     } else {
-      delivered = false; // burn needs keptPending (as primary)
+      delivered = false; // burn needs both legs (as primary)
       await recordDelivery(alertId, { eventId, keys, place: p.name,
         placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
         sentAt: null, fcmOk: false, noToken: true }).catch(() => {});
     }
   }
-  if (delivered || keptPending) {
+  if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: prevRaw ? prevRaw.departAlertFor || 0 : 0,
@@ -3945,13 +3974,13 @@ async function ledgerAllow(name, emergency) {
         return { abort: true, result: false };
       if (q.essential && pct >= QUOTA_RESERVE && !emergency)
         return { abort: true, result: false };
-      // Pace-aware reserve gate: non-emergency calls pause when
-      // the pace projects over the cap (>=50% spent and pace
-      // >105% of period pace), so the last-20% emergency
-      // reserve is still there late in the period instead of
-      // being burned by routine calls early.
-      if (!emergency && pct >= 0.5 && frac > 0.1
-          && pct / frac > 1.05) return { abort: true, result: false };
+      // Pace-aware reserve gate: non-emergency calls pause
+      // only when genuinely ahead of pace (>=70% spent and
+      // pace >120% of period pace), so routine essential
+      // calls are not starved mid-period while the emergency
+      // reserve still survives to late period.
+      if (!emergency && pct >= 0.7 && frac > 0.1
+          && pct / frac > 1.2) return { abort: true, result: false };
       // v4.19: emergency beyond the reserve is pace-capped so
       // Rainbow/Xweather emergency fetching cannot exhaust the
       // period early. Hard cap above still applies; sev3 within
@@ -4731,10 +4760,39 @@ function addDaysKey(dateKey, days) {
   return new Date(Date.UTC(y, m - 1, d + days))
     .toISOString().slice(0, 10);
 }
+// Phone/server caps are ONE contract (phone syncEventCountOk
+// = 5000, title 300, location/note 2000): a smaller server
+// cap made every sync 413 forever once the phone passed it.
+const CAL_MAX_EVENTS = 5000;
+const CAL_MAX_BODY = 2 * 1024 * 1024;
+// Canonical event for merge compare: volatile/derived fields
+// (createdAt, modifiedAt, alarmCode, derived date) excluded,
+// so a server-added createdAt or a re-derived date can never
+// look like a user edit and sync always converges.
+function canonicalCalendarEvent(e) {
+  const c = { ...e };
+  delete c.createdAt; delete c.modifiedAt;
+  delete c.alarmCode; delete c.date;
+  return JSON.stringify(c, Object.keys(c).sort());
+}
+function calTextLen(e) {
+  return String(e.title || "").length +
+    String(e.location || "").length +
+    String(e.note || "").length;
+}
+// Tie-break at equal modifiedAt: the fuller text wins first
+// (a truncated copy must never beat the full one), then the
+// canonical string for determinism.
+function calEventBeats(a, b) {
+  if (calTextLen(a) !== calTextLen(b))
+    return calTextLen(a) > calTextLen(b);
+  return canonicalCalendarEvent(a) > canonicalCalendarEvent(b);
+}
 function cleanCalendarEvents(raw) {
   if (!Array.isArray(raw)) return null;
+  const nowMs = Date.now();
   const out = [], seenIds = new Map();
-  for (const e of raw.slice(0, 1000)) {
+  for (const e of raw.slice(0, CAL_MAX_EVENTS)) {
     if (!e || typeof e !== "object") continue;
     const id = Math.round(num(e.id) || 0);
     const date = Math.round(num(e.date) || 0);
@@ -4754,11 +4812,11 @@ function cleanCalendarEvents(raw) {
       : dateKeyInTz(date, "Asia/Dhaka");
     const cleaned = { id, date: zonedToUtc(dateKey, 0, tz),
       dateKey, tz,
-      title: String(e.title || "Event").slice(0, 120),
+      title: String(e.title || "Event").slice(0, 300),
       startMin, endMin, allDay,
       important: !!e.important || !!e.importantDay,
       importantDay: !!e.importantDay,
-      location: String(e.location || "").slice(0, 300),
+      location: String(e.location || "").slice(0, 2000),
       birthYear: Math.min(2100, Math.max(0, Math.round(num(e.birthYear) || 0))),
       // v4.92 clamp future modifiedAt: an unclamped future
       // value would win every merge forever (undeletable).
@@ -4766,10 +4824,23 @@ function cleanCalendarEvents(raw) {
         Math.max(0, Math.round(num(e.modifiedAt) || 0))),
       reminderMin: Math.min(10080, Math.max(-1, Math.round(num(e.reminderMin) ?? -1))),
       repeat: Math.min(4, Math.max(0, Math.round(num(e.repeat) || 0))),
-      note: String(e.note || "").slice(0, 300) };
+      note: String(e.note || "").slice(0, 2000),
+      // createdAt preserved (reminder must not fire for a
+      // time before the event existed; a restore keeps its
+      // old createdAt so nothing bursts). Future clamps to
+      // now (clock skew), missing falls back to modifiedAt.
+      createdAt: Math.min(nowMs, Math.max(0,
+        Math.round(num(e.createdAt) || 0))) ||
+        Math.min(nowMs, Math.max(0,
+          Math.round(num(e.modifiedAt) || 0))) };
     const prev = seenIds.get(id);
-    if (!prev || cleaned.modifiedAt >= prev.modifiedAt)
-      seenIds.set(id, cleaned); // duplicate id: newest wins
+    if (!prev || cleaned.modifiedAt > prev.modifiedAt ||
+        (cleaned.modifiedAt === prev.modifiedAt &&
+          calEventBeats(cleaned, prev)))
+      seenIds.set(id, cleaned); // duplicate id: newest/fullest wins
+    else if (prev && cleaned.createdAt &&
+        (!prev.createdAt || cleaned.createdAt < prev.createdAt))
+      prev.createdAt = cleaned.createdAt; // earliest creation kept
   }
   return [...seenIds.values()];
 }
@@ -4777,17 +4848,18 @@ function cleanTombstones(raw) {
   if (raw == null) return null; // legacy client: no tombstone field
   if (!Array.isArray(raw)) return null;
   const now = Date.now(), byId = new Map();
-  for (const t of raw.slice(0, 2000)) {
+  for (const t of raw.slice(0, CAL_MAX_EVENTS * 2)) {
     if (!t || typeof t !== "object") continue;
     const id = Math.round(num(t.id) || 0);
     let at = Math.round(num(t.deletedAt) || 0);
     if (!id || !at) continue;
-    if (at > now + 5 * 60000) at = now;
+    if (at > now) at = now; // future clock skew clamps
     if (at < now - 365 * 86400000) continue;
     if (!byId.has(id) || at > byId.get(id)) byId.set(id, at);
   }
   return [...byId.entries()]
-    .sort((a, b) => b[1] - a[1]).slice(0, 1000)
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(0, CAL_MAX_EVENTS)
     .map(([id, deletedAt]) => ({ id, deletedAt }))
     .sort((a, b) => a.id - b.id);
 }
@@ -4802,10 +4874,18 @@ function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
   for (const [set, at] of sets) {
     for (const e of set || []) {
       const v = e.modifiedAt > 0 ? e.modifiedAt : (at || 0);
-      if (!byId.has(e.id) || v > ver.get(e.id) ||
-          (v === ver.get(e.id) &&
-            JSON.stringify(e) > JSON.stringify(byId.get(e.id)))) {
-        byId.set(e.id, e); ver.set(e.id, v);
+      const curEv = byId.get(e.id);
+      if (!curEv || v > ver.get(e.id) ||
+          (v === ver.get(e.id) && calEventBeats(e, curEv))) {
+        const keepCreated = curEv && curEv.createdAt &&
+          (!e.createdAt || curEv.createdAt < e.createdAt)
+          ? curEv.createdAt : e.createdAt;
+        byId.set(e.id, keepCreated && keepCreated !== e.createdAt
+          ? { ...e, createdAt: keepCreated } : e);
+        ver.set(e.id, v);
+      } else if (curEv && e.createdAt &&
+          (!curEv.createdAt || e.createdAt < curEv.createdAt)) {
+        byId.set(e.id, { ...curEv, createdAt: e.createdAt });
       }
     }
   }
@@ -4816,10 +4896,24 @@ function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
     if (del) tombs.delete(id); // edited/restored after delete
     events.push(e);
   }
+  // Merged set over cap: trim deterministically (newest
+  // modifiedAt, then id) instead of 413-deadlocking every
+  // future sync. Same rule both sides, so it converges.
+  let keptEvents = events;
+  if (events.length > CAL_MAX_EVENTS) {
+    keptEvents = [...events]
+      .sort((x, y) => (y.modifiedAt || 0) - (x.modifiedAt || 0) ||
+        x.id - y.id)
+      .slice(0, CAL_MAX_EVENTS)
+      .sort((x, y) => x.id - y.id);
+  }
   const tombstones = [...tombs.entries()]
     .map(([id, deletedAt]) => ({ id, deletedAt }))
+    .sort((a, b) => b.deletedAt - a.deletedAt || a.id - b.id)
+    .slice(0, CAL_MAX_EVENTS)
     .sort((a, b) => a.id - b.id);
-  return { events, tombstones, updatedAt: Math.max(aAt || 0, bAt || 0) };
+  return { events: keptEvents, tombstones,
+    updatedAt: Math.max(aAt || 0, bAt || 0) };
 }
 async function calendarSync(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
@@ -4828,17 +4922,19 @@ async function calendarSync(req, env) {
   let body;
   try {
     const text = await req.text();
-    if (text.length > 262144) return json({ ok: false, error: "too large" }, 413);
+    if (text.length > CAL_MAX_BODY) return json({ ok: false, error: "too large" }, 413);
     body = JSON.parse(text);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  // Over-cap input is rejected, never silently truncated by
-  // cleanCalendarEvents' slice(0,1000): truncation stored a
-  // partial set and the client believed the rest synced.
-  if (Array.isArray(body.events) && body.events.length > 1000)
+  // Over-cap input is rejected, never silently truncated:
+  // truncation stored a partial set and the client believed
+  // the rest synced. Cap matches the phone (5000); the phone
+  // chunks large sets, so this only fires on real excess.
+  if (Array.isArray(body.events) &&
+      body.events.length > CAL_MAX_EVENTS)
     return json({ ok: false, accepted: false,
-      error: "too many events (max 1000)" }, 413);
+      error: "too many events (max 5000)" }, 413);
   const events = cleanCalendarEvents(body.events);
   if (!events)
     return json({ ok: false, accepted: false,
@@ -4847,12 +4943,11 @@ async function calendarSync(req, env) {
   if (body.tombstones != null && !clientTombstones)
     return json({ ok: false, accepted: false,
       error: "bad tombstones" }, 400);
-  const clientUpdatedAt = Math.round(num(body.updatedAt) || 0);
-  // A future updatedAt would poison last-write-wins forever:
-  // every real sync after it would look stale and be dropped.
-  if (clientUpdatedAt > Date.now() + 5 * 60 * 1000)
-    return json({ ok: false, accepted: false,
-      error: "updatedAt in future" }, 400);
+  // Clock skew: clamp a future updatedAt to server now
+  // instead of rejecting (a phone clock >5min fast broke
+  // every sync); clamped value cannot poison merges.
+  const clientUpdatedAt = Math.min(Date.now(),
+    Math.max(0, Math.round(num(body.updatedAt) || 0)));
   // Atomic version guard (casKv): the compare against the
   // stored updatedAt and the write are one conditional update,
   // so concurrent syncs cannot both pass the check and let the
@@ -4882,7 +4977,8 @@ async function calendarSync(req, env) {
             stale: true, rec: stored } };
         if (clientUpdatedAt === (stored.updatedAt || 0) &&
             stored.events &&
-            JSON.stringify(storedEvents) !== JSON.stringify(events))
+            storedEvents.map(canonicalCalendarEvent).join("|") !==
+              events.map(canonicalCalendarEvent).join("|"))
           return { abort: true, result: { accepted: false,
             stale: true, conflict: true, rec: stored } };
         // v4.92 legacy set still honours stored tombstones,
@@ -4898,10 +4994,6 @@ async function calendarSync(req, env) {
           clientUpdatedAt, [], [], 0);
         merged.updatedAt = clientUpdatedAt;
       }
-      if (merged.events.length > 1000 ||
-          merged.tombstones.length > 1000)
-        return { abort: true, result: { accepted: false,
-          tooMany: true, rec: stored } };
       const rec = { events: merged.events,
         tombstones: merged.tombstones,
         updatedAt: merged.updatedAt,
@@ -4916,10 +5008,7 @@ async function calendarSync(req, env) {
   if (saved.conflict)
     return json({ ok: false, accepted: false,
       error: "calendar conflict, retry" }, 409);
-  const { accepted, stale, conflict, tooMany, rec } = saved.result;
-  if (tooMany)
-    return json({ ok: false, accepted: false,
-      error: "too many events (max 1000)" }, 413);
+  const { accepted, stale, conflict, rec } = saved.result;
   if (accepted) calNextCheckAt = 0;
   const extra = (await cacheGet("calendar-holidays-extra")
     .catch(() => null)) || {};
@@ -5054,7 +5143,13 @@ async function calendarTickInner(env, now) {
         if (at > now) nextDue = Math.min(nextDue, at);
         break;
       }
-      if (occ >= now - 10 * 60000 && !sent[key])
+      // createdAt guard: never fire a reminder whose time
+      // is before the event existed (new/restored event with
+      // a long reminder must not buzz instantly). Catch-up
+      // window is start+10min, same as the phone.
+      const created = e.createdAt || e.modifiedAt || 0;
+      if (occ >= now - 10 * 60000 && !sent[key] &&
+          (!created || at >= created))
         due.push({ e, start: occ, key });
       occ = calOccurrence(e, occ + 1);
     }
@@ -5062,14 +5157,15 @@ async function calendarTickInner(env, now) {
   due.sort((a, b) => a.start - b.start);
   const dhaka = new Date(now + 6 * 3600000);
   const todayKey = calDhakaDate(now);
-  // Holiday notice: due at 08:00 Dhaka, with catch-up until
-  // 20:00 if the 08:00 tick was skipped/missed (skip hint,
-  // cron gap, send failure). Per-holiday sent keys mean a
-  // partial failure retries only the unsent one.
+  // Holiday notice: due at 08:00 Dhaka, catch-up until
+  // 20:00 (no evening spam; a holiday added after 20:00 is
+  // announced next 08:00 as today/tomorrow). The check runs
+  // all window even after today's notice: a holiday ADDED
+  // late the same day (sudden govt holiday) must still be
+  // announced today. Per-holiday sent keys prevent repeats.
   let holidayDue = [];
   const dhakaHour = dhaka.getUTCHours();
-  if (dhakaHour >= 8 && dhakaHour < 20 &&
-      rec.holidaySentDay !== todayKey) {
+  if (dhakaHour >= 8 && dhakaHour < 20) {
     const extra = (await cacheGet("calendar-holidays-extra")
       .catch(() => null)) || {};
     const all = mergedHolidays(extra).holidays;
@@ -5083,7 +5179,8 @@ async function calendarTickInner(env, now) {
       name: String(all[tomorrowKey]), when: "Tomorrow" });
     holidayDue = candidates.filter(h =>
       !sent["holiday:" + h.date + ":" + h.when]);
-    if (!holidayDue.length) {
+    if (!holidayDue.length &&
+        rec.holidaySentDay !== todayKey) {
       rec.holidaySentDay = todayKey; dirty = true;
     }
   }
@@ -5611,4 +5708,6 @@ async function ensureHeartbeat(env) {
 export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   parseLightning, calOccurrence, validateBmdCap,
   fcmDeadTokenPure, tokenHashPure, syncToken, syncLatLonPure,
-  mergedHolidays, cleanCalendarEvents, zonedToUtc, validDateKey };
+  mergedHolidays, cleanCalendarEvents, zonedToUtc, validDateKey,
+  mergeCalendarSets, canonicalCalendarEvent, tokenDeadActive,
+  priorityBudgetOk };
