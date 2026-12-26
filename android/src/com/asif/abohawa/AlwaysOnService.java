@@ -202,11 +202,13 @@ public class AlwaysOnService extends Service {
         // kore bondho kahini na shunte hoy.
         try { EmergencyCoordinator.maybeRebind(ctx); }
         catch (Exception ignored) {}
-        // Automatic revival must not launch the panel even
-        // in a manual/test window; only manual/test start
-        // launches. A running manual/test service is left
-        // alone (not stopped).
-        if (!manualOrTestOpen(ctx)) stop(ctx);
+        // v5.01-A: a killed manual/test service revives via
+        // boot/net/alarm while its window is still valid
+        // (without renewing it). Automatic revival with no
+        // manual/test window stays blocked and stops.
+        if (manualOrTestOpen(ctx)) {
+            if (!isReallyOn(ctx)) launch(ctx);
+        } else stop(ctx);
     }
 
     // Pure deadline decision for tests (v3.61).

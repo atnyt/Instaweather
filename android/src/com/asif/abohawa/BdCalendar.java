@@ -956,7 +956,9 @@ public class BdCalendar{
             int at=e.lastIndexOf('@'); if(at<=0) continue;
             if(shownEntryMatches(e.substring(0,at),canon)){
                 try{ long ts=Long.parseLong(e.substring(at+1));
-                    if(now-ts<30*86400000L) return true; // 7-day reminder key must outlive the event
+                    // 30d retention (7-day reminder key must
+                    // outlive the event); future ts = corrupt.
+                    if(ts<=now&&now-ts<30*86400000L) return true;
                 }catch(Exception ignored){}
             }
         }
@@ -969,11 +971,15 @@ public class BdCalendar{
         long now=System.currentTimeMillis();
         StringBuilder sb=new StringBuilder(encShownKey(canon)+"@"+now);
         int kept=1;
+        // Prune by age (30d), cap 2000: the old 500 cap
+        // evicted still-relevant keys, and an evicted key
+        // re-fired its reminder.
         for(String e:pr.getString("shownKeys","").split(";")){
-            int at=e.lastIndexOf('@'); if(at<=0||kept>=500) continue;
+            int at=e.lastIndexOf('@'); if(at<=0||kept>=2000) continue;
             if(shownEntryMatches(e.substring(0,at),canon)) continue;
             try{ long ts=Long.parseLong(e.substring(at+1));
-                if(now-ts<30*86400000L){ sb.append(';').append(e); kept++; }
+                if(ts<=now&&now-ts<30*86400000L){
+                    sb.append(';').append(e); kept++; }
             }catch(Exception ignored){}
         }
         pr.edit().putString("shownKeys",sb.toString()).commit(); // v4.94
@@ -1105,6 +1111,12 @@ public class BdCalendar{
                     body.put("tombstones",
                         firstChunk?allTomb:new JSONArray());
                     body.put("updatedAt",updAt);
+                    // Chunked download too: merged set comes
+                    // back in id-cursor pages (see below), so
+                    // 5000 big events never exceed the 10MB
+                    // read cap. Old server ignores this and
+                    // returns the full set as before.
+                    body.put("downloadLimit",500);
                     String[] res=postCalendarChunk(auth,body);
                     if(res==null) return false;
                     if("413".equals(res[0])){
@@ -1128,16 +1140,81 @@ public class BdCalendar{
                     }
                     if(!"200".equals(res[0])) return false;
                     firstChunk=false;
-                    respText=res[1]; // last chunk = full merged set
+                    respText=res[1]; // last chunk = merged page 1
                 }
                 if(respText==null) return false;
                 JSONObject r=new JSONObject(respText);
-                if(!r.optBoolean("ok")) return false;
-                // Events array is required: a response
-                // without it is malformed, never "success".
-                if(!r.has("events")||r.isNull("events")) return false;
-                JSONArray srvEvents=r.optJSONArray("events");
-                if(srvEvents==null) return false;
+                // Chunked download: collect id-cursor pages
+                // (empty-upload pulls) until eventsNextAfterId
+                // is null/absent (absent = old server, full
+                // set in one response). Tombstones/holidays/
+                // updatedAt come from the FIRST page only.
+                // If the set changes mid-download (version/
+                // total mismatch) restart paging from page 1
+                // (bounded), never mix two snapshots.
+                JSONArray srvEvents=null;
+                for(int restart=0;;restart++){
+                    if(!r.optBoolean("ok")) return false;
+                    // Events array is required: a response
+                    // without it is malformed, never "success".
+                    if(!r.has("events")||r.isNull("events"))
+                        return false;
+                    JSONArray page=r.optJSONArray("events");
+                    if(page==null) return false;
+                    srvEvents=new JSONArray();
+                    for(int i=0;i<page.length();i++)
+                        srvEvents.put(page.opt(i));
+                    String version=r.optString("eventsVersion","");
+                    long total=r.optLong("eventsTotal",-1);
+                    JSONObject cur=r; boolean changed=false;
+                    int pages=0;
+                    while(cur.has("eventsNextAfterId")
+                            &&!cur.isNull("eventsNextAfterId")){
+                        if(++pages>64) return false; // page bound
+                        long after=cur.optLong(
+                            "eventsNextAfterId",0);
+                        if(after<=0||page.length()==0)
+                            return false;
+                        JSONObject pull=new JSONObject();
+                        pull.put("events",new JSONArray());
+                        pull.put("tombstones",new JSONArray());
+                        pull.put("updatedAt",updAt);
+                        pull.put("downloadLimit",500);
+                        pull.put("downloadAfterId",after);
+                        String[] res=postCalendarChunk(auth,pull);
+                        if(res==null||!"200".equals(res[0]))
+                            return false;
+                        JSONObject nxt=new JSONObject(res[1]);
+                        if(!nxt.optBoolean("ok")) return false;
+                        page=nxt.optJSONArray("events");
+                        if(page==null) return false;
+                        if((version.length()>0&&!version.equals(
+                                nxt.optString("eventsVersion","")))
+                                ||(total>=0&&nxt.optLong(
+                                    "eventsTotal",-1)!=total)){
+                            changed=true; break;
+                        }
+                        for(int i=0;i<page.length();i++)
+                            srvEvents.put(page.opt(i));
+                        if(!syncEventCountOk(srvEvents.length()))
+                            return false;
+                        cur=nxt;
+                    }
+                    if(!changed&&total>=0
+                            &&srvEvents.length()!=total)
+                        changed=true; // short/overlong snapshot
+                    if(!changed) break;
+                    if(restart>=2) return false;
+                    JSONObject pull=new JSONObject();
+                    pull.put("events",new JSONArray());
+                    pull.put("tombstones",new JSONArray());
+                    pull.put("updatedAt",updAt);
+                    pull.put("downloadLimit",500);
+                    String[] res=postCalendarChunk(auth,pull);
+                    if(res==null||!"200".equals(res[0]))
+                        return false;
+                    r=new JSONObject(res[1]); // fresh page 1
+                }
                 if(!sanitizeServerEvents(srvEvents)) return false;
                 JSONArray srvTomb=null;
                 if(r.has("tombstones")&&!r.isNull("tombstones")){
@@ -1564,6 +1641,12 @@ public class BdCalendar{
                 ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
                     .putString("events",a.toString()).commit();
             int catchUps=0;
+            // Important overflow: capped like the rest, but
+            // NOT summary-marked shown — the next reschedule
+            // (first catch-up alarm firing) arms them for
+            // real, so the burst spreads over ticks.
+            java.util.ArrayList<String> overflowImportant=
+                new java.util.ArrayList<>();
             java.util.ArrayList<String> overflowKeys=
                 new java.util.ArrayList<>();
             java.util.ArrayList<String> overflowTitles=
@@ -1608,12 +1691,20 @@ public class BdCalendar{
                     if(!wasShown(ctx,occKey)&&at>=created){
                         boolean important=e.optBoolean("important")
                             ||e.optBoolean("importantDay");
-                        if(!important&&catchUps>=5){
-                            // Cap the burst: overflow goes in
-                            // one summary below, not N alarms.
-                            overflowKeys.add(occKey);
-                            overflowTitles.add(
-                                e.optString("title","Event"));
+                        // Burst cap per reschedule: 5 normal,
+                        // 10 total incl. important (important
+                        // used to bypass the cap entirely).
+                        if(catchUps>=10
+                                ||(!important&&catchUps>=5)){
+                            if(important){
+                                overflowImportant.add(occKey);
+                            }else{
+                                // Overflow goes in one summary
+                                // below, not N alarms.
+                                overflowKeys.add(occKey);
+                                overflowTitles.add(
+                                    e.optString("title","Event"));
+                            }
                             skip=true; break;
                         }
                         // Stagger 1/sec so missed reminders

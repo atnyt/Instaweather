@@ -936,11 +936,17 @@ const TOKEN_DEAD_TTL_MS = 7 * 24 * 3600 * 1000;
 function tokenDeadActive(sync, nowMs) {
   if (!sync || !sync.tokenDeadHash) return false;
   const at = Number(sync.tokenDeadAt) || 0;
+  const now = nowMs || Date.now();
   // Marker expires after 7 days: a config fix / token that
   // FCM wrongly called dead must not park delivery forever.
   // A changed DEVICE_TOKEN (different hash) resumes at once;
   // if the same token is still dead, the next send re-marks.
-  return !at || (nowMs || Date.now()) - at < TOKEN_DEAD_TTL_MS;
+  // A missing/non-finite/future timestamp is corrupt (legacy
+  // marker, clock skew): treat it as expired so one retry
+  // happens and re-marks with a sane time, instead of the
+  // old "!at" rule parking delivery forever.
+  if (!Number.isFinite(at) || at <= 0 || at > now) return false;
+  return now - at < TOKEN_DEAD_TTL_MS;
 }
 function syncToken(env, sync) {
   if (sync && sync.token) return sync.token;
@@ -2657,9 +2663,17 @@ async function runCheck(env, fast) {
     // only the mandatory alert tail. A skip is degraded and
     // visible in authed /health sources, never silent.
     if (priorityBudgetOk(4)) {
-      const ra = await routeAlerts(sync, now, prevRaw).catch(() => []);
-      alerts.push(...ra);
-      sources.route = "ok";
+      const ra = await routeAlerts(sync, now, prevRaw)
+        .catch(() => null);
+      if (ra) {
+        alerts.push(...ra.alerts);
+        // Both route points failing is degraded, never "ok":
+        // no route weather was actually checked.
+        sources.route = ra.okPoints === 0
+          ? "degraded:route-fetch-failed"
+          : ra.okPoints < ra.totalPoints
+            ? "degraded:route-partial" : "ok";
+      } else sources.route = "degraded:route-error";
     } else sources.route = "degraded:skipped-budget";
   }
 
@@ -2673,13 +2687,19 @@ async function runCheck(env, fast) {
     // reserve can defer it, and that skip reads degraded.
     const la = risk > 0 && !priorityBudgetOk(risk >= 2 ? 2 : 6)
       ? null
-      : await lightningAlert(env, lat, lon, risk, now).catch(() => null);
+      : await lightningAlert(env, lat, lon, risk, now)
+          .catch(() => ({ alert: null,
+            status: "degraded:lightning-error" }));
+    // Truthful status: a blocked/capped/failed poll is
+    // degraded, never "polled/none" (that means a real poll
+    // answered and found no strike).
     sources.xweather = risk > 0
-      ? (la ? "alert"
+      ? (la && la.alert ? "alert"
         : !priorityBudgetOk(risk >= 2 ? 2 : 6)
-          ? "degraded:skipped-budget" : "polled/none")
+          ? "degraded:skipped-budget"
+          : (la && la.status) || "degraded:lightning-error")
       : "gated";
-    if (la) alerts.push(la);
+    if (la && la.alert) alerts.push(la.alert);
   }
 
   if (isThunder(code))
@@ -3168,6 +3188,7 @@ async function routeAlerts(sync, now, prev) {
   const departAt = sync.departure || 0;
   const departWindow = departAt > now && departAt - now <= 3 * 3600 * 1000;
   let emerg = null, emergSev = 0, departWhy = null, departSev = 0;
+  let okPoints = 0;
   for (const [pLat, pLon] of pts) {
     const u = "https://api.open-meteo.com/v1/forecast?latitude=" + pLat +
       "&longitude=" + pLon +
@@ -3177,6 +3198,7 @@ async function routeAlerts(sync, now, prev) {
     await ledgerCount("openmeteo", 1).catch(() => 0);
     const root = await fetchJson(u).catch(() => null);
     if (!root || !root.current) continue;
+    okPoints++;
     const cur = root.current, h = root.hourly || {};
     const c = cur.weather_code ?? 3;
     let g = cur.wind_gusts_10m || 0;
@@ -3232,7 +3254,10 @@ async function routeAlerts(sync, now, prev) {
       sev: Math.min(3, Math.max(1, departSev)), text: departWhy });
   if (emerg) out.push({ key: "route_emergency",
     sev: Math.min(3, Math.max(1, emergSev)), text: emerg });
-  return out;
+  // okPoints/totalPoints let the caller report degraded
+  // when some/all route fetches failed (empty alerts alone
+  // used to read as a healthy "ok" check).
+  return { alerts: out, okPoints, totalPoints: pts.length };
 }
 
 // ---------------- sources ----------------
@@ -3608,15 +3633,21 @@ function lightningRiskLevel(code, thunderNext, nowRaining, rainProbNext, minutel
   return 0;
 }
 
+// Returns {alert, status}: status is truthful for /health
+// sources — "polled/none" only when a real poll answered
+// with no strike; blocked/capped/failed polls are degraded.
 async function lightningAlert(env, lat, lon, risk, now) {
-  if (risk <= 0) return null;
+  const none = status => ({ alert: null, status });
+  if (risk <= 0) return none("gated");
   const month = new Date(now).toISOString().slice(0, 7);
   const status = await cacheGet("xwstatus/" + month);
   if (status && (status.kind === "401" || status.kind === "429") &&
-      now - (status.at || 0) < 24 * 3600 * 1000) return null;
+      now - (status.at || 0) < 24 * 3600 * 1000)
+    return none("degraded:blocked-" + status.kind);
   const last = await cacheGet("xwlast");
   const interval = risk >= 2 ? 3 * 60 * 1000 : 5 * 60 * 1000;
-  if (last && now - last.at < interval) return null;
+  if (last && now - last.at < interval)
+    return none("throttled:recent-poll");
   // Daily cap: 30/day; emergency (risk 2) may use 60/day only
   // while monthly use is below 70% of the 900 cap.
   const dayKey = "xwday/" + new Date(now).toISOString().slice(0, 10);
@@ -3627,9 +3658,10 @@ async function lightningAlert(env, lat, lon, risk, now) {
   const monthUsed = await ledgerUsed("xweather")
     .catch(() => QUOTA.xweather.cap);
   const dayCap = (risk >= 2 && monthUsed < QUOTA.xweather.cap * 0.7) ? 60 : 30;
-  if (dayUsed >= dayCap) return null;
+  if (dayUsed >= dayCap) return none("degraded:daily-cap");
   // Ledger first: a failed poll still costs accesses.
-  if (!(await ledgerAllow("xweather", risk >= 2))) return null;
+  if (!(await ledgerAllow("xweather", risk >= 2)))
+    return none("degraded:quota-cap");
   // Atomic daily-cap claim: a concurrent run that filled the
   // cap after our read above stops this poll (the one ledger
   // count already spent is the conservative cost of the race).
@@ -3639,7 +3671,8 @@ async function lightningAlert(env, lat, lon, risk, now) {
       ? { value: { n: n + 1 }, result: true }
       : { abort: true, result: false };
   }, 3 * 24 * 3600).catch(() => null);
-  if (!dayClaim || !dayClaim.result) return null;
+  if (!dayClaim || !dayClaim.result)
+    return none("degraded:daily-cap");
   await cachePut("xwlast", { at: now }, 3600);
   const u = "https://data.api.xweather.com/lightning/closest?p=" + lat + "," + lon +
     "&radius=15km&limit=10&format=json&client_id=" +
@@ -3653,16 +3686,21 @@ async function lightningAlert(env, lat, lon, risk, now) {
       await cachePut("xwstatus/" + month, { kind: "401", at: now }, 40 * 24 * 3600);
     else if (m.includes("429"))
       await cachePut("xwstatus/" + month, { kind: "429", at: now }, 40 * 24 * 3600);
-    return null;
+    return none(m.includes("401") || m.includes("403")
+      ? "degraded:blocked-401"
+      : m.includes("429") ? "degraded:blocked-429"
+      : "degraded:fetch-failed");
   }
   const kind = lightningErrorKind(body);
   if (kind === "401" || kind === "429") {
     await cachePut("xwstatus/" + month, { kind, at: now }, 40 * 24 * 3600);
-    return null;
+    return none("degraded:blocked-" + kind);
   }
+  if (kind !== "ok") return none("degraded:fetch-failed");
   const hit = parseLightning(body, now);
-  if (!hit) return null;
-  return { key: "lightning", sev: 3, text: lightningText(hit) };
+  if (!hit) return none("polled/none");
+  return { alert: { key: "lightning", sev: 3,
+    text: lightningText(hit) }, status: "alert" };
 }
 
 function lightningErrorKind(root) {
@@ -4915,6 +4953,107 @@ function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
   return { events: keptEvents, tombstones,
     updatedAt: Math.max(aAt || 0, bAt || 0) };
 }
+// Chunked download page (pure): events are id-sorted by
+// mergeCalendarSets, so the cursor is the last id returned.
+// A page is bounded by count AND approximate JSON bytes, so
+// 5000 max-size events (~22MB merged) download in ~1.2MB
+// pages under the phone's 10MB read cap instead of failing
+// every sync. nextAfterId is null on the last page.
+const CAL_DOWNLOAD_MAX_BYTES = 1200000;
+function calendarEventsVersion(events) {
+  // Cheap content version (id+modifiedAt+text length): the
+  // phone restarts paging if the set changes mid-download,
+  // so pages never mix two snapshots.
+  let h = 2166136261;
+  for (const e of events || []) {
+    const s = e.id + ":" + (e.modifiedAt || 0) + ":" +
+      calTextLen(e) + ";";
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return (h >>> 0).toString(16) + "-" + (events || []).length;
+}
+function calendarDownloadPage(events, afterId, limit) {
+  const all = Array.isArray(events) ? events : [];
+  const lim = Math.min(1000, Math.max(1,
+    Math.round(num(limit) || 500)));
+  const after = Math.max(0, Math.round(num(afterId) || 0));
+  const page = [];
+  let bytes = 2, nextAfterId = null;
+  for (const e of all) {
+    if (!(e.id > after)) continue;
+    const len = JSON.stringify(e).length + 1;
+    if (page.length && (page.length >= lim ||
+        bytes + len > CAL_DOWNLOAD_MAX_BYTES)) {
+      nextAfterId = page[page.length - 1].id;
+      break;
+    }
+    page.push(e); bytes += len;
+  }
+  return { events: page, nextAfterId, total: all.length,
+    version: calendarEventsVersion(all) };
+}
+// UTF-8 byte-safe truncation with ellipsis (pure): never
+// splits a code point, result is <= maxBytes bytes.
+function truncateUtf8(s, maxBytes) {
+  const str = String(s || "");
+  const enc = new TextEncoder();
+  if (enc.encode(str).length <= maxBytes) return str;
+  const ell = "…", ellBytes = enc.encode(ell).length;
+  let out = "", used = 0;
+  for (const ch of str) {
+    const n = enc.encode(ch).length;
+    if (used + n + ellBytes > maxBytes) break;
+    out += ch; used += n;
+  }
+  return out + ell;
+}
+// Calendar FCM text (pure): title+body travel TWICE (data +
+// notification, dual-track), so title(300) + location(2000)
+// + note(2000) blew past FCM's 4KB limit and the server
+// reminder failed/retry-looped. Keep the title whole first,
+// then when+location, note last (ellipsis). Total payload
+// stays <3500 bytes; the phone local alarm has full text.
+function calendarFcmText(title, when, location, note) {
+  const enc = new TextEncoder();
+  const bytes = s => enc.encode(String(s || "")).length;
+  const fullBody = when +
+    (location ? "  ·  " + location : "") +
+    (note ? "  ·  " + note : "");
+  // 2*(title+body) + data/notification overhead < 3500.
+  const budget = 1500;
+  if (bytes(title) + bytes(fullBody) <= budget)
+    return { title: String(title || ""), body: fullBody };
+  const t = truncateUtf8(title, 900);
+  let room = Math.max(0, budget - bytes(t));
+  let body = truncateUtf8(when, room);
+  room -= bytes(body);
+  if (location && room > 8) {
+    // Location gets at most half the remaining room so a
+    // long note still shows its start, and vice versa.
+    const locRoom = note ? Math.ceil(room / 2) : room;
+    const loc = "  ·  " + truncateUtf8(location,
+      Math.max(0, locRoom - 6));
+    body += loc; room -= bytes(loc);
+  }
+  if (note && room > 8)
+    body += "  ·  " + truncateUtf8(note, Math.max(0, room - 6));
+  return { title: t, body };
+}
+// Next calendar check instant (pure): never park past the
+// next known due reminder/holiday, and cap the isolate
+// skip hint at 2 min so a sync landing in another isolate
+// (which cannot clear this hint) is seen within ~2 min,
+// inside the catch-up window.
+function calParkAt(now, desired, nextDue, nextHolidayAt) {
+  let t = desired;
+  if (Number.isFinite(nextDue)) t = Math.min(t, nextDue - 30000);
+  if (Number.isFinite(nextHolidayAt))
+    t = Math.min(t, nextHolidayAt - 30000);
+  return Math.max(now + 30000, t);
+}
 async function calendarSync(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env))) // v4.92 auth before body
@@ -5013,6 +5152,29 @@ async function calendarSync(req, env) {
   const extra = (await cacheGet("calendar-holidays-extra")
     .catch(() => null)) || {};
   const hol = mergedHolidays(extra);
+  // Chunked download: a client sending downloadLimit gets
+  // one id-cursor page + eventsNextAfterId/eventsTotal/
+  // eventsVersion and pulls the rest with empty uploads.
+  // Tombstones/holidays ride only the first page
+  // (downloadAfterId absent/0). Old clients (no
+  // downloadLimit) keep the exact full-set response.
+  if (body.downloadLimit != null) {
+    const afterId = Math.max(0,
+      Math.round(num(body.downloadAfterId) || 0));
+    const page = calendarDownloadPage(rec.events || [],
+      afterId, body.downloadLimit);
+    const first = afterId === 0;
+    return json({ ok: true, accepted, stale: !!stale,
+      conflict: !!conflict,
+      events: page.events,
+      eventsNextAfterId: page.nextAfterId,
+      eventsTotal: page.total,
+      eventsVersion: page.version,
+      tombstones: first ? (rec.tombstones || []) : [],
+      updatedAt: rec.updatedAt || 0,
+      holidays: first ? hol.holidays : {},
+      holidayDeleted: first ? hol.deleted : [] });
+  }
   return json({ ok: true, accepted, stale: !!stale,
     conflict: !!conflict,
     events: rec.events || [], tombstones: rec.tombstones || [],
@@ -5051,7 +5213,12 @@ function calOccurrence(e, fromMs) {
     const [fy, fm] = fromKey.split("-").map(Number);
     let k = e.repeat === 3
       ? (fy - y0) * 12 + (fm - m0) - 1 : fy - y0 - 1;
-    if (k < 1) k = 1;
+    // k=0 is the FIRST occurrence: clamping to 1 skipped it
+    // entirely (a new monthly/yearly event's first server
+    // reminder never fired). The -1 above already steps one
+    // period back for day-clamping, so k<0 only means
+    // fromMs is before the first occurrence.
+    if (k < 0) k = 0;
     for (let i = 0; i < 600; i++, k++) {
       const months = e.repeat === 3 ? k : k * 12;
       const total = y0 * 12 + (m0 - 1) + months;
@@ -5112,9 +5279,9 @@ async function calendarTickInner(env, now) {
   const rec = await cacheGet("calendar").catch(() => null);
   if (!rec || !Array.isArray(rec.events)) {
     // Short skip only: a sync landing in another isolate does
-    // not clear this isolate's hint, so an hour-long park could
+    // not clear this isolate's hint, so a long park could
     // skip a reminder (and the 08:00 holiday) entirely.
-    calNextCheckAt = now + 5 * 60000;
+    calNextCheckAt = now + 60000;
     return { skipped: "no-calendar" };
   }
   const sent = rec.sentKeys || {};
@@ -5191,11 +5358,12 @@ async function calendarTickInner(env, now) {
   let nextHolidayAt = dhakaMidnight + 8 * 3600000;
   if (nextHolidayAt <= now) nextHolidayAt += 86400000;
   const armNext = () => {
-    let t = now + 10 * 60000; // skip-hint cap
-    if (nextDue !== Infinity) t = Math.min(t, nextDue - 30000);
-    t = Math.min(t, nextHolidayAt - 30000);
-    if (retrySoon) t = Math.min(t, now + 60000);
-    calNextCheckAt = Math.max(now + 30000, t);
+    // 2-min skip-hint cap (was 10): a sync in another
+    // isolate cannot clear this hint, so a long park could
+    // miss a late-added holiday/reminder's due time.
+    calNextCheckAt = calParkAt(now,
+      now + (retrySoon ? 60000 : 2 * 60000),
+      nextDue, nextHolidayAt);
   };
   if (!due.length && !holidayDue.length) {
     if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
@@ -5209,7 +5377,9 @@ async function calendarTickInner(env, now) {
     // (dead token cleared / no token yet); phone alarm is
     // primary and catch-up still covers the backup copy.
     retrySoon = false; armNext();
-    calNextCheckAt = Math.max(calNextCheckAt, now + 5 * 60000);
+    // Park retries, but never past the next due check.
+    calNextCheckAt = Math.max(calNextCheckAt,
+      calParkAt(now, now + 5 * 60000, nextDue, nextHolidayAt));
     return { due: due.length, holidayDue: holidayDue.length,
       error: "no device token" };
   }
@@ -5234,9 +5404,10 @@ async function calendarTickInner(env, now) {
       " " + String(Math.floor(d.e.startMin / 60)).padStart(2, "0") +
       ":" + String(d.e.startMin % 60).padStart(2, "0");
     const alertId = "cal-" + d.key.replace(":", "-");
-    const title = d.e.title, body = when +
-      (d.e.location ? "  ·  " + d.e.location : "") +
-      (d.e.note ? "  ·  " + d.e.note : "");
+    // Byte-capped for FCM 4KB (title+body duplicated in
+    // data+notification); phone local alarm has full text.
+    const { title, body } = calendarFcmText(d.e.title, when,
+      d.e.location, d.e.note);
     tickSends++;
     const r = await sendPush(env, token, { title, body,
       data: { type: "calendar_reminder", alertId, eventKey: d.key,
@@ -5289,7 +5460,8 @@ async function calendarTickInner(env, now) {
   if (tickDead) retrySoon = false;
   armNext();
   if (tickDead)
-    calNextCheckAt = Math.max(calNextCheckAt, now + 5 * 60000);
+    calNextCheckAt = Math.max(calNextCheckAt,
+      calParkAt(now, now + 5 * 60000, nextDue, nextHolidayAt));
   return { due: due.length, sent: sentCount,
     holidayDue: holidayDue.length, holidaySent, retrySoon,
     deadToken: tickDead, tickSends };
@@ -5710,4 +5882,5 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   fcmDeadTokenPure, tokenHashPure, syncToken, syncLatLonPure,
   mergedHolidays, cleanCalendarEvents, zonedToUtc, validDateKey,
   mergeCalendarSets, canonicalCalendarEvent, tokenDeadActive,
-  priorityBudgetOk };
+  priorityBudgetOk, calendarDownloadPage, calendarEventsVersion,
+  calendarFcmText, truncateUtf8, calParkAt };

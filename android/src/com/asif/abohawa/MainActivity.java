@@ -198,35 +198,80 @@ public class MainActivity extends Activity{
         t.setLineSpacing(dp(2),1.0f);
         return t;
     }
-    // Invisible hit expansion toward 48dp without changing
-    // the locked visual size/position: at most 10dp past any
-    // visible edge, never outside the parent. The delegate
-    // that takes ACTION_DOWN keeps the whole gesture.
+    // Invisible hit expansion to a full 48dp target without
+    // changing the locked visual size/position. The delegate
+    // sits on the nearest ancestor that can actually contain a
+    // 48dp rect around the view (the immediate parent often
+    // cannot: e.g. a seg/chip row is only as tall as the pill,
+    // so clamping to the parent made 48dp unreachable). The
+    // rect is computed from live positions on ACTION_DOWN, so
+    // scroll/ancestor shifts can never stale it; real child
+    // bounds still win over an expanded rect (children are
+    // dispatched before the host's delegate), so expansion only
+    // captures otherwise-dead space. No cap: the rect reaches
+    // 48dp whenever some ancestor inside the same scroll
+    // container has room, shifting back inside that ancestor
+    // at edges while still containing the view centre.
     static class MultiTouchDelegate extends android.view.TouchDelegate{
-        final java.util.ArrayList<android.graphics.Rect> rects=
+        final java.util.ArrayList<View> views=
             new java.util.ArrayList<>();
-        final java.util.ArrayList<View> views=new java.util.ArrayList<>();
-        View targeted=null;
-        MultiTouchDelegate(View any){
-            super(new android.graphics.Rect(),any); }
-        void put(android.graphics.Rect r,View v){
-            int k=views.indexOf(v);
-            if(k>=0) rects.set(k,r);
-            else { rects.add(r); views.add(v); }
+        final View host; int targetPx=0;
+        View targeted=null; int targetedOx=0, targetedOy=0;
+        MultiTouchDelegate(View host,int targetPx){
+            super(new android.graphics.Rect(),host);
+            this.host=host; this.targetPx=targetPx; }
+        void put(View v,int targetPx){
+            this.targetPx=targetPx;
+            if(!views.contains(v)) views.add(v); }
+        void remove(View v){ views.remove(v); }
+        // Expanded rect of v in host coords, or null if v is
+        // gone/detached. Also returns v's origin via origin[].
+        android.graphics.Rect rectFor(View v,int[] origin){
+            if(v.getVisibility()!=View.VISIBLE
+                    ||v.getParent()==null||v.getWidth()==0
+                    ||v.getHeight()==0) return null;
+            int[] hl=new int[2], vl=new int[2];
+            host.getLocationOnScreen(hl);
+            v.getLocationOnScreen(vl);
+            int ox=vl[0]-hl[0], oy=vl[1]-hl[1];
+            origin[0]=ox; origin[1]=oy;
+            int rw=Math.max(v.getWidth(),targetPx);
+            int rh=Math.max(v.getHeight(),targetPx);
+            int left=ox-(rw-v.getWidth())/2;
+            int top=oy-(rh-v.getHeight())/2;
+            // Shift back inside the host at edges, but only
+            // while the rect still contains the view centre
+            // (a scrolled-out view must never capture touches
+            // at the host edge).
+            if(left<0) left=0;
+            if(top<0) top=0;
+            if(left+rw>host.getWidth()) left=host.getWidth()-rw;
+            if(top+rh>host.getHeight()) top=host.getHeight()-rh;
+            int cx=ox+v.getWidth()/2, cy=oy+v.getHeight()/2;
+            if(cx<left||cx>=left+rw) left=ox-(rw-v.getWidth())/2;
+            if(cy<top||cy>=top+rh) top=oy-(rh-v.getHeight())/2;
+            return new android.graphics.Rect(left,top,left+rw,top+rh);
         }
         public boolean onTouchEvent(MotionEvent e){
             int act=e.getActionMasked();
             if(act==MotionEvent.ACTION_DOWN){
                 targeted=null;
-                for(int k=0;k<views.size();k++)
-                    if(rects.get(k).contains((int)e.getX(),(int)e.getY())){
-                        targeted=views.get(k); break; }
+                int[] origin=new int[2];
+                for(int k=0;k<views.size();k++){
+                    android.graphics.Rect r=rectFor(views.get(k),origin);
+                    if(r!=null&&r.contains((int)e.getX(),
+                            (int)e.getY())){
+                        targeted=views.get(k);
+                        targetedOx=origin[0];
+                        targetedOy=origin[1];
+                        break; }
+                }
                 if(targeted==null) return false;
             }
             if(targeted==null) return false;
             MotionEvent c=MotionEvent.obtain(e);
-            c.setLocation(e.getX()-targeted.getLeft(),
-                e.getY()-targeted.getTop());
+            c.setLocation(e.getX()-targetedOx,
+                e.getY()-targetedOy);
             boolean hit=targeted.dispatchTouchEvent(c);
             c.recycle();
             if(act==MotionEvent.ACTION_UP
@@ -234,33 +279,89 @@ public class MainActivity extends Activity{
             return hit;
         }
     }
+    final java.util.Set<View> touchExpanded=
+        java.util.Collections.newSetFromMap(
+            new java.util.WeakHashMap<View,Boolean>());
+    // Weak value too: a strong host ref would keep the whole
+    // detached tree (host -> ... -> view key) alive forever.
+    final java.util.WeakHashMap<View,
+        java.lang.ref.WeakReference<View>> touchHost=
+        new java.util.WeakHashMap<>();
     void expandTouch(final View v){
+        // Retry on every layout: a pre-layout or GONE view has
+        // no size yet, and the old one-shot post() silently
+        // gave up. The listener is registered once per view.
+        if(touchExpanded.add(v)){
+            v.addOnLayoutChangeListener(
+                new View.OnLayoutChangeListener(){
+                public void onLayoutChange(View vv,int l,int t,
+                        int r,int b,int ol,int ot,int orr,int ob){
+                    applyExpandTouch(vv); }});
+        }
         v.post(new Runnable(){ public void run(){
-            View parent=(View)v.getParent();
-            if(parent==null||v.getWidth()==0||v.getHeight()==0) return;
-            android.graphics.Rect r=new android.graphics.Rect();
-            v.getHitRect(r);
-            int cap=dp(10);
-            int needW=dp(48)-r.width(), needH=dp(48)-r.height();
-            if(needW>0){
-                r.left-=Math.min(cap,needW/2);
-                r.right+=Math.min(cap,needW-needW/2);
-            }
-            if(needH>0){
-                r.top-=Math.min(cap,needH/2);
-                r.bottom+=Math.min(cap,needH-needH/2);
-            }
-            r.left=Math.max(0,r.left); r.top=Math.max(0,r.top);
-            r.right=Math.min(parent.getWidth(),r.right);
-            r.bottom=Math.min(parent.getHeight(),r.bottom);
-            android.view.TouchDelegate cur=parent.getTouchDelegate();
-            if(cur instanceof MultiTouchDelegate)
-                ((MultiTouchDelegate)cur).put(r,v);
-            else if(cur==null){
-                MultiTouchDelegate m=new MultiTouchDelegate(v);
-                m.put(r,v); parent.setTouchDelegate(m);
-            }
-        }});
+            applyExpandTouch(v); }});
+    }
+    void applyExpandTouch(View v){
+        if(v.getWidth()==0||v.getHeight()==0
+                ||!(v.getParent() instanceof View)) return;
+        int target=dp(48);
+        // Ancestor chain inside the same scroll container:
+        // crossing a ScrollView would make host coords depend
+        // on scroll position, so stop at its content root.
+        java.util.ArrayList<View> chain=
+            new java.util.ArrayList<>();
+        View anc=(View)v.getParent();
+        while(anc!=null){
+            if(anc instanceof ScrollView
+                    ||anc instanceof HorizontalScrollView) break;
+            chain.add(anc);
+            anc=anc.getParent() instanceof View
+                ?(View)anc.getParent():null;
+        }
+        if(chain.isEmpty()) return;
+        // v's bounds in each ancestor's coords, accumulated.
+        View host=null; View fallback=null;
+        int offX=v.getLeft(), offY=v.getTop();
+        for(View a:chain){
+            android.view.TouchDelegate cur=a.getTouchDelegate();
+            boolean usable=cur==null
+                ||cur instanceof MultiTouchDelegate;
+            if(usable) fallback=a;
+            int rw=Math.max(v.getWidth(),target);
+            int rh=Math.max(v.getHeight(),target);
+            int left=offX-(rw-v.getWidth())/2;
+            int top=offY-(rh-v.getHeight())/2;
+            if(left<0) left=0;
+            if(top<0) top=0;
+            if(left+rw>a.getWidth()) left=a.getWidth()-rw;
+            if(top+rh>a.getHeight()) top=a.getHeight()-rh;
+            int cx=offX+v.getWidth()/2, cy=offY+v.getHeight()/2;
+            boolean fits=usable&&a.getWidth()>=rw
+                &&a.getHeight()>=rh
+                &&cx>=left&&cx<left+rw&&cy>=top&&cy<top+rh;
+            if(fits){ host=a; break; }
+            offX+=a.getLeft(); offY+=a.getTop();
+        }
+        if(host==null) host=fallback;
+        if(host==null) return;
+        java.lang.ref.WeakReference<View> prevRef=
+            touchHost.get(v);
+        View prev=prevRef!=null?prevRef.get():null;
+        if(prev!=null&&prev!=host
+                &&prev.getTouchDelegate()
+                    instanceof MultiTouchDelegate)
+            ((MultiTouchDelegate)prev.getTouchDelegate())
+                .remove(v);
+        android.view.TouchDelegate cur=host.getTouchDelegate();
+        if(cur instanceof MultiTouchDelegate)
+            ((MultiTouchDelegate)cur).put(v,target);
+        else if(cur==null){
+            MultiTouchDelegate m=
+                new MultiTouchDelegate(host,target);
+            m.put(v,target); host.setTouchDelegate(m);
+        } else return; // foreign delegate appeared; leave it
+        touchHost.put(v,
+            new java.lang.ref.WeakReference<View>(host));
     }
     TextView label(String text){
         TextView t=tv(text.toUpperCase(Locale.ENGLISH),12,LABEL,3);
@@ -569,11 +670,16 @@ public class MainActivity extends Activity{
             c.addView(bar);
         }
         TextView s=tv(sub!=null?sub:"",compact?11:13,HOME_SEC,2);
-        s.setSingleLine(true);
-        // Full label always fits (e.g. "NE \u00B7 Violent storm",
-        // "NE \u00B7 Gale"): shrink instead of ellipsising.
+        // Autosize pattern (as moon text): maxLines+no ellipsize.
+        // setSingleLine(true) can suppress the shrink and hard-
+        // clip instead. Full label always fits (e.g.
+        // "NE \u00B7 Violent storm", "NE \u00B7 Gale"); compact
+        // floor 7sp so the longest Beaufort label fits a
+        // narrow card instead of borderline-clipping at 8sp.
+        s.setMaxLines(1);
+        s.setEllipsize(null);
         s.setAutoSizeTextTypeUniformWithConfiguration(
-            compact?8:9,compact?11:13,1,
+            compact?7:9,compact?11:13,1,
             android.util.TypedValue.COMPLEX_UNIT_SP);
         s.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,dp(18)));
@@ -3491,9 +3597,26 @@ public class MainActivity extends Activity{
         boolean mapIntent=false, scrollIntent=false; int activePointerId=-1;
         RadarView(Context c){ super(c); } // pinch zoom OFF: Zoom 5/6/7 buttons only
         void clampPan(){
-            float mx=(viewScale-1f)*getWidth()/2f, my=(viewScale-1f)*getHeight()/2f;
+            // Real pan at viewScale=1 (pinch zoom stays OFF;
+            // Zoom 5/6/7 buttons only). The 3x3 tile block is
+            // max(w,h) square, so it overflows one axis and
+            // exactly fits the other; the old (viewScale-1)
+            // bound was therefore always 0 and drag/Recenter
+            // were no-ops. Pan is a pure translate of the whole
+            // map layer (tiles, rain, rings, border, labels,
+            // pin and tap marker are all inside the same
+            // save/restore in onDraw, so they move together),
+            // bounded to 25% of the viewport per axis: enough
+            // to inspect any edge, never enough to lose the
+            // map. Offset 0 is pixel-identical to the locked
+            // design; Recenter resets to it.
+            float mx=getWidth()*0.25f, my=getHeight()*0.25f;
             viewOx=Math.max(-mx,Math.min(mx,viewOx));
             viewOy=Math.max(-my,Math.min(my,viewOy));
+        }
+        protected void onSizeChanged(int w,int h,int ow,int oh){
+            super.onSizeChanged(w,h,ow,oh);
+            clampPan(); // fullscreen/rotation: re-bound the pan
         }
         public boolean onTouchEvent(MotionEvent e){
             // v4.90 restored: a drag that starts on the radar
@@ -3736,7 +3859,11 @@ public class MainActivity extends Activity{
                     float lx=px+(float)((pts[i][1]-centreLon)*111.32
                         *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
                     float ly=py-(float)((pts[i][0]-centreLat)*110.57/kmppB*fB);
-                    if(lx<dp(4)||lx>w-dp(4)||ly<dp(30)||ly>h-dp(24)) continue;
+                    // Visible window in map coords follows the
+                    // pan, so panning can reveal an edge label;
+                    // at offset 0 this is the locked check.
+                    if(lx<-viewOx+dp(4)||lx>-viewOx+w-dp(4)
+                        ||ly<-viewOy+dp(30)||ly>-viewOy+h-dp(24)) continue;
                     float tw=lp.measureText(names[i]);
                     float th=dpf(zoomForRings==7?12f:zoomForRings==6?9.5f:11f);
                     // spec direction first per city
@@ -3803,7 +3930,7 @@ public class MainActivity extends Activity{
                         if(i==0&&c[1]>ly-dp(4)) continue;
                         if(Math.hypot(c[0]-sx0,c[1]-sy0)>dp(58)) continue;
                         float tx=c[0], ty=c[1];
-                        if(tx<dp(3)||tx+tw>w-dp(3)||ty-th<dp(26)||ty>h-dp(20)) continue;
+                        if(tx<-viewOx+dp(3)||tx+tw>-viewOx+w-dp(3)||ty-th<-viewOy+dp(26)||ty>-viewOy+h-dp(20)) continue;
                         boolean hit=false;
                         for(int j=0;j<dn&&!hit;j++){
                             if(i==1&&j==0) continue; // own pin
@@ -3830,7 +3957,7 @@ public class MainActivity extends Activity{
                         // Barishal rather than collide; the six
                         // divisions always stay (halo fallback).
                         if(zoomForRings==5&&(i==4||i==7)) continue;
-                        bx=Math.max(dp(3),Math.min(w-tw-dp(3),cand[0][0]));
+                        bx=Math.max(-viewOx+dp(3),Math.min(-viewOx+w-tw-dp(3),cand[0][0]));
                         by=cand[0][1];
                     }
                     rects[dn++]=new float[]{bx,by-th,bx+tw,by+dp(2)};
@@ -4003,6 +4130,8 @@ public class MainActivity extends Activity{
                 public void onClick(View v){
                     if(z==radarZoom) return;
                     radarZoom=z; radarManualZoom=true;
+                    if(radarView!=null){ radarView.viewOx=0;
+                        radarView.viewOy=0; } // new zoom centred
                     pr.edit().putInt("radarZoom",z).apply();
                     refreshRadarPills(); loadRadar();
                 }});
@@ -4117,6 +4246,7 @@ public class MainActivity extends Activity{
                 refreshRadarPlayPill();
             }});
         ctlRow.addView(radarPlayPill);
+        expandTouch(radarPlayPill); // 44dp visual, 48dp hit
         String[] spd={"0.5x","1x","2x"};
         for(int i=0;i<3;i++){
             final int si=i;
@@ -4780,6 +4910,7 @@ public class MainActivity extends Activity{
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(
             0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
         lp.setMargins(dp(3),0,dp(3),0); t.setLayoutParams(lp);
+        expandTouch(t); // 48dp invisible hit; pill visual unchanged
         return t;
     }
     void buildSearch(){
@@ -4865,8 +4996,8 @@ public class MainActivity extends Activity{
         pinBtn.setTint(0xFF2F7CFF); // blue location icon, no text
         pinBtn.setContentDescription("Current location");
         pinBtn.setPadding(0,0,0,0);
-        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // 28dp visual, as before
-        expandTouch(pinBtn); // hit area only; search bar height unchanged
+        pinBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // 28dp visual box, as before: glyph and input-row height unchanged
+        expandTouch(pinBtn); // invisible 48dp hit via ancestor delegate; no layout shift
         pinBtn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){closePanels();updateLocation();}});
         inputRow.addView(pinBtn);
@@ -5741,7 +5872,7 @@ public class MainActivity extends Activity{
             +Math.round(hlMax)+"\u00B0 \u00B7 L"
             +Math.round(hlMin)+"\u00B0",13,HOME_SEC,2); // v4.83 exact 13sp subtitle
         detail.setGravity(Gravity.CENTER);
-        detail.setSingleLine(true);
+        detail.setMaxLines(1); // autosize pattern, not singleLine
         detail.setEllipsize(null);
         detail.setLetterSpacing(-0.02f);
         detail.setPadding(dp(6),0,dp(6),0); // v4.83 exact 6dp each side, degree full visible
@@ -6011,8 +6142,8 @@ public class MainActivity extends Activity{
             // v4.74 fixed-height slots: Tomorrow never shifts
             // its column; every row shares one baseline.
             TextView day=tv(dayLabel(o.optString("date",""),i),15,HOME_PRI,2);
-            day.setGravity(Gravity.CENTER); day.setSingleLine(true);
-            day.setMaxLines(1);
+            day.setGravity(Gravity.CENTER);
+            day.setMaxLines(1); day.setEllipsize(null); // autosize
             day.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
             day.setLayoutParams(new LinearLayout.LayoutParams(

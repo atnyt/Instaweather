@@ -251,10 +251,15 @@ const TOKEN_DEAD_TTL_MS = 7 * 24 * 3600 * 1000;
 function tokenDeadActive(sync, nowMs) {
   if (!sync || !sync.tokenDeadHash) return false;
   const at = Number(sync.tokenDeadAt) || 0;
+  const now = nowMs || Date.now();
   // 7-day marker expiry (same as main worker): a config fix
   // or wrongly-dead token resumes; a changed DEVICE_TOKEN
   // (different hash) resumes at once, still-dead re-marks.
-  return !at || (nowMs || Date.now()) - at < TOKEN_DEAD_TTL_MS;
+  // Missing/non-finite/future timestamp = corrupt marker:
+  // expired, so one retry re-marks with a sane time instead
+  // of parking delivery forever.
+  if (!Number.isFinite(at) || at <= 0 || at > now) return false;
+  return now - at < TOKEN_DEAD_TTL_MS;
 }
 function syncToken(env, sync) {
   if (sync && sync.token) return sync.token;

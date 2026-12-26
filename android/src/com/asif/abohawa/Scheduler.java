@@ -86,6 +86,9 @@ public class Scheduler{
         }
         pr.edit().putLong("nextCheckAt",ok?trigger:0).apply();
         schedulePendingPoll(ctx);
+        // v5.01-A durable companion fallback recheck.
+        try{ PushReceiver.checkPendingCompanionsAsync(ctx); }
+        catch(Exception ignored){}
         // Backup repeating watchdog, offset so it does not duplicate the
         // exact alarm: if the one-shot chain is killed, this revives it.
         // Its period follows the adaptive interval (calm/low battery
@@ -95,7 +98,11 @@ public class Scheduler{
             Intent i2=new Intent(ctx,AlarmReceiver.class);
             PendingIntent pi2=PendingIntent.getBroadcast(ctx,2002,i2,
                 PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            long watchdogMs=Math.max(6*60*1000L,2*interval);
+            // Cap the watchdog period: low-battery calm
+            // stretched it to 20 min, delaying revival of
+            // a dead chain far past usefulness.
+            long watchdogMs=Math.min(12*60*1000L,
+                Math.max(6*60*1000L,2*interval));
             // Re-arming on every schedule() would keep pushing
             // the watchdog first-fire forward and starve it.
             long armedAt=pr.getLong("watchdogArmedAt",0);
@@ -104,8 +111,14 @@ public class Scheduler{
             if(watchdogRearmPure(armedAt,armedMs,watchdogMs,now)){
                 // Preserve the original phase grid: the next
                 // fire is the next grid point, never pushed
-                // out by this re-arm.
+                // out by this re-arm. v5.01-A period change
+                // (risk flapping) keeps the EARLIEST grid
+                // point of old/new periods, so repeated
+                // re-arms cannot starve the watchdog.
                 long phase=watchdogPhasePure(firstAt,now,watchdogMs);
+                if(firstAt>0&&armedMs>0&&armedMs!=watchdogMs)
+                    phase=Math.min(phase,
+                        watchdogPhasePure(firstAt,now,armedMs));
                 if(firstAt<=0) phase=trigger+2*60*1000;
                 am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
                     phase,watchdogMs,pi2);
@@ -340,6 +353,33 @@ public class Scheduler{
             try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi); ok=true;}catch(Exception e2){}
         }
         pr.edit().putLong("pendingPollNextAt",ok?trigger:0).apply();
+        }catch(Exception e){}
+    }
+    // v5.01-A durable companion fallback alarm: fires the
+    // CalendarReminderReceiver companion_check branch at
+    // the fallback deadline even if the process died.
+    public static synchronized void scheduleCompanionCheck(
+            Context ctx,long at){
+        try{
+        AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return;
+        Intent i=new Intent(ctx,CalendarReminderReceiver.class);
+        i.setAction("com.asif.abohawa.COMPANION_CHECK");
+        i.putExtra("companion_check",true);
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,2031,i,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        long trigger=Math.max(at,System.currentTimeMillis()+1000);
+        try{
+            if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms())
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+            else if(Build.VERSION.SDK_INT>=23)
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);
+            else
+                am.set(AlarmManager.RTC_WAKEUP,trigger,pi);
+        }catch(Exception e){
+            try{am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,trigger,pi);}
+            catch(Exception e2){}
+        }
         }catch(Exception e){}
     }
     public static boolean canExact(Context ctx){

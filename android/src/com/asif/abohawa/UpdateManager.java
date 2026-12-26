@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=220;
-    static final String SELF_NAME="5.00";
+    static final int SELF_CODE=221;
+    static final String SELF_NAME="5.01";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -62,7 +62,7 @@ public class UpdateManager {
         // Poisoned pending (absurdly far ahead) can never be
         // installed and would block every real update: drop it.
         if(pending>installedCode(ctx)+500){
-            clearPending(ctx); return true;
+            clearPending(ctx); cleanupUpdateFiles(ctx); return true;
         }
         if(pending>0&&pending<=installedCode(ctx)){
             pr.edit().remove("pendingCode").remove("pendingName")
@@ -71,6 +71,7 @@ public class UpdateManager {
                 .remove("pendingLowerCount").apply();
             if(pr.getInt("notifiedUpdateCode",0)<=installedCode(ctx))
                 pr.edit().remove("notifiedUpdateCode").apply();
+            cleanupUpdateFiles(ctx);
             return true;
         }
         return false;
@@ -81,7 +82,34 @@ public class UpdateManager {
             .remove("pendingSince").remove("pendingLowerCode")
             .remove("pendingLowerCount").apply();
     }
+    // v5.01-A temp APK leak: downloaded/validate files are
+    // removed once the update is installed/cleared or a
+    // download fails, never left in cache/files forever.
+    static void cleanupUpdateFiles(Context ctx){
+        try{
+            File cache=ctx.getCacheDir();
+            if(cache!=null){
+                new File(cache,"instaweather-update.apk").delete();
+                File[] files=cache.listFiles();
+                if(files!=null) for(File f:files)
+                    if(f.getName().startsWith("validate-update-"))
+                        f.delete();
+            }
+            File filesDir=ctx.getFilesDir();
+            if(filesDir!=null)
+                new File(filesDir,"instaweather-update.tmp").delete();
+        }catch(Exception ignored){}
+    }
+    // v5.01-A per-purpose download caps: version.json is
+    // tiny, the APK b64 is under 1 MB today; a mirror
+    // streaming 20 MB x4 into memory is refused early.
+    static final long VERSION_MAX_BYTES=64*1024L;
+    static final long APK_B64_MAX_BYTES=8*1024*1024L;
+    static final long APK_MAX_BYTES=6*1024*1024L;
     static byte[] httpGetBytes(String url)throws Exception{
+        return httpGetBytes(url,APK_B64_MAX_BYTES);
+    }
+    static byte[] httpGetBytes(String url,long maxBytes)throws Exception{
         String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
         HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
         con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
@@ -98,7 +126,7 @@ public class UpdateManager {
             long deadline=System.currentTimeMillis()+45000;
             while((n=in.read(buf))>0){
                 out.write(buf,0,n);
-                if(out.size()>20*1024*1024) throw new Exception("file too large");
+                if(out.size()>maxBytes) throw new Exception("file too large");
                 if(System.currentTimeMillis()>deadline) throw new Exception("download timed out");
             }
             return out.toByteArray();
@@ -108,7 +136,7 @@ public class UpdateManager {
         }
     }
     static String httpGet(String url)throws Exception{
-        return new String(httpGetBytes(url),"UTF-8");
+        return new String(httpGetBytes(url,VERSION_MAX_BYTES),"UTF-8");
     }
     static boolean allowedApkUrl(String url){
         if(url==null) return false;
@@ -144,13 +172,43 @@ public class UpdateManager {
         try{
             int major=Integer.parseInt(p[0]);
             int minor=Integer.parseInt(p[1]);
-            if(major<0||major>99||minor<0||minor>999) return false;
+            if(major<1||major>99||minor<0||minor>999) return false;
+            // No sign/space/leading-zero major ("05.00",
+            // "+5.00" are not our release spelling).
+            if(!p[0].equals(String.valueOf(major))) return false;
             if(p.length==3){
                 int patch=Integer.parseInt(p[2]);
                 if(patch<0||patch>999) return false;
             }
             return true;
         }catch(Exception e){ return false; }
+    }
+    // Numeric tuple compare; -2 when either is insane.
+    static int versionNameCompare(String a,String b){
+        if(!versionNameSane(a)||!versionNameSane(b)) return -2;
+        String[] pa=a.trim().split("\\.");
+        String[] pb=b.trim().split("\\.");
+        for(int i=0;i<3;i++){
+            int va=i<pa.length?Integer.parseInt(pa[i]):0;
+            int vb=i<pb.length?Integer.parseInt(pb[i]):0;
+            if(va!=vb) return va<vb?-1:1;
+        }
+        return 0;
+    }
+    // A newer code must not carry an older/absurd name:
+    // name at least the installed name, major at most
+    // installed major + 2.
+    static boolean versionNamePlausible(String vName,
+            String installedName){
+        if(!versionNameSane(vName)) return false;
+        if(installedName==null||!versionNameSane(installedName))
+            return true;
+        if(versionNameCompare(vName,installedName)<0)
+            return false;
+        int major=Integer.parseInt(vName.trim().split("\\.")[0]);
+        int instMajor=Integer.parseInt(
+            installedName.trim().split("\\.")[0]);
+        return major<=instMajor+2;
     }
     // Returns: "new" update available, "latest" already latest, "skip" too soon, "error"
     static final java.util.concurrent.atomic.AtomicBoolean CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -231,6 +289,11 @@ public class UpdateManager {
                         installedCode(ctx),
                         cand.optString("versionName",""),
                         allowedApkUrl(cand.optString("apkUrl",""))))
+                    continue;
+                if(cand.optInt("versionCode",-1)>installedCode(ctx)
+                        &&!versionNamePlausible(
+                            cand.optString("versionName",""),
+                            installedName(ctx)))
                     continue;
                 j=cand; code=cand.optInt("versionCode",-1); break;
             }
@@ -369,6 +432,7 @@ public class UpdateManager {
         downloading=true;
         status.show("Downloading update...");
         final int pendingCode=pr.getInt("pendingCode",0);
+        final String pendingName=pr.getString("pendingName","");
         new Thread(new Runnable(){public void run(){
             try{
                 java.util.List<String> tries=new java.util.ArrayList<String>();
@@ -382,7 +446,9 @@ public class UpdateManager {
                         if(tu.contains(".b64"))
                             cand=Base64.decode(new String(raw,"UTF-8").replaceAll("\\s",""),Base64.DEFAULT);
                         else cand=raw;
-                        validateApk(act,cand,pendingCode);
+                        if(cand.length>APK_MAX_BYTES)
+                            throw new Exception("APK too large");
+                        validateApk(act,cand,pendingCode,pendingName);
                         apk=cand; break;
                     }catch(Exception e){ last=e; }
                 }
@@ -426,6 +492,7 @@ public class UpdateManager {
                 }});
             }catch(final Throwable e){
                 downloading=false;
+                cleanupUpdateFiles(act);
                 act.runOnUiThread(new Runnable(){public void run(){
                     if(act.isFinishing()||act.isDestroyed()) return;
                     status.show("Download failed ("+e.getMessage()+"). Check your internet and tap Update again.");
@@ -437,6 +504,10 @@ public class UpdateManager {
     // A stale mirror must never install an old/other APK: verify package,
     // versionCode (at least the pending one, above installed) and signer.
     static void validateApk(Context ctx,byte[] apk,int pendingCode)throws Exception{
+        validateApk(ctx,apk,pendingCode,null);
+    }
+    static void validateApk(Context ctx,byte[] apk,int pendingCode,
+            String pendingName)throws Exception{
         if(apk==null||apk.length<10000) throw new Exception("too small");
         if(apk[0]!='P'||apk[1]!='K'||apk[2]!=3||apk[3]!=4)
             throw new Exception("downloaded file is not a valid APK");
@@ -458,6 +529,19 @@ public class UpdateManager {
             if(vc<=installedCode(ctx)||vc<pendingCode
                     ||vc>installedCode(ctx)+500)
                 throw new Exception("server sent old version "+vc+", try again in a few minutes");
+            // v5.01-A the APK's own versionName must match
+            // the promised one (raced-newer code: at least
+            // it), never a weak/absurd name.
+            if(!versionNamePlausible(pi.versionName,
+                    installedName(ctx)))
+                throw new Exception("APK version name not plausible");
+            if(pendingName!=null&&pendingName.length()>0){
+                int cmp=versionNameCompare(pi.versionName,
+                    pendingName);
+                if(cmp<0||(vc==pendingCode&&cmp!=0))
+                    throw new Exception(
+                        "APK version name does not match update");
+            }
             String mine=signerDigest(pm.getPackageInfo(ctx.getPackageName(),flags));
             String theirs=signerDigest(pi);
             // Fail closed: unreadable signer on either side is a

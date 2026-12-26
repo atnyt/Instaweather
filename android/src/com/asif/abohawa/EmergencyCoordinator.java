@@ -130,18 +130,40 @@ public class EmergencyCoordinator {
         // must never leave an emergency loop sounding with no
         // way to silence it. stopSev3Loop also cancels every
         // deferred sev1/2, so nothing buzzes after Stop.
+        // v5.01-A: record the Stop instant FIRST (committed)
+        // so pending-queue / listener flushes suppress every
+        // sev1/2 queued before it, while genuinely new
+        // alerts after it still buzz.
+        final Context app=ctx.getApplicationContext();
+        final long stopAt=System.currentTimeMillis();
+        try {
+            prefs(app).edit().putLong("emergStopAt", stopAt)
+                .putBoolean("emergAcked", true)
+                .putLong("emergAckedAt", stopAt)
+                .putString("emergAckHow", how)
+                .putLong("emergSoundUntil", 0).commit();
+        } catch (Exception ignored) {}
         boolean stopped=false;
         try { stopped=DirectSound.stopSev3Loop(); }
         catch (Exception ignored) {}
         try { DirectSound.restoreRaisedIfIdle(ctx); }
         catch (Exception ignored) {}
-        try {
-            prefs(ctx).edit().putBoolean("emergAcked", true)
-                .putLong("emergAckedAt", System.currentTimeMillis())
-                .putString("emergAckHow", how)
-                .putLong("emergSoundUntil", 0).apply();
-        } catch (Exception ignored) {}
+        // Purge pre-Stop pending entries + settle calendar
+        // claims off the caller's thread; flushLocal also
+        // purges by emergStopAt, so a racing flush is safe.
+        Thread t=new Thread(new Runnable(){public void run(){
+            try { PendingAlerts.purgePreStop(app,stopAt); }
+            catch (Exception ignored) {}
+            try { CalendarReminderReceiver.onEmergencyStop(app); }
+            catch (Exception ignored) {}
+        }});
+        t.setDaemon(true);
+        try { t.start(); } catch (Throwable ignored) {}
         return true;
+    }
+    static long stopAt(Context ctx){
+        try { return prefs(ctx).getLong("emergStopAt",0); }
+        catch (Exception e) { return 0; }
     }
 
     // Listener heartbeat watchdog: sound deadline par hole

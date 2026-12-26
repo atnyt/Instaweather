@@ -88,14 +88,19 @@ public class SecretStore {
             throws Exception {
         try { return existingKey(); }
         catch (Exception e) {
+            // v5.01-A: a probe failure plus containsAlias
+            // false can be transient (container freeze /
+            // lock state). Generating a fresh key then
+            // orphans every stored ciphertext forever.
+            // Generate ONLY when no ciphertext exists at
+            // all; with ciphertext present the failure is
+            // preserved and the write fails honestly.
+            if (pr == null || anyCiphertext(pr)) throw e;
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             if (!ks.containsAlias(ALIAS)) return generateKey();
-            if (pr != null && !anyCiphertext(pr)) {
-                ks.deleteEntry(ALIAS);
-                return generateKey();
-            }
-            throw e;
+            ks.deleteEntry(ALIAS);
+            return generateKey();
         }
     }
     // Explicit user reset ONLY (Safe UI must warn that every
@@ -153,24 +158,26 @@ public class SecretStore {
         try {
             String enc = pr.getString(name + "_enc", "");
             if (enc != null && enc.length() > 0) {
-                try { return decrypt(enc); }
-                catch (Exception e) {
-                    // Legacy plaintext fallback: if a plain
-                    // copy also exists, keep working with it
-                    // and re-migrate (the key may have just
-                    // been regenerated above).
+                try {
+                    String value = decrypt(enc);
+                    // v5.01-A both-present: a legacy plaintext
+                    // copy beside a working ciphertext must
+                    // not stay at rest forever.
+                    if (pr.contains(name))
+                        pr.edit().remove(name)
+                            .remove(errorKey(name)).commit();
+                    return value;
+                } catch (Exception e) {
+                    // Legacy plaintext fallback: keep working
+                    // with the plain copy, but NEVER overwrite
+                    // the ciphertext with it: the plain copy
+                    // may be stale and the decrypt failure may
+                    // be transient, so re-encrypting plain
+                    // would destroy the newer secret.
                     String plain = pr.getString(name, "");
                     if (plain != null && plain.length() > 0) {
-                        try {
-                            pr.edit().putString(name + "_enc",
-                                    encrypt(pr, plain))
-                                .remove(name)
-                                .remove(errorKey(name)).commit();
-                        } catch (Exception e2) {
-                            pr.edit().putString(errorKey(name),
-                                e2.getClass().getSimpleName())
-                                .apply();
-                        }
+                        pr.edit().putString(errorKey(name),
+                            e.getClass().getSimpleName()).apply();
                         return plain;
                     }
                     // Keep the ciphertext (may recover),

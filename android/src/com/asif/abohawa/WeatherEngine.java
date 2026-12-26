@@ -201,8 +201,17 @@ public class WeatherEngine {
     // Returns 0 none, 1 full, 2 new.
     static int moonNotifyKind(long nowMs,int localHour,
                               long lastFullKey,long lastNewKey){
+        return moonNotifyKind(nowMs,localHour,0,0,
+            lastFullKey,lastNewKey);
+    }
+    // v5.01-A minute/second-exact tonight-20:00: the old
+    // hour-only math shifted the window by up to 59 min.
+    static int moonNotifyKind(long nowMs,int localHour,
+                              int localMinute,int localSecond,
+                              long lastFullKey,long lastNewKey){
         if(localHour<17||localHour>21) return 0;
-        long tonight20=nowMs+(20-localHour)*3600*1000L;
+        long tonight20=nowMs+((20-localHour)*60L-localMinute)
+            *60*1000L-localSecond*1000L-(nowMs%1000);
         for(int kind=1;kind<=2;kind++){
             long ev=moonEventInstantNear(nowMs,kind);
             if(ev==0) continue;
@@ -222,27 +231,35 @@ public class WeatherEngine {
     // definitions vary and a wrong special label is worse than none.
     static void moonEventCheck(Context ctx){
         try{
-            SharedPreferences pr=p(ctx);
-            long now=System.currentTimeMillis();
-            int hour=Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-            int kind=moonNotifyKind(now,hour,
+            final SharedPreferences pr=p(ctx);
+            final long now=System.currentTimeMillis();
+            Calendar cal=Calendar.getInstance();
+            int hour=cal.get(Calendar.HOUR_OF_DAY);
+            final int kind=moonNotifyKind(now,hour,
+                cal.get(Calendar.MINUTE),cal.get(Calendar.SECOND),
                 pr.getLong("moonFullKey",0),pr.getLong("moonNewKey",0));
             if(kind==0) return;
             if(!PendingAlerts.interactive(ctx)
                     &&!PendingAlerts.screenOffSoundOn(ctx)) return;
-            long ev=moonEventInstantNear(now,kind);
+            final long ev=moonEventInstantNear(now,kind);
             if(ev==0) return;
             String title=kind==1?"Full Moon tonight":"New Moon tonight";
             int pct=moonPercent(now);
-            String body=kind==1
+            final String body=kind==1
                 ?"Tonight the Moon is full ("+pct+"% lit). Look up after sunset."
                 :"Tonight is the new moon ("+pct+"% lit). The Moon will not be visible.";
-            if(notifyAlert(ctx,title,body,kind==1?1201:1202)){
-                SharedPreferences.Editor ed=pr.edit()
-                    .putLong("lastAlertAt",now).putString("lastAlertText",body);
-                ed.putLong(kind==1?"moonFullKey":"moonNewKey",ev/3600000L);
-                ed.apply();
-            }
+            // v5.01-A dedupe key burned only on confirmed
+            // delivery (deferred sound included), never on
+            // a blocked/deferred-dropped notify.
+            notifyAlertSev(ctx,title,body,kind==1?1201:1202,1,
+                "moon:"+kind+":"+(ev/3600000L),
+                new Runnable(){public void run(){
+                    pr.edit().putLong("lastAlertAt",
+                            System.currentTimeMillis())
+                        .putString("lastAlertText",body)
+                        .putLong(kind==1?"moonFullKey":"moonNewKey",
+                            ev/3600000L).apply();
+                }},null,0);
         }catch(Exception e){}
     }
     // Slippy-map tile math for the RainViewer radar page.
@@ -370,7 +387,11 @@ public class WeatherEngine {
         }
         return apiIsDay==0?0:1;
     }
-    static boolean isThunder(int c){return c==95||c==96||c==99;}
+    // v5.01-A consistent with conditionName/isRainCode:
+    // every code >=95 is thunderstorm-class (97/98 and
+    // unknown 100+ included), so sev3/lightning/route
+    // paths never miss a code named Thunderstorm.
+    static boolean isThunder(int c){return c>=95;}
 
     // ---- TAF dense-fog, time- and place-aware (v3.33 audit) ----
     // The old check alerted on any "0300 FG" anywhere in Dhaka's
@@ -1446,14 +1467,20 @@ public class WeatherEngine {
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId){
         return notifyAlertSev(ctx,title,body,id,sev,canonicalId,null);
     }
-    // onDelivered (optional) runs on the delivery thread ONLY
-    // after confirmed delivery, for callers that must not ack
-    // or mark-seen before that (control pushes, pending).
+    // onDelivered (optional) runs ONLY after confirmed
+    // delivery, for callers that must not ack or mark-seen
+    // before that (control pushes, pending, calendar).
+    // onFailed (v5.01-A) runs when delivery definitely did
+    // not happen (blocked/failed/deferred-expired/dropped),
+    // so a claim taken before the buzz can be released.
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered){
-        return notifyAlertSev(ctx,title,body,id,sev,canonicalId,onDelivered,0);
+        return notifyAlertSev(ctx,title,body,id,sev,canonicalId,onDelivered,null,0);
+    }
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final long eventTs){
+        return notifyAlertSev(ctx,title,body,id,sev,canonicalId,onDelivered,null,eventTs);
     }
     // eventTs = when the alert actually happened (0 = now);
-    // only used to sort an old emergency below the latest.
+    // old-emergency sort + pre-Stop suppression for sev1/2.
     // Set by notifyAlertSevInner on the calling thread when
     // the sound was deferred (posted, not yet heard): the
     // wrapper/flush must not ack/mark-seen until it plays.
@@ -1463,7 +1490,19 @@ public class WeatherEngine {
         Boolean b=LAST_DEFERRED.get();
         return b!=null&&b.booleanValue();
     }
-    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final long eventTs){
+    // Synthetic canonical ids (control/calendar/moon) are
+    // not server pending alertIds: never ack/record them
+    // as delivered server alerts.
+    static boolean isPendingAlertId(String canonicalId){
+        return canonicalId!=null&&canonicalId.length()>0
+            &&!canonicalId.startsWith("control:")
+            &&!canonicalId.startsWith("calendar:")
+            &&!canonicalId.startsWith("moon:");
+    }
+    static void runQuiet(Runnable r){
+        if(r!=null) try{ r.run(); }catch(Exception ignored){}
+    }
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final Runnable onFailed,final long eventTs){
         // v3.82 audit: main thread-e sound copy/prepare na.
         // Truthful return: main-thread delivery is async, so
         // return false (not confirmed) instead of assuming
@@ -1474,68 +1513,65 @@ public class WeatherEngine {
             final Context app=ctx.getApplicationContext();
             new Thread(new Runnable(){public void run(){
                 boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId,eventTs);
-                if(ok&&wasLastNotifyDeferred()){
-                    // Sound not heard yet: ack/mark-seen only
-                    // when the deferred sound actually plays;
-                    // on expiry the pending copy stays queued
-                    // for a retry flush (requeue).
-                    final String owner=canonicalId!=null
-                        &&canonicalId.length()>0?canonicalId
-                        :alertHash(title,body);
-                    if("deferred".equals(
-                            DirectSound.lastPlayOutcome()))
-                        DirectSound.registerDeferredCallback(owner,
-                            new Runnable(){public void run(){
-                                if(canonicalId!=null
-                                        &&canonicalId.length()>0)
-                                    PendingAlerts.onAsyncDelivered(
-                                        app,canonicalId);
-                                if(onDelivered!=null) try{
-                                    onDelivered.run(); }
-                                    catch(Exception ignored){}
-                            }},
-                            new Runnable(){public void run(){
-                                PendingAlerts.flushAsync(app,
-                                    "deferred-expired");
-                            }});
-                    return;
-                }
-                if(ok){
-                    if(canonicalId!=null&&canonicalId.length()>0)
-                        PendingAlerts.onAsyncDelivered(app,canonicalId);
-                    if(onDelivered!=null){
-                        try{ onDelivered.run(); }catch(Exception ignored){}
-                    }
-                }
+                settleNotify(app,title,body,canonicalId,ok,
+                    onDelivered,onFailed,true);
             }}).start();
             return false;
         }
         boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs);
+        settleNotify(ctx.getApplicationContext(),title,body,
+            canonicalId,ok,onDelivered,onFailed,false);
+        return ok;
+    }
+    // Shared settle for main/off-main: deferred (including
+    // deferred-dropped waiters) confirms only when the
+    // sound plays; expiry/drop releases via onFailed and
+    // retries the pending queue. Off-main deferred also
+    // acks/removes the pending entry promptly (v5.01-A:
+    // it hung until the next flush and re-buzzed).
+    static void settleNotify(final Context app,String title,
+            String body,final String canonicalId,boolean ok,
+            final Runnable onDelivered,final Runnable onFailed,
+            boolean asyncPath){
         if(ok&&wasLastNotifyDeferred()){
-            final Context app=ctx.getApplicationContext();
-            final String owner=canonicalId!=null
-                &&canonicalId.length()>0?canonicalId
-                :alertHash(title,body);
-            if("deferred".equals(DirectSound.lastPlayOutcome()))
+            String outcome=DirectSound.lastPlayOutcome();
+            if("superseded".equals(outcome)){
+                // Preparing sound discarded (newer play /
+                // Stop): not heard, so release + retry path
+                // instead of confirming delivery.
+                runQuiet(onFailed);
+                PendingAlerts.flushAsync(app,"superseded-retry");
+                return;
+            }
+            if("deferred".equals(outcome)
+                    ||"deferred-dropped".equals(outcome)){
+                final String owner=canonicalId!=null
+                    &&canonicalId.length()>0?canonicalId
+                    :alertHash(title,body);
                 DirectSound.registerDeferredCallback(owner,
+                    DirectSound.lastDeferredToken(),
                     new Runnable(){public void run(){
-                        if(onDelivered!=null) try{
-                            onDelivered.run(); }
-                            catch(Exception ignored){}
+                        if(isPendingAlertId(canonicalId))
+                            PendingAlerts.onAsyncDelivered(
+                                app,canonicalId);
+                        runQuiet(onDelivered);
                     }},
                     new Runnable(){public void run(){
+                        runQuiet(onFailed);
                         PendingAlerts.flushAsync(app,
                             "deferred-expired");
                     }});
-            // Posted but unheard: caller (pending flush)
-            // checks wasLastNotifyDeferred and keeps the
-            // entry queued/unacked until the sound plays.
-            return ok;
+                return;
+            }
         }
-        if(ok&&onDelivered!=null){
-            try{ onDelivered.run(); }catch(Exception ignored){}
-        }
-        return ok;
+        if(ok){
+            // Main-thread path: pending copy settled here.
+            // Off-main flush settles its own entry after the
+            // return, so only the caller callback runs.
+            if(asyncPath&&isPendingAlertId(canonicalId))
+                PendingAlerts.onAsyncDelivered(app,canonicalId);
+            runQuiet(onDelivered);
+        }else runQuiet(onFailed);
     }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
         LAST_DEFERRED.set(Boolean.FALSE);
@@ -1564,6 +1600,15 @@ public class WeatherEngine {
         String hash=alertHashFor(title,body,canonicalId);
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
+        // v5.01-A pre-Stop sev1/2 (queued/created at or
+        // before the Stop instant, e.g. a pending entry
+        // dequeued just before Stop) is terminally
+        // suppressed: return true so the caller acks/
+        // removes it, but never post or buzz. New alerts
+        // created after Stop have a later eventTs.
+        if(!testAlert&&DirectSound.suppressedByStopPure(
+                sev,eventTs,EmergencyCoordinator.stopAt(ctx)))
+            return true;
         if(!testAlert&&notifyHashSeen(pr,hash,nowMs,sev,canonicalId))
             return true; // already delivered at >=sev, duplicate sunno
         // No dedupe claim yet: claim only after confirmed
@@ -1594,21 +1639,12 @@ public class WeatherEngine {
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm==null) return false; // before sound: unclaimed, retryable
-        // v3.65 direct sound first, same moment as post. Only
-        // definite failure falls back to old sounding channel,
-        // so never double sound, never silent.
-        boolean directOk=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
-        String playOutcome=DirectSound.lastPlayOutcome();
-        boolean deferredSound=directOk
-            &&("deferred".equals(playOutcome)
-                ||"deferred-dropped".equals(playOutcome));
-        if(deferredSound) LAST_DEFERRED.set(Boolean.TRUE);
-        // Dedupe hash is claimed only after a successful
-        // post (below), and for a deferred sound only when
-        // it actually plays: a failed post / unheard sound
-        // must never burn the duplicate gate.
-        String channelId=directOk?directId
-            :(emerg?EMERGENCY_CHANNEL:CHANNEL);
+        // v5.01-A post FIRST on the silent direct channel,
+        // then play: sound-before-confirmed-post meant a
+        // failed post still buzzed and the retry buzzed
+        // again. A definite play failure reposts the same
+        // tag/id on the sounding fallback channel below.
+        String channelId=directId;
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
         else b=new Notification.Builder(ctx);
@@ -1629,8 +1665,10 @@ public class WeatherEngine {
          .setCategory(Notification.CATEGORY_ALARM)
          // Calendar reminders (normal, important backup)
          // are private on the lock screen, consistently.
-         .setVisibility(canonicalId!=null
-             &&canonicalId.startsWith("calendar:")
+         .setVisibility((canonicalId!=null
+             &&canonicalId.startsWith("calendar:"))
+             ||(title!=null&&title.endsWith(
+                 "calendar reminders missed"))
              ?Notification.VISIBILITY_PRIVATE
              :Notification.VISIBILITY_PUBLIC)
          .setWhen(oldEmerg?eventTs:nowMs)
@@ -1650,14 +1688,6 @@ public class WeatherEngine {
             b.addAction(android.R.drawable.ic_media_pause,
                 "Stop",stopPi);
         }
-        if(!directOk){
-            Uri sound=RingtoneManager.getDefaultUri(emerg
-                ?RingtoneManager.TYPE_ALARM:RingtoneManager.TYPE_NOTIFICATION);
-            if(sound==null) sound=RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            b.setSound(sound)
-             .setVibrate(emerg?new long[]{0,400,150,400}:new long[]{0,250,120,250})
-             .setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE);
-        }
         // v4.16 tag=alertId so the listener can match/cancel
         // the server tray-track duplicate of the same alert.
         // v4.19: record (alertId, own nid) BEFORE posting, so
@@ -1676,19 +1706,73 @@ public class WeatherEngine {
         if(isNormalWeather(title,sev))
             cancelOlderNormalWeather(ctx,nm,
                 canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
-        // Confirmed posted: now claim the dedupe hash --
-        // unless the sound is deferred, in which case the
-        // claim waits until the sound actually plays (the
-        // wrapper registers the ack callback alongside).
+        // Confirmed posted: now the direct sound, same
+        // moment for the user, never before the post.
+        boolean directOk=DirectSound.play(ctx,sev,ownerId);
+        String playOutcome=DirectSound.lastPlayOutcome();
+        boolean deferredSound=directOk
+            &&("deferred".equals(playOutcome)
+                ||"deferred-dropped".equals(playOutcome)
+                ||"superseded".equals(playOutcome));
+        if(deferredSound) LAST_DEFERRED.set(Boolean.TRUE);
+        if(!directOk){
+            // Definite play failure: repost the SAME
+            // tag/id on the sounding fallback channel so
+            // the alert still sounds exactly once.
+            Notification.Builder fb;
+            String fbChannel=emerg?EMERGENCY_CHANNEL:CHANNEL;
+            if(Build.VERSION.SDK_INT>=26)
+                fb=new Notification.Builder(ctx,fbChannel);
+            else fb=new Notification.Builder(ctx);
+            Uri sound=RingtoneManager.getDefaultUri(emerg
+                ?RingtoneManager.TYPE_ALARM
+                :RingtoneManager.TYPE_NOTIFICATION);
+            if(sound==null) sound=RingtoneManager.getDefaultUri(
+                RingtoneManager.TYPE_NOTIFICATION);
+            fb.setSmallIcon(R.drawable.ic_launcher)
+             .setContentTitle(displayTitle(title,sev))
+             .setContentText(body)
+             .setStyle(new Notification.BigTextStyle().bigText(body))
+             .setContentIntent(pi)
+             .setAutoCancel(true)
+             .setPriority(emergNotif&&!oldEmerg
+                 ?Notification.PRIORITY_MAX
+                 :Notification.PRIORITY_HIGH)
+             .setCategory(Notification.CATEGORY_ALARM)
+             .setVisibility((canonicalId!=null
+                 &&canonicalId.startsWith("calendar:"))
+                 ||(title!=null&&title.endsWith(
+                     "calendar reminders missed"))
+                 ?Notification.VISIBILITY_PRIVATE
+                 :Notification.VISIBILITY_PUBLIC)
+             .setWhen(oldEmerg?eventTs:nowMs)
+             .setShowWhen(true)
+             .setSound(sound)
+             .setVibrate(emerg?new long[]{0,400,150,400}
+                 :new long[]{0,250,120,250})
+             .setDefaults(Notification.DEFAULT_SOUND
+                 |Notification.DEFAULT_VIBRATE);
+            if(emergNotif) fb.setSortKey(
+                oldEmerg?"2-emergency-old":"0-emergency");
+            else if(isNormalWeather(title,sev))
+                fb.setSortKey("1-weather-normal");
+            fb.getExtras().putInt("sev",sev);
+            if(canonicalId!=null&&canonicalId.length()>0)
+                nm.notify(canonicalId,id,fb.build());
+            else nm.notify(id,fb.build());
+        }
+        // Claim the dedupe hash after confirmed post+sound
+        // -- unless deferred, where the claim waits until
+        // the sound actually plays (token-guarded callback,
+        // replayed if registration raced the playback).
         if(!testAlert&&!deferredSound)
             claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
-        if(!testAlert&&"deferred".equals(playOutcome)){
+        if(!testAlert&&deferredSound){
             final SharedPreferences fpr=pr;
             final String fHash=hash; final int fSev=sev;
             final String fCanon=canonicalId;
-            // Chain with any wrapper callback: register a
-            // combined claim+previous callback.
             DirectSound.registerDeferredCallback(ownerId,
+                DirectSound.lastDeferredToken(),
                 new Runnable(){public void run(){
                     claimNotifyHash(fpr,fHash,
                         System.currentTimeMillis(),fSev,fCanon);

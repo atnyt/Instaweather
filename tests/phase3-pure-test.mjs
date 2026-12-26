@@ -14,7 +14,7 @@ for (const [n, m] of [['worker', w], ['watchdog', wd]]) {
   ok(m.fcmDeadTokenPure(200, dead) === false, n + ' 200 not dead');
   ok(m.tokenHashPure('abc') === m.tokenHashPure('abc'), n + ' hash stable');
   ok(m.tokenHashPure('abc') !== m.tokenHashPure('abd'), n + ' hash sensitive');
-  const sync = { token: null, tokenDeadHash: m.tokenHashPure('dead') };
+  const sync = { token: null, tokenDeadHash: m.tokenHashPure('dead'), tokenDeadAt: Date.now() };
   ok(m.syncToken({ DEVICE_TOKEN: 'dead' }, sync) === null, n + ' dead fallback blocked');
   ok(m.syncToken({ DEVICE_TOKEN: 'alive' }, sync) === 'alive', n + ' alive fallback');
   ok(m.syncToken({ DEVICE_TOKEN: 'dead' }, { token: 'live' }) === 'live', n + ' sync token wins');

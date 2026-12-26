@@ -20,20 +20,123 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
     // the same notification (never two tray entries).
     static int stableNid(String eventKey){
         String k=eventKey==null?"":eventKey;
-        return 740000+((k.hashCode()&Integer.MAX_VALUE)%90000);
+        // v5.01-A wider slot: 90k hash slots collided
+        // distinct events onto one untagged important
+        // notification, replacing each other.
+        return 740000+((k.hashCode()&Integer.MAX_VALUE)%900000);
     }
-    // Atomic wasShown claim before buzz: check + mark under
-    // BdCalendar's class lock (wasShown/markShown are
-    // synchronized on it), so the phone alarm and the
-    // server backup racing cannot both sound. Returns
-    // true when this caller won the claim.
+    // v5.01-A claim is NOT shown: an in-flight claim (TTL
+    // 4 min, covering deferred sound) stops the phone
+    // alarm and server backup racing into two sounds,
+    // but shown is marked only after confirmed delivery.
+    // Failure/blocked/deferred-dropped releases the claim
+    // so the server backup (or a later catch-up) can
+    // still deliver; process death lets the claim expire
+    // instead of burning the reminder forever.
+    static final long CLAIM_TTL_MS=4*60*1000L;
     static boolean claimShown(Context ctx,String eventKey){
         if(eventKey==null||eventKey.length()==0) return true;
         synchronized(BdCalendar.class){
             if(BdCalendar.wasShown(ctx,eventKey)) return false;
-            BdCalendar.markShown(ctx,eventKey);
+            String canon=BdCalendar.canonicalShownKey(eventKey);
+            SharedPreferences pr=ctx.getSharedPreferences(
+                BdCalendar.PREFS,Context.MODE_PRIVATE);
+            long now=System.currentTimeMillis();
+            StringBuilder sb=new StringBuilder();
+            for(String e:pr.getString("calendarClaims","")
+                    .split(";")){
+                int at=e.lastIndexOf('@'); if(at<=0) continue;
+                try{
+                    long ts=Long.parseLong(e.substring(at+1));
+                    if(now-ts>=CLAIM_TTL_MS) continue;
+                }catch(Exception ignored){ continue; }
+                if(BdCalendar.shownEntryMatches(
+                        e.substring(0,at),canon)) return false;
+                if(sb.length()>0) sb.append(';');
+                sb.append(e);
+            }
+            if(sb.length()>0) sb.append(';');
+            sb.append(BdCalendar.encShownKey(canon))
+              .append('@').append(now);
+            pr.edit().putString("calendarClaims",sb.toString())
+                .commit();
             return true;
         }
+    }
+    static void confirmShown(Context ctx,String eventKey){
+        if(eventKey==null||eventKey.length()==0) return;
+        synchronized(BdCalendar.class){
+            BdCalendar.markShown(ctx,eventKey);
+            releaseShownLocked(ctx,eventKey);
+        }
+    }
+    static void releaseShown(Context ctx,String eventKey){
+        if(eventKey==null||eventKey.length()==0) return;
+        synchronized(BdCalendar.class){
+            releaseShownLocked(ctx,eventKey);
+        }
+    }
+    private static void releaseShownLocked(Context ctx,
+            String eventKey){
+        try{
+            String canon=BdCalendar.canonicalShownKey(eventKey);
+            SharedPreferences pr=ctx.getSharedPreferences(
+                BdCalendar.PREFS,Context.MODE_PRIVATE);
+            StringBuilder sb=new StringBuilder();
+            long stopAt=EmergencyCoordinator.stopAt(ctx);
+            for(String e:pr.getString("calendarClaims","")
+                    .split(";")){
+                int at=e.lastIndexOf('@'); if(at<=0) continue;
+                if(BdCalendar.shownEntryMatches(
+                        e.substring(0,at),canon)){
+                    // Claim taken before an Emergency Stop:
+                    // settle as shown instead of releasing,
+                    // so the backup cannot buzz after Stop.
+                    try{
+                        long ts=Long.parseLong(e.substring(at+1));
+                        if(stopAt>0&&ts<=stopAt)
+                            BdCalendar.markShown(ctx,canon);
+                    }catch(Exception ignored){}
+                    continue;
+                }
+                if(sb.length()>0) sb.append(';');
+                sb.append(e);
+            }
+            pr.edit().putString("calendarClaims",sb.toString())
+                .commit();
+        }catch(Exception ignored){}
+    }
+    // Emergency Stop: in-flight calendar claims settle as
+    // shown, so a deferred-dropped release or a late
+    // server backup cannot buzz after Stop.
+    static void onEmergencyStop(Context ctx){
+        synchronized(BdCalendar.class){
+            try{
+                SharedPreferences pr=ctx.getSharedPreferences(
+                    BdCalendar.PREFS,Context.MODE_PRIVATE);
+                for(String e:pr.getString("calendarClaims","")
+                        .split(";")){
+                    int at=e.lastIndexOf('@'); if(at<=0) continue;
+                    String key=e.substring(0,at);
+                    try{ key=java.net.URLDecoder.decode(
+                        key,"UTF-8"); }catch(Exception ignored){}
+                    BdCalendar.markShown(ctx,key);
+                }
+                pr.edit().remove("calendarClaims").commit();
+            }catch(Exception ignored){}
+        }
+    }
+    static Runnable confirmRunnable(final Context ctx,
+            final String eventKey){
+        final Context app=ctx.getApplicationContext();
+        return new Runnable(){public void run(){
+            confirmShown(app,eventKey); }};
+    }
+    static Runnable releaseRunnable(final Context ctx,
+            final String eventKey){
+        final Context app=ctx.getApplicationContext();
+        return new Runnable(){public void run(){
+            releaseShown(app,eventKey); }};
     }
     // Channel lock-screen visibility update: existing
     // channels keep their importance/sound (Android rule),
@@ -60,6 +163,21 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
     }
     public void onReceive(Context ctx,Intent intent){
         try{
+            // v5.01-A durable companion fallback alarm: this
+            // receiver is the alarm target (exported=false,
+            // calendar alarms already prove delivery).
+            if(intent!=null&&intent.getBooleanExtra(
+                    "companion_check",false)){
+                final Context app=ctx.getApplicationContext();
+                final PendingResult pr=goAsync();
+                new Thread(new Runnable(){public void run(){
+                    try{ PushReceiver.checkPendingCompanions(app); }
+                    catch(Exception ignored){}
+                    finally{ try{ pr.finish(); }
+                        catch(Exception ignored){} }
+                }}).start();
+                return;
+            }
             if(intent!=null&&intent.getBooleanExtra("test",false)){
                 boolean imp=intent.getBooleanExtra("testImportant",false);
                 ensurePrivateChannels(ctx);
@@ -100,21 +218,32 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
             int notifId=stableNid(eventKey);
             String title=ev.optString("title","Event");
             if(ev.optBoolean("important")||ev.optBoolean("importantDay")){
-                boolean posted=notifyImportant(ctx,title,body,notifId);
-                if(!posted){
+                boolean posted=notifyImportant(ctx,title,body,
+                    notifId,"calendar:"+eventKey);
+                if(posted) confirmShown(ctx,eventKey);
+                else{
                     // Fallback notification always: important
                     // channel blocked/FSI refused must not
-                    // lose the reminder entirely.
+                    // lose the reminder entirely. Shown only
+                    // on confirmed delivery; failure releases
+                    // the claim for the server backup.
                     WeatherEngine.notifyAlertSev(ctx,title,body,
-                        notifId,2,"calendar:"+eventKey,null);
+                        notifId,2,"calendar:"+eventKey,
+                        confirmRunnable(ctx,eventKey),
+                        releaseRunnable(ctx,eventKey),0);
                 }
             } else WeatherEngine.notifyAlertSev(ctx,
-                title,body,notifId,2,"calendar:"+eventKey,null);
+                title,body,notifId,2,"calendar:"+eventKey,
+                confirmRunnable(ctx,eventKey),
+                releaseRunnable(ctx,eventKey),0);
             // Rearm EXCLUDING this occurrence (next repeat).
             BdCalendar.rescheduleAll(ctx,eventKey);
         }catch(Exception ignored){}
     }
     static boolean notifyImportant(Context ctx,String title,String body,int id){
+        return notifyImportant(ctx,title,body,id,null);
+    }
+    static boolean notifyImportant(Context ctx,String title,String body,int id,String tag){
         try{
             NotificationManager nm=(NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -152,7 +281,8 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                 ||nm.canUseFullScreenIntent();
             if(fsi) b.setFullScreenIntent(pi,true);
             try{
-                nm.notify(id,b.build());
+                if(tag!=null) nm.notify(tag,id,b.build());
+                else nm.notify(id,b.build());
             }catch(Exception fsiErr){
                 if(!fsi) return false;
                 // FSI refused at post time: repost plain.
@@ -166,7 +296,8 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setContentIntent(pi)
                     .setAutoCancel(true);
-                nm.notify(id,plain.build());
+                if(tag!=null) nm.notify(tag,id,plain.build());
+                else nm.notify(id,plain.build());
             }
             return true;
         }catch(Exception ignored){ return false; }

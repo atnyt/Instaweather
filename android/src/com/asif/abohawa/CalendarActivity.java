@@ -260,35 +260,80 @@ public class CalendarActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin=dp(m); v.setLayoutParams(lp);
     }
-    // Feasible touch targets: expand the hit rect toward
-    // 48dp WITHOUT changing the locked visual size, via a
-    // composite TouchDelegate on the parent. Expansion is
-    // limited: at most 10dp past any visible edge and never
-    // outside the parent, so a tap far from a pill can never
-    // trigger it. The delegate that takes ACTION_DOWN keeps
-    // the whole gesture (no probing other delegates on MOVE).
+    // Invisible hit expansion to a full 48dp target without
+    // changing the locked visual size/position. The delegate
+    // sits on the nearest ancestor that can actually contain a
+    // 48dp rect around the view (the immediate parent often
+    // cannot: e.g. a seg/chip row is only as tall as the pill,
+    // so clamping to the parent made 48dp unreachable). The
+    // rect is computed from live positions on ACTION_DOWN, so
+    // scroll/ancestor shifts can never stale it; real child
+    // bounds still win over an expanded rect (children are
+    // dispatched before the host's delegate), so expansion only
+    // captures otherwise-dead space. No cap: the rect reaches
+    // 48dp whenever some ancestor inside the same scroll
+    // container has room, shifting back inside that ancestor
+    // at edges while still containing the view centre.
     static class MultiTouchDelegate extends TouchDelegate{
-        final java.util.ArrayList<Rect> rects=new java.util.ArrayList<>();
-        final java.util.ArrayList<View> views=new java.util.ArrayList<>();
-        View targeted=null;
-        MultiTouchDelegate(View any){ super(new Rect(),any); }
-        void put(Rect r,View v){
-            int k=views.indexOf(v);
-            if(k>=0) rects.set(k,r); else { rects.add(r); views.add(v); }
+        final java.util.ArrayList<View> views=
+            new java.util.ArrayList<>();
+        final View host; int targetPx=0;
+        View targeted=null; int targetedOx=0, targetedOy=0;
+        MultiTouchDelegate(View host,int targetPx){
+            super(new Rect(),host);
+            this.host=host; this.targetPx=targetPx; }
+        void put(View v,int targetPx){
+            this.targetPx=targetPx;
+            if(!views.contains(v)) views.add(v); }
+        void remove(View v){ views.remove(v); }
+        // Expanded rect of v in host coords, or null if v is
+        // gone/detached. Also returns v's origin via origin[].
+        Rect rectFor(View v,int[] origin){
+            if(v.getVisibility()!=View.VISIBLE
+                    ||v.getParent()==null||v.getWidth()==0
+                    ||v.getHeight()==0) return null;
+            int[] hl=new int[2], vl=new int[2];
+            host.getLocationOnScreen(hl);
+            v.getLocationOnScreen(vl);
+            int ox=vl[0]-hl[0], oy=vl[1]-hl[1];
+            origin[0]=ox; origin[1]=oy;
+            int rw=Math.max(v.getWidth(),targetPx);
+            int rh=Math.max(v.getHeight(),targetPx);
+            int left=ox-(rw-v.getWidth())/2;
+            int top=oy-(rh-v.getHeight())/2;
+            // Shift back inside the host at edges, but only
+            // while the rect still contains the view centre
+            // (a scrolled-out view must never capture touches
+            // at the host edge).
+            if(left<0) left=0;
+            if(top<0) top=0;
+            if(left+rw>host.getWidth()) left=host.getWidth()-rw;
+            if(top+rh>host.getHeight()) top=host.getHeight()-rh;
+            int cx=ox+v.getWidth()/2, cy=oy+v.getHeight()/2;
+            if(cx<left||cx>=left+rw) left=ox-(rw-v.getWidth())/2;
+            if(cy<top||cy>=top+rh) top=oy-(rh-v.getHeight())/2;
+            return new Rect(left,top,left+rw,top+rh);
         }
         public boolean onTouchEvent(MotionEvent e){
             int act=e.getActionMasked();
             if(act==MotionEvent.ACTION_DOWN){
                 targeted=null;
-                for(int k=0;k<views.size();k++)
-                    if(rects.get(k).contains((int)e.getX(),(int)e.getY())){
-                        targeted=views.get(k); break; }
+                int[] origin=new int[2];
+                for(int k=0;k<views.size();k++){
+                    Rect r=rectFor(views.get(k),origin);
+                    if(r!=null&&r.contains((int)e.getX(),
+                            (int)e.getY())){
+                        targeted=views.get(k);
+                        targetedOx=origin[0];
+                        targetedOy=origin[1];
+                        break; }
+                }
                 if(targeted==null) return false;
             }
             if(targeted==null) return false;
             MotionEvent c=MotionEvent.obtain(e);
-            c.setLocation(e.getX()-targeted.getLeft(),
-                e.getY()-targeted.getTop());
+            c.setLocation(e.getX()-targetedOx,
+                e.getY()-targetedOy);
             boolean hit=targeted.dispatchTouchEvent(c);
             c.recycle();
             if(act==MotionEvent.ACTION_UP
@@ -296,35 +341,89 @@ public class CalendarActivity extends Activity{
             return hit;
         }
     }
+    final java.util.Set<View> touchExpanded=
+        java.util.Collections.newSetFromMap(
+            new java.util.WeakHashMap<View,Boolean>());
+    // Weak value too: a strong host ref would keep the whole
+    // detached tree (host -> ... -> view key) alive forever.
+    final java.util.WeakHashMap<View,
+        java.lang.ref.WeakReference<View>> touchHost=
+        new java.util.WeakHashMap<>();
     void expandTouch(final View v){
+        // Retry on every layout: a pre-layout or GONE view has
+        // no size yet, and the old one-shot post() silently
+        // gave up. The listener is registered once per view.
+        if(touchExpanded.add(v)){
+            v.addOnLayoutChangeListener(
+                new View.OnLayoutChangeListener(){
+                public void onLayoutChange(View vv,int l,int t,
+                        int r,int b,int ol,int ot,int orr,int ob){
+                    applyExpandTouch(vv); }});
+        }
         v.post(new Runnable(){ public void run(){
-            View parent=(View)v.getParent();
-            if(parent==null||v.getWidth()==0||v.getHeight()==0) return;
-            Rect r=new Rect();
-            v.getHitRect(r);
-            int cap=dp(10);
-            int needW=dp(48)-r.width(), needH=dp(48)-r.height();
-            if(needW>0){
-                r.left-=Math.min(cap,needW/2);
-                r.right+=Math.min(cap,needW-needW/2);
-            }
-            if(needH>0){
-                r.top-=Math.min(cap,needH/2);
-                r.bottom+=Math.min(cap,needH-needH/2);
-            }
-            // never trigger from outside the parent's own area
-            r.left=Math.max(0,r.left); r.top=Math.max(0,r.top);
-            r.right=Math.min(parent.getWidth(),r.right);
-            r.bottom=Math.min(parent.getHeight(),r.bottom);
-            TouchDelegate cur=parent.getTouchDelegate();
-            if(cur instanceof MultiTouchDelegate)
-                ((MultiTouchDelegate)cur).put(r,v);
-            else if(cur==null){
-                MultiTouchDelegate m=new MultiTouchDelegate(v);
-                m.put(r,v); parent.setTouchDelegate(m);
-            }
-            // a foreign delegate already owns the parent: leave it
-        }});
+            applyExpandTouch(v); }});
+    }
+    void applyExpandTouch(View v){
+        if(v.getWidth()==0||v.getHeight()==0
+                ||!(v.getParent() instanceof View)) return;
+        int target=dp(48);
+        // Ancestor chain inside the same scroll container:
+        // crossing a ScrollView would make host coords depend
+        // on scroll position, so stop at its content root.
+        java.util.ArrayList<View> chain=
+            new java.util.ArrayList<>();
+        View anc=(View)v.getParent();
+        while(anc!=null){
+            if(anc instanceof ScrollView
+                    ||anc instanceof HorizontalScrollView) break;
+            chain.add(anc);
+            anc=anc.getParent() instanceof View
+                ?(View)anc.getParent():null;
+        }
+        if(chain.isEmpty()) return;
+        // v's bounds in each ancestor's coords, accumulated.
+        View host=null; View fallback=null;
+        int offX=v.getLeft(), offY=v.getTop();
+        for(View a:chain){
+            android.view.TouchDelegate cur=a.getTouchDelegate();
+            boolean usable=cur==null
+                ||cur instanceof MultiTouchDelegate;
+            if(usable) fallback=a;
+            int rw=Math.max(v.getWidth(),target);
+            int rh=Math.max(v.getHeight(),target);
+            int left=offX-(rw-v.getWidth())/2;
+            int top=offY-(rh-v.getHeight())/2;
+            if(left<0) left=0;
+            if(top<0) top=0;
+            if(left+rw>a.getWidth()) left=a.getWidth()-rw;
+            if(top+rh>a.getHeight()) top=a.getHeight()-rh;
+            int cx=offX+v.getWidth()/2, cy=offY+v.getHeight()/2;
+            boolean fits=usable&&a.getWidth()>=rw
+                &&a.getHeight()>=rh
+                &&cx>=left&&cx<left+rw&&cy>=top&&cy<top+rh;
+            if(fits){ host=a; break; }
+            offX+=a.getLeft(); offY+=a.getTop();
+        }
+        if(host==null) host=fallback;
+        if(host==null) return;
+        java.lang.ref.WeakReference<View> prevRef=
+            touchHost.get(v);
+        View prev=prevRef!=null?prevRef.get():null;
+        if(prev!=null&&prev!=host
+                &&prev.getTouchDelegate()
+                    instanceof MultiTouchDelegate)
+            ((MultiTouchDelegate)prev.getTouchDelegate())
+                .remove(v);
+        android.view.TouchDelegate cur=host.getTouchDelegate();
+        if(cur instanceof MultiTouchDelegate)
+            ((MultiTouchDelegate)cur).put(v,target);
+        else if(cur==null){
+            MultiTouchDelegate m=
+                new MultiTouchDelegate(host,target);
+            m.put(v,target); host.setTouchDelegate(m);
+        } else return; // foreign delegate appeared; leave it
+        touchHost.put(v,
+            new java.lang.ref.WeakReference<View>(host));
     }
     TextView circleBtn(String s,View.OnClickListener cl){
         TextView t=tv(s,17,WHITE,2); t.setGravity(Gravity.CENTER);
@@ -367,6 +466,22 @@ public class CalendarActivity extends Activity{
         return d==Calendar.FRIDAY||d==Calendar.SATURDAY; }
     String fmt(Calendar c,String p){
         return new SimpleDateFormat(p,Locale.ENGLISH).format(c.getTime()); }
+    // Compact Week-lane time: "9a\u201310a", "9:30\u201310:45a"
+    // (suffix once when both ends share it). A Week column is
+    // ~37dp, so the full "9:00 AM \u2013 10:00 AM" could only
+    // ellipsise; Day view keeps the full label unchanged.
+    String shortTime(int mins,boolean suffix){
+        int m=Math.max(0,Math.min(1440,mins))%1440;
+        int h=((m/60+11)%12)+1;
+        String s=m%60==0?""+h
+            :String.format(Locale.ENGLISH,"%d:%02d",h,m%60);
+        return suffix?s+(m/60<12?"a":"p"):s;
+    }
+    String compactRange(int s,int en){
+        boolean same=(Math.min(s,1439)/60<12)
+            ==(Math.min(en,1440)%1440/60<12);
+        return shortTime(s,!same)+"\u2013"+shortTime(en,true);
+    }
     String timeLabel(int mins){
         int m=Math.max(0,Math.min(1440,mins))%1440; // 1440=12:00 AM
         return String.format(Locale.ENGLISH,"%d:%02d %s",
@@ -403,11 +518,10 @@ public class CalendarActivity extends Activity{
         render();
         if(bodyScroll!=null) bodyScroll.post(new Runnable(){
             public void run(){ bodyScroll.scrollTo(0,bodyY); }});
-        View[] parents={titlesView!=null
-                ?(View)titlesView.getParent():null,
-            segPills[0]!=null?(View)segPills[0].getParent():null,
-            todayPill!=null?(View)todayPill.getParent():null};
-        for(View p:parents) if(p!=null) p.setTouchDelegate(null);
+        // Delegates live on the nearest fitting ancestor and
+        // compute rects live; re-applying refreshes the host
+        // choice after resize. Never null a host delegate:
+        // it may serve several expanded views.
         if(titlesView!=null) expandTouch(titlesView);
         for(TextView pill:segPills) if(pill!=null) expandTouch(pill);
         if(todayPill!=null) expandTouch(todayPill);
@@ -446,7 +560,8 @@ public class CalendarActivity extends Activity{
         titleTv.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(titleTv);
         subTv=tv("",11,SECOND,1);
-        subTv.setSingleLine(true);
+        subTv.setMaxLines(1); // autosize pattern, not singleLine
+        subTv.setEllipsize(null);
         // no truncation: shrink 11->9sp to fit the full subtitle
         subTv.setAutoSizeTextTypeUniformWithConfiguration(9,11,1,
             android.util.TypedValue.COMPLEX_UNIT_SP);
@@ -475,9 +590,29 @@ public class CalendarActivity extends Activity{
             segPills[i].setGravity(Gravity.CENTER);
             segPills[i].setPadding(0,dp(10),0,dp(10));
             segPills[i].setOnClickListener(new View.OnClickListener(){
-                public void onClick(View v){ mode=m;
-                    // tab switch keeps the viewed period (cursor);
-                    // it must not jump to the selected day
+                public void onClick(View v){
+                    // Day<->Week keep the same selected day: Week
+                    // entered from Day shows the week containing
+                    // Day's day; Day entered from Week shows the
+                    // selected day of that week (cursor if the
+                    // selection lies outside it, e.g. after Month
+                    // stepping). Other switches keep the viewed
+                    // period (cursor) and never jump.
+                    if(m==2&&mode==3)
+                        cursor=(Calendar)selected.clone();
+                    else if(m==3&&mode==2){
+                        Calendar ws=(Calendar)cursor.clone();
+                        ws.add(Calendar.DAY_OF_YEAR,
+                            -(ws.get(Calendar.DAY_OF_WEEK)-1));
+                        Calendar we=(Calendar)ws.clone();
+                        we.add(Calendar.DAY_OF_YEAR,6);
+                        if(BdCalendar.strip(selected)
+                                .before(BdCalendar.strip(ws))
+                            ||BdCalendar.strip(selected)
+                                .after(BdCalendar.strip(we)))
+                            selected=(Calendar)cursor.clone();
+                    }
+                    mode=m;
                     render(); }});
             addW(seg,segPills[i],1,i>0?4:0); expandTouch(segPills[i]);
         }
@@ -1185,7 +1320,10 @@ public class CalendarActivity extends Activity{
                 ViewGroup.LayoutParams.MATCH_PARENT,dp(8)));
             cell.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){
-                    selected=(Calendar)day.clone(); render(); }});
+                    // cursor follows within the same week, so
+                    // Day and Week always agree on the day
+                    selected=(Calendar)day.clone();
+                    cursor=(Calendar)day.clone(); render(); }});
             if(i>0){ View sep=new View(this); // v4.79 column separator
                 sep.setBackgroundColor(0xFF222222);
                 LinearLayout.LayoutParams spl=new LinearLayout.LayoutParams(
@@ -1493,10 +1631,15 @@ public class CalendarActivity extends Activity{
             t.setMaxLines(blockH>=dp(64)?2:1);
             t.setIncludeFontPadding(false);
             block.addView(t);
-            TextView tm=tv(timeLabel(s)+" – "+timeLabel(en),
+            TextView tm=tv(weekStart!=null?compactRange(s,en)
+                :timeLabel(s)+" \u2013 "+timeLabel(en),
                 tiny?8:11,SECOND,1);
-            tm.setSingleLine(true);
-            tm.setEllipsize(TextUtils.TruncateAt.END);
+            // Shrink to fit the lane, never ellipsise the time
+            tm.setMaxLines(1);
+            tm.setEllipsize(null);
+            tm.setAutoSizeTextTypeUniformWithConfiguration(
+                6,tiny?8:11,1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
             tm.setIncludeFontPadding(false);
             block.addView(tm);
             FrameLayout.LayoutParams bl=new FrameLayout.LayoutParams(w,
@@ -2709,7 +2852,8 @@ public class CalendarActivity extends Activity{
         for(int i=1;i<=12;i++){
             final int hh=i;
             TextView o=tv(""+i,16,0xFF6E6E6E,2); o.setGravity(Gravity.CENTER);
-            o.setPadding(0,dp(11),0,dp(11)); o.setMinHeight(dp(48)); // v4.92 touch
+            o.setPadding(0,dp(11),0,dp(11)); // v4.90 visual row height
+            expandTouch(o); // invisible 48dp hit, row stays visual
             hourViews[i]=o;
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ h[0]=hh; paint.run(); }});
@@ -2721,7 +2865,7 @@ public class CalendarActivity extends Activity{
             final int mm=i;
             TextView o=tv(String.format(Locale.ENGLISH,"%02d",i),16,0xFF6E6E6E,2);
             o.setGravity(Gravity.CENTER); o.setPadding(0,dp(11),0,dp(11));
-            o.setMinHeight(dp(48)); // v4.92 touch
+            expandTouch(o); // invisible 48dp hit, row stays visual
             minViews[i]=o;
             o.setOnClickListener(new View.OnClickListener(){
                 public void onClick(View v){ mi[0]=mm; paint.run(); }});
@@ -2729,9 +2873,9 @@ public class CalendarActivity extends Activity{
         }
         LinearLayout apcol=col();
         final TextView am=tv("AM",16,0xFF6E6E6E,2); am.setGravity(Gravity.CENTER);
-        am.setPadding(0,dp(11),0,dp(11)); am.setMinHeight(dp(48)); apViews[0]=am;
+        am.setPadding(0,dp(11),0,dp(11)); expandTouch(am); apViews[0]=am;
         final TextView pmv=tv("PM",16,0xFF6E6E6E,2); pmv.setGravity(Gravity.CENTER);
-        pmv.setPadding(0,dp(11),0,dp(11)); pmv.setMinHeight(dp(48)); apViews[1]=pmv;
+        pmv.setPadding(0,dp(11),0,dp(11)); expandTouch(pmv); apViews[1]=pmv;
         am.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){ pm[0]=false; paint.run(); }});
         pmv.setOnClickListener(new View.OnClickListener(){
@@ -2753,9 +2897,13 @@ public class CalendarActivity extends Activity{
                 d.dismiss(); pick.pick(hour24*60+mi[0]); }});
         paint.run(); d.show();
         // v4.81 auto-scroll columns to selected time on open
+        // Scroll by the rows' real tops (visual row height,
+        // not the old forced 48dp), selected row near centre
         hs.post(new Runnable(){ public void run(){
-            hs.scrollTo(0,Math.max(0,(h[0]-1)*dp(48)-dp(96))); }});
+            if(hourViews[h[0]]!=null) hs.scrollTo(0,Math.max(0,
+                hourViews[h[0]].getTop()-dp(96))); }});
         ms.post(new Runnable(){ public void run(){
-            ms.scrollTo(0,Math.max(0,mi[0]*dp(48)-dp(96))); }});
+            if(minViews[mi[0]]!=null) ms.scrollTo(0,Math.max(0,
+                minViews[mi[0]].getTop()-dp(96))); }});
     }
 }

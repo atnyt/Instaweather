@@ -102,6 +102,43 @@ public class PendingAlerts {
             Context.MODE_PRIVATE);
     }
 
+    // v5.01-A Emergency Stop suppression: a sev1/2 entry
+    // created/queued at or before the Stop instant must
+    // never buzz after it (pending queue / listener
+    // flush included). Entries created after Stop are
+    // genuinely new and untouched. Pure for self-check.
+    static boolean preStopEntryPure(int sev,long createdAt,
+            long queuedAt,long stopAt){
+        if(sev>=3||stopAt<=0) return false;
+        return (queuedAt>0&&queuedAt<=stopAt)
+            ||(createdAt>0&&createdAt<=stopAt);
+    }
+    static void purgePreStop(Context app,long stopAt){
+        if(stopAt<=0) return;
+        synchronized(SHOW_LOCK){
+            try{
+                SharedPreferences pr=prefs(app);
+                JSONArray arr=new JSONArray(
+                    pr.getString("localPending","[]"));
+                JSONArray keep=new JSONArray();
+                for(int i=0;i<arr.length();i++){
+                    JSONObject a=arr.optJSONObject(i);
+                    if(a==null) continue;
+                    if(preStopEntryPure(a.optInt("sev",1),
+                            a.optLong("createdAt",0),
+                            a.optLong("queuedAt",0),stopAt)){
+                        String id=a.optString("alertId","");
+                        if(id.length()>0) ackAlertAsync(app,id);
+                        continue;
+                    }
+                    keep.put(a);
+                }
+                pr.edit().putString("localPending",
+                    keep.toString()).commit();
+            }catch(Exception ignored){}
+        }
+    }
+
     // ---- Screen-on / unlock receiver (runtime only) ----
     // ACTION_SCREEN_ON / USER_PRESENT cannot be manifest-declared
     // on modern Android; registration lives as long as the
@@ -571,6 +608,10 @@ public class PendingAlerts {
     static int flush(Context app, String why) {
         int shown = 0;
         long now = System.currentTimeMillis();
+        // v5.01-A durable companion fallback recheck on
+        // every flush (app open / alarm / push wake).
+        try { PushReceiver.checkPendingCompanionsAsync(app); }
+        catch (Exception ignored) {}
         try {
             android.os.PowerManager pm=(android.os.PowerManager)app.getSystemService(Context.POWER_SERVICE);
             shown += flushLocal(app, now, pm!=null&&pm.isInteractive());
@@ -666,6 +707,20 @@ public class PendingAlerts {
             boolean retry, boolean hold) {
         int shown = 0;
         long now = System.currentTimeMillis();
+        // v5.01-A listener/alarm double-fetch: both paths
+        // passed their gate before either stamped
+        // prefetchAt, then serialised on FETCH_LOCK and
+        // fetched twice. Inside the lock, a poll/prefetch
+        // whose last fetch finished <45s ago (every poll
+        // interval is >=60s) skips the network entirely.
+        if (why != null && (why.startsWith("prefetch")
+                || why.equals("pending-poll"))) {
+            long lastFetch = prefs(app).getLong("prefetchAt", 0);
+            if (lastFetch > 0 && now - lastFetch < 45 * 1000L) {
+                lastFetchOk = true;
+                return flushLocal(app, now, interactive(app));
+            }
+        }
         lastFetchOk = false;
         try {
             // Shared gate stamps prefetchAt AFTER the fetch
@@ -1150,6 +1205,16 @@ public class PendingAlerts {
                         continue;
                     }
                     long queuedAt = a.optLong("queuedAt", createdAt);
+                    // v5.01-A pre-Stop sev1/2: terminal
+                    // drop + ack, never a post-Stop buzz.
+                    if (preStopEntryPure(sev, createdAt,
+                            queuedAt,
+                            EmergencyCoordinator.stopAt(app))) {
+                        String pid = a.optString("alertId", "");
+                        if (pid.length() > 0)
+                            ackAlertAsync(app, pid);
+                        continue;
+                    }
                     if (holdEligible(sev,
                             a.optBoolean("hold", false),
                             screenOn, queuedAt, now,
@@ -1161,18 +1226,27 @@ screenOffSoundOn(app))) claim.add(a);
                         keep.toString()).apply();
                     return 0;
                 }
-                // v4.54: normal weather collapses to the
-                // latest only. Older rows are acked/dropped
-                // only AFTER the latest is confirmed shown;
-                // if it fails they stay queued, never lost.
-                // Emergency/calendar/moon untouched.
-                // v4.94: tie-break equal createdAt by queuedAt
-                // so exactly one latest normal survives.
+                // v4.54 normal weather collapses to the
+                // latest only. v5.01-A: older normals are
+                // terminally dropped/acked as soon as a
+                // newer normal exists (claim or held),
+                // regardless of whether the latest then
+                // delivers, defers or drops -- otherwise
+                // they buzzed stale on the next flush.
                 JSONObject latestNormal=null;
-                for (JSONObject a : claim) {
-                    if (!WeatherEngine.isNormalWeather(
+                java.util.List<JSONObject> allNormals=
+                    new java.util.ArrayList<>();
+                for (JSONObject a : claim)
+                    if (WeatherEngine.isNormalWeather(
                             a.optString("title", ""),
-                            a.optInt("sev", 1))) continue;
+                            a.optInt("sev", 1))) allNormals.add(a);
+                for (int i = 0; i < keep.length(); i++) {
+                    JSONObject a = keep.optJSONObject(i);
+                    if (a != null && WeatherEngine.isNormalWeather(
+                            a.optString("title", ""),
+                            a.optInt("sev", 1))) allNormals.add(a);
+                }
+                for (JSONObject a : allNormals) {
                     if (latestNormal==null
                         || a.optLong("createdAt",0)
                             > latestNormal.optLong("createdAt",0)
@@ -1187,46 +1261,29 @@ screenOffSoundOn(app))) claim.add(a);
                 if (latestNormal != null
                         && newestExpiredNormal
                             > latestNormal.optLong("createdAt", 0)) {
-                    // The latest normal already expired/dropped:
-                    // older normals must not buzz stale in its
-                    // place -- drop them too.
-                    java.util.List<JSONObject> keptClaim =
-                        new java.util.ArrayList<>();
-                    for (JSONObject a : claim) {
-                        if (WeatherEngine.isNormalWeather(
-                                a.optString("title", ""),
-                                a.optInt("sev", 1))) {
-                            collapsed.add(a);
-                            continue;
-                        }
-                        keptClaim.add(a);
-                    }
-                    claim = keptClaim;
+                    // Latest normal already expired: every
+                    // older normal drops with it.
+                    collapsed.addAll(allNormals);
                     latestNormal = null;
-                    // Dropped, not delivered: ack/remove below
-                    // via normalDropped handling.
+                } else if (latestNormal != null) {
+                    for (JSONObject a : allNormals)
+                        if (a != latestNormal) collapsed.add(a);
+                }
+                if (!collapsed.isEmpty()) {
+                    claim.removeAll(collapsed);
+                    JSONArray keep2 = new JSONArray();
+                    for (int i = 0; i < keep.length(); i++) {
+                        JSONObject a = keep.optJSONObject(i);
+                        if (a != null && !collapsed.contains(a))
+                            keep2.put(a);
+                    }
+                    keep = keep2;
                     for (JSONObject a : collapsed) {
-                        removePendingEntry(app, a);
                         String oldId = a.optString("alertId", "");
                         if (oldId.length() > 0)
                             ackAlertAsync(app, oldId);
                     }
                     collapsed.clear();
-                }
-                if (latestNormal != null) {
-                    java.util.List<JSONObject> keptClaim =
-                        new java.util.ArrayList<>();
-                    for (JSONObject a : claim) {
-                        if (a != latestNormal
-                                && WeatherEngine.isNormalWeather(
-                                a.optString("title", ""),
-                                a.optInt("sev", 1))) {
-                            collapsed.add(a);
-                            continue;
-                        }
-                        keptClaim.add(a);
-                    }
-                    claim = keptClaim;
                 }
                 // v4.94: sev3 first, then oldest; a sev3 never
                 // waits behind a queue of sev1/2 prepares.
@@ -1245,7 +1302,6 @@ screenOffSoundOn(app))) claim.add(a);
                 for (int i = 0; i < keep.length(); i++)
                     stillQueued.put(keep.optJSONObject(i));
                 for (JSONObject a : claim) stillQueued.put(a);
-                for (JSONObject a : collapsed) stillQueued.put(a);
                 pr.edit().putString("localPending",
                     stillQueued.toString()).commit();
                 boolean normalDelivered = false;
@@ -1399,14 +1455,8 @@ screenOffSoundOn(app))) claim.add(a);
                         } catch (Exception ignored) {}
                     }
                 }
-                if (normalDelivered) {
-                    for (JSONObject a : collapsed) {
-                        removePendingEntry(app, a);
-                        String oldId = a.optString("alertId", "");
-                        if (oldId.length() > 0)
-                            ackAlertAsync(app, oldId);
-                    }
-                }
+                // Collapsed older normals were already
+                // terminally dropped above (v5.01-A).
             } catch (Exception ignored) {}
             return shown;
         }

@@ -60,6 +60,9 @@
  *     DEVICE_TOKEN property is unchanged (hash compared, token
  *     never logged/stored); updating DEVICE_TOKEN resumes at
  *     once with a fresh attempt budget. Email still sends.
+ *     The park expires after 7 days (same as both Workers):
+ *     one retry then happens, and a still-dead token re-parks
+ *     with a fresh timestamp.
  *
  * Safety shape:
  *   - Fixed templates only. No function accepts a recipient, title,
@@ -107,6 +110,7 @@ var MAX_EMAIL_ATTEMPTS = 12;           // per transition
 var MAX_EMAILS_PER_DAY = 20;           // flap guard, push unaffected
 var CONTROL_TTL = '900s';
 var RETRY_WINDOW_MS = 6 * 60 * 60 * 1000; // exhausted attempts reopen after 6h
+var DEAD_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // dead-token park expiry
 
 var DOWN_TITLE = 'Instaweather server problem';
 var DOWN_BODY =
@@ -389,6 +393,17 @@ function selfTest() {
   expect('state sanitize: deadTokenHash string kept/defaulted',
     sanitizeState_({deadTokenHash: 'x-y'}).deadTokenHash === 'x-y' &&
     sanitizeState_({deadTokenHash: 42}).deadTokenHash === '');
+  expect('dead token park: fresh marker parks',
+    deadTokenParkActive_(1000000, 1000000 + 3600000));
+  expect('dead token park: expires after 7 days',
+    !deadTokenParkActive_(1000000,
+      1000000 + DEAD_TOKEN_TTL_MS));
+  expect('dead token park: missing/future marker expires',
+    !deadTokenParkActive_(0, 1000000) &&
+    !deadTokenParkActive_(2000000, 1000000));
+  expect('state sanitize: deadTokenAt kept/defaulted',
+    sanitizeState_({deadTokenAt: 123}).deadTokenAt === 123 &&
+    sanitizeState_({deadTokenAt: 'x'}).deadTokenAt === 0);
 
   Logger.log(fails.length
     ? 'selfTest: FAIL — ' + fails.join('; ')
@@ -603,19 +618,38 @@ function retryWindowReopen_(attempts, max, lastAttemptAt, now) {
 }
 
 /**
+ * Pure: is a dead-token park still active? Missing or
+ * future timestamps are corrupt/legacy markers and expire
+ * at once (one retry re-marks with a sane time); a valid
+ * marker parks for DEAD_TOKEN_TTL_MS (7 days, same as
+ * both Workers), then one retry happens.
+ */
+function deadTokenParkActive_(deadTokenAt, now) {
+  return typeof deadTokenAt === 'number' &&
+    isFinite(deadTokenAt) && deadTokenAt > 0 &&
+    deadTokenAt <= now &&
+    now - deadTokenAt < DEAD_TOKEN_TTL_MS;
+}
+
+/**
  * v4.93 dead-token gate: true while the DEVICE_TOKEN
  * property is still the known-dead token (push retries
  * park, email unaffected). A changed token clears the
  * marker and resets push attempt budgets so recovery is
- * immediate, not after the 6h retry window.
+ * immediate, not after the 6h retry window. The park
+ * also expires after 7 days: the marker clears, budgets
+ * reset, and one retry happens (a still-dead token
+ * re-parks with a fresh deadTokenAt).
  */
 function deadTokenParked_(state) {
   if (!state.deadTokenHash) return false;
   var token = PropertiesService.getScriptProperties()
     .getProperty('DEVICE_TOKEN') || '';
-  if (token && tokenHash_(token) === state.deadTokenHash)
+  if (token && tokenHash_(token) === state.deadTokenHash &&
+      deadTokenParkActive_(state.deadTokenAt, Date.now()))
     return true;
   state.deadTokenHash = '';
+  state.deadTokenAt = 0;
   state.downPushAttempts = 0;
   state.recoveryPushAttempts = 0;
   state.reminderAttempts = 0;
@@ -647,8 +681,8 @@ function attemptDownAlert_(state, now, health) {
   var pushResult = null;
   if (!state.downPushOk && deadTokenParked_(state)) {
     pushResult = {ok: false, deadToken: true,
-      error: 'UNREGISTERED parked: update DEVICE_TOKEN ' +
-        'Script Property from the app'};
+      error: 'UNREGISTERED parked (7-day expiry): update ' +
+        'DEVICE_TOKEN Script Property from the app'};
     state.lastPushError = pushResult.error;
   } else if (!state.downPushOk &&
       state.downPushAttempts < MAX_PUSH_ATTEMPTS) {
@@ -662,8 +696,10 @@ function attemptDownAlert_(state, now, health) {
       state.lastPushError = '';
     } else {
       state.lastPushError = pushResult.error;
-      if (pushResult.deadToken)
+      if (pushResult.deadToken) {
         state.deadTokenHash = pushResult.tokenHash || '';
+        state.deadTokenAt = now;
+      }
     }
   } else if (state.downPushOk && !deadTokenParked_(state) &&
       now - Math.max(state.lastPushAt || 0,
@@ -684,8 +720,10 @@ function attemptDownAlert_(state, now, health) {
       state.lastPushError = '';
     } else {
       state.lastPushError = reminder.error;
-      if (reminder.deadToken)
+      if (reminder.deadToken) {
         state.deadTokenHash = reminder.tokenHash || '';
+        state.deadTokenAt = now;
+      }
     }
   }
   if (!state.downEmailOk &&
@@ -732,8 +770,8 @@ function attemptRecovery_(state, now) {
   var pushResult = null;
   if (!state.recoveryPushOk && deadTokenParked_(state)) {
     pushResult = {ok: false, deadToken: true,
-      error: 'UNREGISTERED parked: update DEVICE_TOKEN ' +
-        'Script Property from the app'};
+      error: 'UNREGISTERED parked (7-day expiry): update ' +
+        'DEVICE_TOKEN Script Property from the app'};
     state.lastPushError = pushResult.error;
   } else if (!state.recoveryPushOk &&
       state.recoveryPushAttempts < MAX_PUSH_ATTEMPTS) {
@@ -744,8 +782,10 @@ function attemptRecovery_(state, now) {
     if (pushResult.ok) state.recoveryPushOk = true;
     else {
       state.lastPushError = pushResult.error;
-      if (pushResult.deadToken)
+      if (pushResult.deadToken) {
         state.deadTokenHash = pushResult.tokenHash || '';
+        state.deadTokenAt = now;
+      }
     }
   }
   if (!state.recoveryEmailOk &&
@@ -775,8 +815,9 @@ function attemptRecovery_(state, now) {
 }
 
 function resetEpisode_(state) {
-  // deadTokenHash intentionally survives episode reset:
-  // the token stays dead until DEVICE_TOKEN changes.
+  // deadTokenHash/deadTokenAt intentionally survive episode
+  // reset: the token stays dead until DEVICE_TOKEN changes
+  // or the 7-day park expires.
   state.consecutiveHealthy = 0;
   state.alertedDown = false;
   state.pendingRecovery = false;
@@ -1208,7 +1249,7 @@ function sanitizeState_(state) {
     'lastCheckAt', 'lastPushAt', 'lastReminderAttemptAt',
     'downPushLastAttemptAt', 'downEmailLastAttemptAt',
     'recoveryPushLastAttemptAt', 'recoveryEmailLastAttemptAt',
-    'episodeStartedAt', 'firstFailAt', 'recoveredAt'
+    'episodeStartedAt', 'firstFailAt', 'recoveredAt', 'deadTokenAt'
   ];
   numFields.forEach(function (name) {
     if (typeof state[name] !== 'number' || !isFinite(state[name]) ||

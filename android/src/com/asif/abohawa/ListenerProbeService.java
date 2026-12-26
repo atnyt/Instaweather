@@ -282,6 +282,10 @@ public class ListenerProbeService extends NotificationListenerService {
                         Math.max(maxGap, gap)).apply();
             } catch (Exception ignored) {}
             EmergencyCoordinator.checkSoundDeadline(app);
+            // v5.01-A durable companion fallback recheck
+            // (heartbeat cadence itself unchanged).
+            try { PushReceiver.checkPendingCompanionsAsync(app); }
+            catch (Exception ignored) {}
             try { EmergencyTest.listenerTick(app); } catch (Exception ignored) {}
             maybeEmergencyHealth(app);
             maybeOffscreenCheck(app);
@@ -714,7 +718,34 @@ public class ListenerProbeService extends NotificationListenerService {
 
     @Override public void onNotificationRemoved(
             StatusBarNotification sbn) {
-        // Nothing read or stored, for any app.
+        // Privacy: other apps nothing read/stored. Own app
+        // companion tag only (v5.01-A): a companion the
+        // user dismissed already displayed/sounded, so
+        // confirm it and drop the pending fallback --
+        // otherwise the fallback rendered a second sound.
+        try {
+            if (sbn == null) return;
+            if (!getPackageName().equals(sbn.getPackageName()))
+                return;
+            Context app = getApplicationContext();
+            SharedPreferences pr = prefs(app);
+            String tag = PushReceiver.canonicalControlId(
+                sbn.getTag());
+            if (tag == null) return;
+            boolean ownTagged = PushReceiver.isOwnNotif(pr, tag,
+                sbn.getId(), System.currentTimeMillis());
+            if (ownTagged) return;
+            String[] entry =
+                PushReceiver.pendingCompanionEntry(pr, tag);
+            if (entry == null) return;
+            synchronized (PushReceiver.class) {
+                if (PushReceiver.pendingCompanionEntry(pr, tag)
+                        == null) return;
+                PushReceiver.recordControlBuzz(app, tag,
+                    entry[0], System.currentTimeMillis());
+                PushReceiver.removePendingCompanion(app, tag);
+            }
+        } catch (Exception ignored) {}
     }
 
     static String statusText(Context ctx) {

@@ -213,17 +213,22 @@ public class PushReceiver extends BroadcastReceiver {
             String controlId0, String type, long now) {
         String controlId = canonicalControlId(controlId0);
         if (controlId == null || controlId.length() == 0) return;
+        // v5.01-A stamp with DEVICE confirmation time, not
+        // the server ts: an old server ts made idSetAdd
+        // prune every newer seen id (age < -5min) and the
+        // entry itself could already look expired.
+        long stamp = System.currentTimeMillis();
         SharedPreferences pr = prefs(ctx);
         SharedPreferences.Editor ed = pr.edit()
             .putString("controlSeenIds", idSetAdd(
                 pr.getString("controlSeenIds", ""), controlId,
-                now, CONTROL_DEDUPE_MS, 32))
+                stamp, CONTROL_DEDUPE_MS, 32))
             .putString("lastControlId", controlId)
-            .putLong("lastControlAt", now);
+            .putLong("lastControlAt", stamp);
         if (!isSimControl(controlId) && type != null
                 && type.length() > 0)
             ed.putString("controlBuzzType", type)
-              .putLong("controlBuzzAt", now);
+              .putLong("controlBuzzAt", stamp);
         ed.commit();
     }
     // Silent receipt of an already-buzzed control: the
@@ -255,28 +260,44 @@ public class PushReceiver extends BroadcastReceiver {
     }
     // Pending companions are a MAP (several controls can be
     // in flight at once; the old single slot lost all but
-    // the last). Stored as encId|type|serverTs|at entries
-    // separated by ';', capped, legacy single-slot keys
-    // mirrored for older readers/status.
+    // the last). v5.01-A durable entry:
+    // encId|type|serverTs|at|encTitle|encBody|attempts
+    // (legacy 4-field entries still read). Title/body ride
+    // in prefs so the fallback survives process death /
+    // container freeze; the deadline is at+15s and is
+    // rechecked on listener heartbeat, pending flush,
+    // Scheduler.schedule and a dedicated alarm.
     static synchronized void addPendingCompanion(Context ctx,
             String controlId, String type, long serverTs,
             long now) {
+        addPendingCompanion(ctx,controlId,type,serverTs,now,
+            "","",0);
+    }
+    static synchronized void addPendingCompanion(Context ctx,
+            String controlId, String type, long serverTs,
+            long now,String title,String body,int attempts) {
         String id = canonicalControlId(controlId);
         if (id == null || id.length() == 0) return;
         SharedPreferences pr = prefs(ctx);
         StringBuilder sb = new StringBuilder();
         sb.append(encId(id)).append('|')
           .append(type == null ? "" : type).append('|')
-          .append(serverTs).append('|').append(now);
+          .append(serverTs).append('|').append(now)
+          .append('|').append(encId(title==null?"":title))
+          .append('|').append(encId(body==null?"":body))
+          .append('|').append(attempts);
         int kept = 1;
         for (String e : pr.getString("pendingCompanions", "")
                 .split(";")) {
             String[] p = e.split("\\|", -1);
-            if (p.length != 4 || kept >= 16) continue;
+            if (p.length < 4 || kept >= 16) continue;
             if (p[0].equals(encId(id))) continue;
             try {
                 long at = Long.parseLong(p[3]);
-                if (now - at < 3600 * 1000L) {
+                // Keep due-but-unprocessed entries up to 6h:
+                // pruning at 1h lost the fallback when the
+                // process was frozen past the deadline.
+                if (now - at < 6 * 3600 * 1000L) {
                     sb.append(';').append(e); kept++;
                 }
             } catch (Exception ignored) {}
@@ -288,8 +309,12 @@ public class PushReceiver extends BroadcastReceiver {
             .putLong("pendingCompanionTs", serverTs)
             .putLong("pendingCompanionAt", now).commit();
     }
-    // Returns {type, serverTs} or null. Caller may hold the
-    // class lock (synchronized is reentrant).
+    static String decId(String s){
+        try{ return java.net.URLDecoder.decode(s,"UTF-8"); }
+        catch(Exception e){ return s; }
+    }
+    // Returns {type, serverTs, at, title, body, attempts}
+    // or null. Caller may hold the class lock.
     static synchronized String[] pendingCompanionEntry(
             SharedPreferences pr, String controlId) {
         String id = canonicalControlId(controlId);
@@ -297,14 +322,19 @@ public class PushReceiver extends BroadcastReceiver {
         for (String e : pr.getString("pendingCompanions", "")
                 .split(";")) {
             String[] p = e.split("\\|", -1);
-            if (p.length == 4 && p[0].equals(encId(id)))
-                return new String[]{p[1], p[2]};
+            if (p.length >= 4 && p[0].equals(encId(id)))
+                return new String[]{p[1], p[2], p[3],
+                    p.length>4?decId(p[4]):"",
+                    p.length>5?decId(p[5]):"",
+                    p.length>6?p[6]:"0"};
         }
         if (id.equals(canonicalControlId(
                 pr.getString("pendingCompanionId", ""))))
             return new String[]{
                 pr.getString("pendingCompanionType", ""),
-                String.valueOf(pr.getLong("pendingCompanionTs", 0))};
+                String.valueOf(pr.getLong("pendingCompanionTs", 0)),
+                String.valueOf(pr.getLong("pendingCompanionAt", 0)),
+                "","","0"};
         return null;
     }
     static synchronized boolean removePendingCompanion(
@@ -317,7 +347,7 @@ public class PushReceiver extends BroadcastReceiver {
         for (String e : pr.getString("pendingCompanions", "")
                 .split(";")) {
             String[] p = e.split("\\|", -1);
-            if (p.length != 4 || p[0].equals(encId(id))) continue;
+            if (p.length < 4 || p[0].equals(encId(id))) continue;
             if (sb.length() > 0) sb.append(';');
             sb.append(e);
         }
@@ -369,83 +399,186 @@ public class PushReceiver extends BroadcastReceiver {
     // Companion fallback: if the listener has not confirmed
     // the system companion posting within the timeout (it
     // was suppressed, or the listener is off/dead), render
-    // the control once ourselves. The claim is atomic under
-    // the class lock (pending-map removal + fallback marker
-    // in the same critical section the listener uses), so
-    // a confirmed companion never gets a second render and
-    // a late companion posting is cancelled instead of
-    // double-sounding. Seen is marked only after confirmed
-    // delivery, stamped with the server ts when known.
+    // the control once ourselves. v5.01-A durable: entry
+    // persisted with title/body/deadline, a dedicated alarm
+    // at the deadline, and rechecks on heartbeat/flush/
+    // schedule -- process death no longer loses it while
+    // the receipt ack already stopped server resends.
+    // The claim is atomic under the class lock, so a
+    // confirmed/dismissed companion never double-sounds.
     static final long COMPANION_FALLBACK_MS = 15 * 1000L;
     static void scheduleCompanionFallback(final Context ctx,
             final String controlId, final String type,
             final String title, final String body) {
         final Context app = ctx.getApplicationContext();
+        try { Scheduler.scheduleCompanionCheck(app,
+            System.currentTimeMillis() + COMPANION_FALLBACK_MS); }
+        catch (Exception ignored) {}
         Thread t = new Thread(new Runnable() { public void run() {
-            try { Thread.sleep(COMPANION_FALLBACK_MS); }
+            // Early tray confirm at 5s: if the companion is
+            // in the tray it already sounded; recording now
+            // means a later dismissal cannot make the 15s
+            // fallback render a second sound.
+            try { Thread.sleep(5000); }
             catch (Exception ignored) {}
-            long serverTs = 0;
-            synchronized (PushReceiver.class) {
-                SharedPreferences pr = prefs(app);
-                String[] entry = pendingCompanionEntry(pr, controlId);
-                if (entry == null) return; // confirmed/claimed
-                try { serverTs = Long.parseLong(entry[1]); }
-                catch (Exception ignored) {}
-                long now = System.currentTimeMillis();
-                if (controlSuppress(pr, type, controlId, now)) {
-                    removePendingCompanion(app, controlId);
-                    return;
-                }
-                // Companion may have posted while the listener
-                // is dead: its tray copy (tag=controlId) is
-                // confirmation enough, no second render.
-                try {
-                    android.app.NotificationManager nm =
-                        (android.app.NotificationManager)
-                        app.getSystemService(
-                            Context.NOTIFICATION_SERVICE);
-                    if (nm != null
-                            && android.os.Build.VERSION.SDK_INT
-                                >= 23) {
-                        for (android.service.notification
-                                .StatusBarNotification sbn
-                                : nm.getActiveNotifications()) {
-                            if (sbn != null && controlId.equals(
-                                    canonicalControlId(
-                                        sbn.getTag()))) {
-                                recordControlBuzz(app, controlId,
-                                    type, serverTs > 0
-                                        ? serverTs : now);
-                                removePendingCompanion(app,
-                                    controlId);
-                                return;
-                            }
+            try { confirmCompanionFromTray(app, controlId); }
+            catch (Exception ignored) {}
+            try { Thread.sleep(COMPANION_FALLBACK_MS - 5000); }
+            catch (Exception ignored) {}
+            runCompanionFallback(app, controlId);
+        }});
+        t.setDaemon(true);
+        try { t.start(); } catch (Throwable ignored) {}
+    }
+    // Tray copy present = companion displayed/sounded.
+    // Returns true when confirmed (pending removed).
+    static boolean confirmCompanionFromTray(Context app,
+            String controlId) {
+        synchronized (PushReceiver.class) {
+            SharedPreferences pr = prefs(app);
+            String[] entry = pendingCompanionEntry(pr, controlId);
+            if (entry == null) return true; // already settled
+            try {
+                android.app.NotificationManager nm =
+                    (android.app.NotificationManager)
+                    app.getSystemService(
+                        Context.NOTIFICATION_SERVICE);
+                if (nm != null
+                        && android.os.Build.VERSION.SDK_INT >= 23) {
+                    for (android.service.notification
+                            .StatusBarNotification sbn
+                            : nm.getActiveNotifications()) {
+                        if (sbn != null && controlId.equals(
+                                canonicalControlId(sbn.getTag()))) {
+                            recordControlBuzz(app, controlId,
+                                entry[0],
+                                System.currentTimeMillis());
+                            removePendingCompanion(app, controlId);
+                            return true;
                         }
                     }
-                } catch (Exception ignored) {}
-                // Atomic claim: remove pending + mark fallback
-                // before rendering, under the listener's lock.
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+    }
+    static void runCompanionFallback(final Context app,
+            final String controlId) {
+        String type, title, body;
+        long serverTs = 0;
+        int attempts = 0;
+        synchronized (PushReceiver.class) {
+            SharedPreferences pr = prefs(app);
+            String[] entry = pendingCompanionEntry(pr, controlId);
+            if (entry == null) return; // confirmed/claimed
+            type = entry[0];
+            title = entry[3];
+            body = entry[4];
+            try { serverTs = Long.parseLong(entry[1]); }
+            catch (Exception ignored) {}
+            try { attempts = Integer.parseInt(entry[5]); }
+            catch (Exception ignored) {}
+            long now = System.currentTimeMillis();
+            // Stale control (a newer opposite control already
+            // landed): never buzz the old episode late.
+            long latest = pr.getLong("serverControlAt", 0);
+            if ((serverTs > 0 && latest > serverTs)
+                    || controlSuppress(pr, type, controlId, now)) {
                 removePendingCompanion(app, controlId);
-                markFallbackClaimed(app, controlId, now);
+                return;
             }
-            final long buzzTs = serverTs;
-            int nid = 300000
-                + (controlId.hashCode() & Integer.MAX_VALUE)
-                    % 90000;
-            boolean ok = WeatherEngine.notifyAlertSev(app,
-                title == null || title.length() == 0
-                    ? "Instaweather" : title,
-                body == null ? "" : body, nid, 1, null,
-                new Runnable() { public void run() {
-                    recordControlBuzz(app, controlId, type,
-                        buzzTs > 0 ? buzzTs
-                            : System.currentTimeMillis());
-                }});
-            if (!ok && !WeatherEngine.wasLastNotifyDeferred()) {
-                // Render genuinely failed: clear the marker
-                // so a late companion/resend can still buzz.
+            if (confirmCompanionFromTray(app, controlId)) return;
+            // Atomic claim: remove pending + mark fallback
+            // before rendering, under the listener's lock.
+            removePendingCompanion(app, controlId);
+            markFallbackClaimed(app, controlId, now);
+        }
+        final String fType = type;
+        final String fTitle = title;
+        final String fBody = body;
+        final long fServerTs = serverTs;
+        final int fAttempts = attempts;
+        int nid = 300000
+            + (controlId.hashCode() & Integer.MAX_VALUE) % 90000;
+        // v5.01-A canonical control id: distinct watchdogs
+        // with identical title/body must not suppress each
+        // other through the 30-min text-hash gate; only the
+        // same controlId dedupes.
+        boolean ok = WeatherEngine.notifyAlertSev(app,
+            fTitle == null || fTitle.length() == 0
+                ? "Instaweather" : fTitle,
+            fBody == null ? "" : fBody, nid, 1,
+            "control:" + controlId,
+            new Runnable() { public void run() {
+                recordControlBuzz(app, controlId, fType,
+                    System.currentTimeMillis());
+            }},
+            new Runnable() { public void run() {
+                // Render failed/deferred-dropped: clear the
+                // marker and requeue durably (bounded), so
+                // a late companion/resend/recheck can buzz.
                 clearFallbackClaimed(app, controlId);
+                if (fAttempts < 3) {
+                    addPendingCompanion(app, controlId, fType,
+                        fServerTs, System.currentTimeMillis()
+                            - COMPANION_FALLBACK_MS + 60000,
+                        fTitle, fBody, fAttempts + 1);
+                    try { Scheduler.scheduleCompanionCheck(app,
+                        System.currentTimeMillis() + 60000); }
+                    catch (Exception ignored) {}
+                }
+            }}, 0);
+        if (!ok && !WeatherEngine.wasLastNotifyDeferred()) {
+            // Main-thread async path reports through the
+            // callbacks above; off-main failure already ran
+            // onFailed. Nothing extra to clear here.
+        }
+    }
+    // Recheck every persisted companion past its deadline.
+    static void checkPendingCompanions(Context app) {
+        java.util.List<String> due =
+            new java.util.ArrayList<String>();
+        long now = System.currentTimeMillis();
+        synchronized (PushReceiver.class) {
+            SharedPreferences pr = prefs(app);
+            for (String e : pr.getString("pendingCompanions", "")
+                    .split(";")) {
+                String[] p = e.split("\\|", -1);
+                if (p.length < 4) continue;
+                try {
+                    long at = Long.parseLong(p[3]);
+                    if (now - at >= COMPANION_FALLBACK_MS)
+                        due.add(decId(p[0]));
+                } catch (Exception ignored) {}
             }
+            // Legacy single slot with no map entry.
+            String legacy = canonicalControlId(
+                pr.getString("pendingCompanionId", ""));
+            if (legacy != null && legacy.length() > 0
+                    && pendingCompanionEntry(pr, legacy) != null
+                    && !due.contains(legacy)
+                    && now - pr.getLong("pendingCompanionAt", 0)
+                        >= COMPANION_FALLBACK_MS)
+                due.add(legacy);
+        }
+        for (String id : due) runCompanionFallback(app, id);
+    }
+    private static volatile long lastCompanionCheckAt = 0;
+    static void checkPendingCompanionsAsync(final Context ctx) {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastCompanionCheckAt < 5000) return;
+        lastCompanionCheckAt = nowMs;
+        final Context app = ctx.getApplicationContext();
+        // Cheap gate: no persisted companion, no thread.
+        String raw = prefs(app).getString("pendingCompanions", "");
+        String legacy = prefs(app).getString(
+            "pendingCompanionId", "");
+        if ((raw == null || raw.length() == 0)
+                && (legacy == null || legacy.length() == 0))
+            return;
+        Thread t = new Thread(new Runnable() { public void run() {
+            try { checkPendingCompanions(app); }
+            catch (Throwable ignored) {}
         }});
         t.setDaemon(true);
         try { t.start(); } catch (Throwable ignored) {}
@@ -1286,13 +1419,22 @@ public class PushReceiver extends BroadcastReceiver {
                             ctx, eventKey))
                     return;
                 CalendarReminderReceiver.ensurePrivateChannels(ctx);
+                // v5.01-A shown only on confirmed delivery;
+                // failure releases the claim so the phone
+                // catch-up / a resend can still deliver.
                 WeatherEngine.notifyAlertSev(ctx,
                     cTitle == null || cTitle.length() == 0
                         ? "Calendar" : cTitle,
                     cBody == null ? "" : cBody,
                     CalendarReminderReceiver.stableNid(eventKey), 2,
                     eventKey == null || eventKey.length() == 0
-                        ? null : "calendar:" + eventKey, null);
+                        ? null : "calendar:" + eventKey,
+                    eventKey == null || eventKey.length() == 0
+                        ? null : CalendarReminderReceiver
+                            .confirmRunnable(ctx, eventKey),
+                    eventKey == null || eventKey.length() == 0
+                        ? null : CalendarReminderReceiver
+                            .releaseRunnable(ctx, eventKey), 0);
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -1372,7 +1514,11 @@ public class PushReceiver extends BroadcastReceiver {
                     // pending; the listener marks seen only when
                     // the own notification (tag=controlId) posts.
                     addPendingCompanion(ctx, controlId,
-                        normType, pushTs, now);
+                        normType, pushTs, now,
+                        first(intent,
+                            "gcm.notification.title", "title"),
+                        first(intent,
+                            "gcm.notification.body", "body"), 0);
                     scheduleCompanionFallback(ctx, controlId,
                         normType,
                         first(intent,
@@ -1400,8 +1546,16 @@ public class PushReceiver extends BroadcastReceiver {
                     final String fControlId = controlId;
                     final String fType = normType;
                     final long fNow = pushTs > 0 ? pushTs : now;
+                    // v5.01-A canonical control id bypasses
+                    // text-hash suppression between distinct
+                    // watchdogs; same controlId still dedupes
+                    // via controlSuppress above.
                     WeatherEngine.notifyAlertSev(ctx, title, body,
-                        nid, 1, null, new Runnable() {
+                        nid, 1,
+                        fControlId != null
+                            && fControlId.length() > 0
+                            ? "control:" + fControlId : null,
+                        new Runnable() {
                             public void run() {
                                 recordControlBuzz(capp,
                                     fControlId, fType, fNow);
