@@ -86,7 +86,7 @@ public class NetJobService extends JobService{
         try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
         final int gen=++jobGen;
         final Context app=getApplicationContext();
-        new Thread(new Runnable(){public void run(){
+        Thread jobThread=new Thread(new Runnable(){public void run(){
             boolean retry=false;
             try{
                 // Net return is also an Always-on revival point.
@@ -107,15 +107,18 @@ public class NetJobService extends JobService{
                     if(ui.length()>0) fetchedAt=new JSONObject(ui).optLong("fetchedAt",0);
                 }catch(Exception e){}
                 // v3.56 net-return wake: pending first, then check.
+                if(gen!=jobGen) return; // v4.94 stopped mid-work
                 try{ Reconcile.wake(app,"net-return"); }catch(Exception e){}
                 // Net return is the recovery moment: probe now
                 // (BACKUP -> RECOVERING -> journal ack path).
                 try{ ServerWatch.maybeProbeAsync(app,"net-return",true); }catch(Exception e){}
+                if(gen!=jobGen) return;
                 try{ PendingAlerts.flush(app,"net wake"); }
                 catch(Exception e){}
                 if(fetchedAt<=0
                         ||fetchedAt>System.currentTimeMillis()
                         ||System.currentTimeMillis()-fetchedAt>2*60*1000L){
+                    if(gen!=jobGen) return;
                     String r=WeatherEngine.check(app,true);
                     retry="error".equals(r);
                     // Failed even with validated internet (server
@@ -129,7 +132,15 @@ public class NetJobService extends JobService{
             // unless the system retry (backoff) already will.
             if(!retry) try{ NetJobService.schedule(app); }catch(Exception e){}
             jobFinished(params,retry);
-        }}).start();
+        }});
+        try{ jobThread.start(); }
+        catch(Throwable th){
+            // Thread-start failure: finish the job (retry via
+            // backoff) instead of returning true for work
+            // that will never run or finish.
+            try{ jobFinished(params,true); }catch(Exception e){}
+            return false;
+        }
         return true; // work continues on the thread above
     }
 

@@ -141,6 +141,201 @@ public class PushReceiver extends BroadcastReceiver {
         return age >= -5*60*1000L && age < SERVER_DEDUPE_MS;
     }
 
+    // v4.93 control dedupe set + same-type suppression.
+    // CF watchdog and Apps Script mint DIFFERENT controlIds
+    // for the same episode, and the old single lastControlId
+    // slot was overwritten by whichever arrived second, so a
+    // resend/reminder of the first buzzed again. Now: a set
+    // of seen controlIds (refreshed on every receipt, so the
+    // hourly same-id reminder never re-buzzes after 2h), plus
+    // same-type suppression (a second server_down from the
+    // other watchdog inside 2h of the buzz, refreshed by each
+    // suppressed receipt, is silent; the opposite type still
+    // buzzes). sim- test controls are exempt from same-type
+    // suppression and never overwrite the real buzz state.
+    static final long CONTROL_DEDUPE_MS = 7*24*3600*1000L;
+    static boolean isSimControl(String controlId) {
+        return controlId != null && controlId.startsWith("sim-");
+    }
+    // v4.95 canonical dedupe id: one spelling everywhere
+    // (data copy, tray tag, pending companion, ack), so a
+    // whitespace-padded copy cannot buzz/ack as a different
+    // control. Prefix case is canonicalised; the UUID body
+    // is left exact (case-sensitive ids stay distinct).
+    static String canonicalControlId(String controlId) {
+        if (controlId == null) return null;
+        String c = controlId.trim();
+        if (c.length() == 0) return c;
+        int dash = c.indexOf('-');
+        if (dash > 0) {
+            String pre = c.substring(0, dash).toLowerCase(Locale.US);
+            if (pre.equals("down") || pre.equals("ok")
+                    || pre.equals("sim"))
+                return pre + c.substring(dash);
+        }
+        return c;
+    }
+    static boolean controlSeenPure(String all, String controlId,
+            long now) {
+        return idSetSeen(all, controlId, now, CONTROL_DEDUPE_MS);
+    }
+    static boolean controlSuppressPure(boolean seenId,
+            String buzzType, long buzzAt, String type,
+            String controlId, long now) {
+        if (seenId) return true;
+        if (isSimControl(controlId)) return false;
+        return type != null && type.equals(buzzType)
+            && serverSuppresses(buzzAt, now);
+    }
+    static boolean controlSeen(SharedPreferences pr,
+            String controlId0, long now) {
+        String controlId = canonicalControlId(controlId0);
+        if (controlSeenPure(pr.getString("controlSeenIds", ""),
+                controlId, now)) return true;
+        // Legacy single slot from older versions.
+        return controlId != null && controlId.length() > 0
+            && controlId.equals(canonicalControlId(
+                pr.getString("lastControlId", "")))
+            && serverSuppresses(pr.getLong("lastControlAt", 0), now);
+    }
+    static boolean controlSuppress(SharedPreferences pr,
+            String type, String controlId0, long now) {
+        String controlId = canonicalControlId(controlId0);
+        return controlSuppressPure(controlSeen(pr, controlId, now),
+            pr.getString("controlBuzzType", ""),
+            pr.getLong("controlBuzzAt", 0), type, controlId, now);
+    }
+    // Record a confirmed control buzz (rendered by the app or
+    // companion display confirmed by the listener).
+    static synchronized void recordControlBuzz(Context ctx,
+            String controlId0, String type, long now) {
+        String controlId = canonicalControlId(controlId0);
+        if (controlId == null || controlId.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        SharedPreferences.Editor ed = pr.edit()
+            .putString("controlSeenIds", idSetAdd(
+                pr.getString("controlSeenIds", ""), controlId,
+                now, CONTROL_DEDUPE_MS, 32))
+            .putString("lastControlId", controlId)
+            .putLong("lastControlAt", now);
+        if (!isSimControl(controlId) && type != null
+                && type.length() > 0)
+            ed.putString("controlBuzzType", type)
+              .putLong("controlBuzzAt", now);
+        ed.commit();
+    }
+    // Silent receipt of an already-buzzed control: refresh
+    // both windows so hourly reminders keep renewing instead
+    // of re-buzzing once the first buzz is >2h old.
+    static synchronized void refreshControlSeen(Context ctx,
+            String controlId0, String type, long now) {
+        String controlId = canonicalControlId(controlId0);
+        if (controlId == null || controlId.length() == 0) return;
+        SharedPreferences pr = prefs(ctx);
+        SharedPreferences.Editor ed = pr.edit()
+            .putString("controlSeenIds", idSetAdd(
+                pr.getString("controlSeenIds", ""), controlId,
+                now, CONTROL_DEDUPE_MS, 32))
+            .putString("lastControlId", controlId)
+            .putLong("lastControlAt", now);
+        if (!isSimControl(controlId) && type != null
+                && type.equals(pr.getString("controlBuzzType", "")))
+            ed.putLong("controlBuzzAt", now);
+        ed.commit();
+    }
+
+    // Control ts is a SERVER send time: accept seconds or
+    // millis, clamp a far-future value to now+5min (clock
+    // skew), and keep unknown as 0. Device now is never
+    // substituted: mixing it into serverControlAt could mark
+    // a genuinely newer server control stale.
+    static long normalizeControlTs(long raw, long now) {
+        if (raw <= 0) return 0;
+        if (raw < 100000000000L) raw *= 1000L;
+        return Math.min(raw, now + 5 * 60 * 1000L);
+    }
+    // Companion fallback: if the listener has not confirmed
+    // the system companion posting within the timeout (it
+    // was suppressed, or the listener is off/dead), render
+    // the control once ourselves. The claim under the class
+    // lock re-checks the pending id + dedupe and removes the
+    // pending record, so a confirmed companion never gets a
+    // second render and the fallback itself renders at most
+    // once. Seen is marked only after confirmed delivery,
+    // exactly like the non-companion path.
+    static final long COMPANION_FALLBACK_MS = 15 * 1000L;
+    static void scheduleCompanionFallback(final Context ctx,
+            final String controlId, final String type,
+            final String title, final String body) {
+        final Context app = ctx.getApplicationContext();
+        Thread t = new Thread(new Runnable() { public void run() {
+            try { Thread.sleep(COMPANION_FALLBACK_MS); }
+            catch (Exception ignored) {}
+            synchronized (PushReceiver.class) {
+                SharedPreferences pr = prefs(app);
+                String pending = canonicalControlId(
+                    pr.getString("pendingCompanionId", ""));
+                if (controlId == null
+                        || !controlId.equals(pending)) return;
+                long now = System.currentTimeMillis();
+                if (controlSuppress(pr, type, controlId, now)) {
+                    pr.edit().remove("pendingCompanionId")
+                        .remove("pendingCompanionType")
+                        .remove("pendingCompanionTs")
+                        .remove("pendingCompanionAt").commit();
+                    return;
+                }
+                // Companion may have posted while the listener
+                // is dead: its tray copy (tag=controlId) is
+                // confirmation enough, no second render.
+                try {
+                    android.app.NotificationManager nm =
+                        (android.app.NotificationManager)
+                        app.getSystemService(
+                            Context.NOTIFICATION_SERVICE);
+                    if (nm != null
+                            && android.os.Build.VERSION.SDK_INT
+                                >= 23) {
+                        for (android.service.notification
+                                .StatusBarNotification sbn
+                                : nm.getActiveNotifications()) {
+                            if (sbn != null && controlId.equals(
+                                    canonicalControlId(
+                                        sbn.getTag()))) {
+                                recordControlBuzz(app,
+                                    controlId, type, now);
+                                pr.edit()
+                                    .remove("pendingCompanionId")
+                                    .remove("pendingCompanionType")
+                                    .remove("pendingCompanionTs")
+                                    .remove("pendingCompanionAt")
+                                    .commit();
+                                return;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+                pr.edit().remove("pendingCompanionId")
+                    .remove("pendingCompanionType")
+                    .remove("pendingCompanionTs")
+                    .remove("pendingCompanionAt").commit();
+            }
+            int nid = 300000
+                + (controlId.hashCode() & Integer.MAX_VALUE)
+                    % 90000;
+            WeatherEngine.notifyAlertSev(app,
+                title == null || title.length() == 0
+                    ? "Instaweather" : title,
+                body == null ? "" : body, nid, 1, null,
+                new Runnable() { public void run() {
+                    recordControlBuzz(app, controlId, type,
+                        System.currentTimeMillis());
+                }});
+        }});
+        t.setDaemon(true);
+        try { t.start(); } catch (Throwable ignored) {}
+    }
+
     static String normalizeServerType(String raw) {
         if (raw == null) return "";
         return raw.trim().toLowerCase(Locale.US)
@@ -687,6 +882,26 @@ public class PushReceiver extends BroadcastReceiver {
                             "\"journalAck\":true"))
                         ackEpoch = Outage.epoch(ctx);
                     Outage.onSyncResult(ctx, true, ackEpoch);
+                    // v4.93 sync token stale: server says this
+                    // token is FCM-dead (UNREGISTERED) and will
+                    // not resurrect it. Re-register for a fresh
+                    // token, at most once per token per 6h so a
+                    // still-dead token cannot loop register/sync.
+                    if (resp.contains("\"tokenDead\":true")) {
+                        long lastTry = pr.getLong(
+                            "tokenDeadRegisterAt", 0);
+                        if (pr.getInt("tokenDeadForHash", 0)
+                                != token.hashCode()
+                                || System.currentTimeMillis() - lastTry
+                                    > 6*3600*1000L) {
+                            pr.edit()
+                                .putInt("tokenDeadForHash",
+                                    token.hashCode())
+                                .putLong("tokenDeadRegisterAt",
+                                    System.currentTimeMillis()).apply();
+                            register(ctx);
+                        }
+                    }
                     return true;
                 }
                 pr.edit().putLong("syncLastErrAt", System.currentTimeMillis())
@@ -867,7 +1082,8 @@ public class PushReceiver extends BroadcastReceiver {
             // weather dedupe, never Always-on.
             if (normType.equals("calendar_reminder")
                     || normType.equals("calendar_holiday")) {
-                String eventKey = firstOf(intent, "eventKey");
+                String eventKey = BdCalendar.canonicalShownKey(
+                    firstOf(intent, "eventKey"));
                 String cTitle = first(intent,
                     "gcm.notification.title", "title");
                 String cBody = first(intent,
@@ -908,34 +1124,34 @@ public class PushReceiver extends BroadcastReceiver {
             if (normType.equals("server_down")
                     || normType.equals("server_ok")) {
                 long pushTs = 0;
-                try { pushTs = Long.parseLong(
-                    firstOf(intent, "ts", "sentAt")); }
+                try { pushTs = normalizeControlTs(Long.parseLong(
+                    firstOf(intent, "ts", "sentAt")), now); }
                 catch (Exception ignored) {}
-                String controlId = firstOf(intent,
-                    "controlId", "control_id");
+                String controlId = canonicalControlId(firstOf(intent,
+                    "controlId", "control_id"));
                 long lastControlAt = prefs(ctx)
                     .getLong("serverControlAt", 0);
                 boolean staleControl = pushTs > 0 && lastControlAt > 0
                     && pushTs < lastControlAt;
-                // Resend of the same control (ack was lost):
-                // ack again below, but never buzz twice.
-                boolean sameControl = controlId != null
-                    && controlId.equals(prefs(ctx)
-                        .getString("lastControlId", ""))
-                    && serverSuppresses(prefs(ctx)
-                        .getLong("lastControlAt", 0), now);
+                // v4.93: resend of a seen controlId, or the
+                // other watchdog's different controlId for the
+                // same type inside the buzz window: ack again
+                // below, refresh the windows, never buzz twice.
+                boolean sameControl = controlSuppress(prefs(ctx),
+                    normType, controlId, now);
+                if (sameControl && !staleControl)
+                    refreshControlSeen(ctx, controlId,
+                        normType, now);
                 if (!staleControl && normType.equals("server_down")) {
-                    prefs(ctx).edit()
-                        .putLong("serverControlAt",
-                            pushTs > 0 ? pushTs : now).apply();
+                    if (pushTs > 0) prefs(ctx).edit()
+                        .putLong("serverControlAt", pushTs).apply();
                     // v3.87: watchdog push = BACKUP at once, no
                     // 20-min expiry; panel Always-on never auto.
                     ServerWatch.confirmServerDown(ctx, "push");
                 } else if (!staleControl
                         && normType.equals("server_ok")) {
-                    prefs(ctx).edit()
-                        .putLong("serverControlAt",
-                            pushTs > 0 ? pushTs : now).apply();
+                    if (pushTs > 0) prefs(ctx).edit()
+                        .putLong("serverControlAt", pushTs).apply();
                     // Do not recover on the push alone: probe
                     // health twice through the state machine, so
                     // a false/stale ok cannot end local alerts
@@ -967,9 +1183,15 @@ public class PushReceiver extends BroadcastReceiver {
                     // the own notification (tag=controlId) posts.
                     prefs(ctx).edit()
                         .putString("pendingCompanionId", controlId)
-                        .putLong("pendingCompanionTs",
-                            pushTs > 0 ? pushTs : now)
+                        .putString("pendingCompanionType", normType)
+                        .putLong("pendingCompanionTs", pushTs)
                         .putLong("pendingCompanionAt", now).apply();
+                    scheduleCompanionFallback(ctx, controlId,
+                        normType,
+                        first(intent,
+                            "gcm.notification.title", "title"),
+                        first(intent,
+                            "gcm.notification.body", "body"));
                 }
                 if (!companion && !sameControl && !staleControl) {
                     String title = first(intent,
@@ -989,20 +1211,16 @@ public class PushReceiver extends BroadcastReceiver {
                     // leaves it unmarked so a resend can buzz.
                     final Context capp = ctx.getApplicationContext();
                     final String fControlId = controlId;
+                    final String fType = normType;
                     final long fNow = now;
                     WeatherEngine.notifyAlertSev(ctx, title, body,
                         nid, 1, null, new Runnable() {
                             public void run() {
-                                if (fControlId != null
-                                        && fControlId.length() > 0)
-                                    prefs(capp).edit()
-                                        .putString("lastControlId",
-                                            fControlId)
-                                        .putLong("lastControlAt", fNow)
-                                        .apply();
+                                recordControlBuzz(capp,
+                                    fControlId, fType, fNow);
                             }});
                     // Note: control ack below is receipt-only;
-                    // shown-state is lastControlId above.
+                    // shown-state is the control dedupe set.
                 }
                 // Ack receipt (also for a stale/resent control:
                 // receipt is true, and controlId keeps it from
@@ -1010,7 +1228,7 @@ public class PushReceiver extends BroadcastReceiver {
                 // failures ignored; goAsync finishes after both.
                 final PendingResult pending = goAsync();
                 ackControlAsync(ctx, pending, controlId, normType,
-                    pushTs > 0 ? pushTs : now);
+                    pushTs);
                 return;
             }
             // Emergency (sev 3: thunder/heavy rain/lightning/route):
@@ -1303,7 +1521,15 @@ public class PushReceiver extends BroadcastReceiver {
             long now, boolean delivered) {
         SharedPreferences.Editor ed = prefs(ctx).edit();
         if (alertId != null && alertId.length() > 0) {
-            ed.putString("serverAlertId", alertId);
+            // v4.95 legacy delivered inheritance fix: the
+            // legacy single slot (serverAlertId +
+            // serverAlertDelivered + serverAlertAt) is only
+            // ever written as a delivered record. Writing a
+            // new UNdelivered id into it inherited the
+            // previous alert's delivered=true + timestamp,
+            // so recentAlertSeen suppressed the new alert
+            // as already shown and it could never retry.
+            if (delivered) ed.putString("serverAlertId", alertId);
             if (delivered) {
                 StringBuilder sb = new StringBuilder();
                 sb.append(encId(alertId)).append('@').append(now);

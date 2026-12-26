@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=212;
-    static final String SELF_NAME="4.92";
+    static final int SELF_CODE=216;
+    static final String SELF_NAME="4.96";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -59,9 +59,16 @@ public class UpdateManager {
     public static boolean clearStalePending(Context ctx){
         SharedPreferences pr=p(ctx);
         int pending=pr.getInt("pendingCode",0);
+        // Poisoned pending (absurdly far ahead) can never be
+        // installed and would block every real update: drop it.
+        if(pending>installedCode(ctx)+50){
+            clearPending(ctx); return true;
+        }
         if(pending>0&&pending<=installedCode(ctx)){
             pr.edit().remove("pendingCode").remove("pendingName")
-                .remove("pendingApkUrl").remove("pendingNotes").apply();
+                .remove("pendingApkUrl").remove("pendingNotes")
+                .remove("pendingSince").remove("pendingLowerCode")
+                .remove("pendingLowerCount").apply();
             if(pr.getInt("notifiedUpdateCode",0)<=installedCode(ctx))
                 pr.edit().remove("notifiedUpdateCode").apply();
             return true;
@@ -70,7 +77,9 @@ public class UpdateManager {
     }
     static void clearPending(Context ctx){
         p(ctx).edit().remove("pendingCode").remove("pendingName")
-            .remove("pendingApkUrl").remove("pendingNotes").apply();
+            .remove("pendingApkUrl").remove("pendingNotes")
+            .remove("pendingSince").remove("pendingLowerCode")
+            .remove("pendingLowerCount").apply();
     }
     static byte[] httpGetBytes(String url)throws Exception{
         String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
@@ -103,10 +112,26 @@ public class UpdateManager {
     }
     static boolean allowedApkUrl(String url){
         if(url==null) return false;
+        // Path traversal / encoded traversal must never ride
+        // on an otherwise-allowed prefix.
+        String low=url.toLowerCase(java.util.Locale.US);
+        if(url.contains("..")||low.contains("%2e%2e")
+                ||url.contains("\\")) return false;
         return url.startsWith("https://raw.githubusercontent.com/atnyt/Instaweather/")
             ||url.startsWith("https://github.com/atnyt/Instaweather/")
             ||url.startsWith("https://api.github.com/repos/atnyt/Instaweather/")
             ||url.startsWith("https://cdn.jsdelivr.net/gh/atnyt/Instaweather@");
+    }
+    // v4.95 mirror validity (pure): sane code (v4.94
+    // poison guard kept), and a newer release must carry
+    // a name + allowed APK URL. A not-newer answer needs
+    // no URL (it only proves latest).
+    static boolean mirrorUsablePure(int code,int installed,
+            String vName,boolean apkUrlAllowed){
+        if(code<=0||code>installed+50) return false;
+        if(code>installed&&(vName==null||vName.length()==0
+                ||!apkUrlAllowed)) return false;
+        return true;
     }
     // Returns: "new" update available, "latest" already latest, "skip" too soon, "error"
     static final java.util.concurrent.atomic.AtomicBoolean CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -162,33 +187,81 @@ public class UpdateManager {
                     if(wait>0) try{ t.join(wait); }catch(Exception e){}
                 }
             }
-            JSONObject j=null; Exception last=null; int bestCode=-1;
+            // v4.95 invalid mirror fallback: try mirrors
+            // highest-code first and fall through to the
+            // next VALID one. One poisoned/broken mirror
+            // (absurd code, bad name/URL, missing fields)
+            // used to fail the whole check even when
+            // another mirror answered correctly.
+            java.util.List<JSONObject> cands=
+                new java.util.ArrayList<JSONObject>();
+            Exception last=null;
             for(int i=0;i<results.length;i++){
-                if(results[i]!=null){
-                    int cc=results[i].optInt("versionCode",-1);
-                    if(cc>bestCode){ bestCode=cc; j=results[i]; }
-                }else if(errors[i]!=null) last=errors[i];
+                if(results[i]!=null) cands.add(results[i]);
+                else if(errors[i]!=null) last=errors[i];
             }
-            if(j==null) throw last!=null?last:new Exception("no server answered");
-            int code=j.getInt("versionCode");
+            java.util.Collections.sort(cands,
+                new java.util.Comparator<JSONObject>(){
+                    public int compare(JSONObject a,JSONObject b){
+                        return Integer.compare(
+                            b.optInt("versionCode",-1),
+                            a.optInt("versionCode",-1)); }});
+            JSONObject j=null; int code=-1;
+            for(JSONObject cand:cands){
+                if(!mirrorUsablePure(cand.optInt("versionCode",-1),
+                        installedCode(ctx),
+                        cand.optString("versionName",""),
+                        allowedApkUrl(cand.optString("apkUrl",""))))
+                    continue;
+                j=cand; code=cand.optInt("versionCode",-1); break;
+            }
+            if(j==null) throw last!=null?last:
+                new Exception("no valid update mirror answered");
             pr.edit().putLong("lastUpdateCheck",now)
                 .remove("updateErrorCount").remove("updateNextCheckAt").apply();
             // Monotonic pending: a stale mirror must never downgrade the
             // banner (e.g. v2.6 shown while v2.7 was already known).
             int prevPending=pr.getInt("pendingCode",0);
             if(prevPending>code&&prevPending>installedCode(ctx)){
-                lastError="";
-                return "new";
+                // Monotonic, but not forever: a poisoned or
+                // rolled-back pending must not block updates
+                // for good. Accept the lower code when the
+                // mirrors agree on it in two successful
+                // checks, or when the pending is over 7 days
+                // old (expiry). Highest-valid-mirror selection
+                // above already guards a single stale mirror.
+                long since=pr.getLong("pendingSince",0);
+                boolean expired=since>0
+                    &&now-since>7*86400000L;
+                int lowerCount=pr.getInt("pendingLowerCode",0)==code
+                    ?pr.getInt("pendingLowerCount",0)+1:1;
+                if(!expired&&lowerCount<2){
+                    pr.edit().putInt("pendingLowerCode",code)
+                        .putInt("pendingLowerCount",lowerCount)
+                        .apply();
+                    lastError="";
+                    return "new";
+                }
+                // fall through: accept code as the pending
             }
             if(code>installedCode(ctx)){
                 String apkUrl=j.optString("apkUrl","");
                 String vName=j.optString("versionName","");
+                if(vName.length()>32) vName=vName.substring(0,32);
                 if(vName.length()==0||!allowedApkUrl(apkUrl))
                     throw new Exception("bad update info from server");
-                pr.edit().putInt("pendingCode",code)
-                    .putString("pendingName",vName)
+                SharedPreferences.Editor ped=pr.edit()
+                    .putInt("pendingCode",code)
+                    .remove("pendingLowerCode")
+                    .remove("pendingLowerCount");
+                if(prevPending!=code||pr.getLong("pendingSince",0)<=0)
+                    ped.putLong("pendingSince",now);
+                ped.putString("pendingName",vName)
                     .putString("pendingApkUrl",apkUrl)
-                    .putString("pendingNotes",j.optString("notes","")).apply();
+                    .putString("pendingNotes",j.optString("notes","").length()>500
+                        ?j.optString("notes","").substring(0,500)
+                        :j.optString("notes",""));
+                ped.apply();
                 if(pr.getInt("notifiedUpdateCode",0)!=code){
                     // Mark notified only after confirmed
                     // delivery (async on main thread).
@@ -308,8 +381,9 @@ public class UpdateManager {
                 // overwrite the APK the installer is reading
                 final Uri uri=Uri.parse("content://com.asif.abohawa.apkprovider/instaweather-update.apk");
                 act.runOnUiThread(new Runnable(){public void run(){
-                    downloading=false;
-                    if(act.isFinishing()||act.isDestroyed()) return;
+                    // v4.94 clear only after launch attempt below
+                    if(act.isFinishing()||act.isDestroyed()){
+                        downloading=false; return; }
                     try{
                         Intent i=new Intent(Intent.ACTION_VIEW);
                         i.setDataAndType(uri,"application/vnd.android.package-archive");
@@ -324,6 +398,7 @@ public class UpdateManager {
                         status.show("Could not open installer. Opening the GitHub page in your browser.");
                         try{ act.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(RELEASE_PAGE))); }catch(Exception e2){}
                     }
+                    downloading=false;
                 }});
             }catch(final Throwable e){
                 downloading=false;
@@ -352,7 +427,7 @@ public class UpdateManager {
             if(!ctx.getPackageName().equals(pi.packageName))
                 throw new Exception("wrong app package");
             int vc=Build.VERSION.SDK_INT>=28?(int)pi.getLongVersionCode():pi.versionCode;
-            if(vc<=installedCode(ctx)||vc<pendingCode)
+            if(vc<=installedCode(ctx)||vc!=pendingCode)
                 throw new Exception("server sent old version "+vc+", try again in a few minutes");
             String mine=signerDigest(pm.getPackageInfo(ctx.getPackageName(),flags));
             String theirs=signerDigest(pi);

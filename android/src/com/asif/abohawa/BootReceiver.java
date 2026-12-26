@@ -6,6 +6,17 @@ public class BootReceiver extends BroadcastReceiver{
         PendingAlerts.ensureRegistered(ctx);
         try{ EmergencyCoordinator.maybeRebind(ctx); }catch(Exception e){}
         String action=intent!=null?intent.getAction():null;
+        // v4.94 phase4: clock/timezone/exact-alarm-permission
+        // change re-arms chain + calendar (stored epochs and
+        // inexact fallbacks are stale after such a change).
+        if(Intent.ACTION_TIME_CHANGED.equals(action)
+           ||Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+           ||"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+               .equals(action)){
+            try{ Scheduler.schedule(ctx); }catch(Exception e){}
+            try{ BdCalendar.rescheduleAll(ctx); }catch(Exception e){}
+            return;
+        }
         if(!Intent.ACTION_BOOT_COMPLETED.equals(action)
            &&!"android.intent.action.MY_PACKAGE_REPLACED".equals(action)) return;
         final PendingResult pr=goAsync();
@@ -33,7 +44,7 @@ public class BootReceiver extends BroadcastReceiver{
         final PowerManager.WakeLock wl=pm!=null
             ?pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"abohawa:boot"):null;
         if(wl!=null) try{ wl.acquire(90000); }catch(Exception e){}
-        new Thread(new Runnable(){public void run(){
+        Thread bootThread=new Thread(new Runnable(){public void run(){
             try{
                 try{Reconcile.wake(app,"boot");}catch(Exception e){}
                 try{PendingAlerts.flush(app,"boot wake");}catch(Exception e){}
@@ -44,6 +55,16 @@ public class BootReceiver extends BroadcastReceiver{
                 try{if(wl!=null&&wl.isHeld())wl.release();}catch(Exception e){}
                 try{ pr.finish(); }catch(Exception e){}
             }
-        }}).start();
+        }});
+        try{ bootThread.start(); }
+        catch(Throwable th){
+            // Thread-start failure: finish the goAsync result
+            // and release the wake lock instead of leaking
+            // both until their timeouts.
+            try{ Scheduler.schedule(app); }catch(Exception e){}
+            try{if(wl!=null&&wl.isHeld())wl.release();}
+            catch(Exception e){}
+            try{ pr.finish(); }catch(Exception e){}
+        }
     }
 }

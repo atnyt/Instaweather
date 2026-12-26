@@ -46,6 +46,15 @@ public class Scheduler{
     // check into the future every time. A stored trigger still ahead
     // is kept, unless the adaptive interval just shrank (risk rose):
     // then it is pulled in, never pushed out.
+    // v4.94 phase4: a just-fired trigger is only seconds
+    // overdue; treating it as missed re-armed +10s forever
+    // (10s loop). Catch-up +10s only when overdue by more
+    // than a whole interval (genuinely missed alarm).
+    static long nextTriggerPure(long next,long now,long interval){
+        if(next>now) return Math.min(next,now+interval);
+        if(next>0&&now-next>interval) return now+10000;
+        return now+interval;
+    }
     public static synchronized void schedule(Context ctx){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
@@ -62,8 +71,7 @@ public class Scheduler{
         long interval=alarmIntervalMs(ctx,pr);
         // v4.92 overdue stored trigger fires soon, not a full
         // interval later (missed alarm recovery)
-        long trigger=next>now?Math.min(next,now+interval)
-            :(next>0?now+10000:now+interval);
+        long trigger=nextTriggerPure(next,now,interval);
         boolean ok=false;
         try{
             if(Build.VERSION.SDK_INT>=31 && am.canScheduleExactAlarms()){
@@ -94,9 +102,16 @@ public class Scheduler{
             long armedMs=pr.getLong("watchdogArmedMs",0);
             long firstAt=pr.getLong("watchdogFirstAt",0);
             // v4.92 always re-arm (update/permission change can
-            // cancel it) but preserve first-fire so it cannot
-            // starve by being pushed forward every schedule()
-            if(armedMs!=watchdogMs||firstAt<=now)
+            // cancel it) but preserve the earliest first-fire
+            // so it cannot starve by being pushed forward on
+            // every schedule() or interval change. An overdue
+            // stored first-fire is re-based (re-arming with a
+            // past trigger would fire at once on every
+            // schedule() call); a future one is only ever
+            // pulled in, never pushed out.
+            if(firstAt>now)
+                firstAt=Math.min(firstAt,trigger+2*60*1000);
+            else
                 firstAt=trigger+2*60*1000;
             am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
                 firstAt,watchdogMs,pi2);

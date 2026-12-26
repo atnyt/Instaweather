@@ -4,6 +4,18 @@ import android.os.PowerManager;
 import java.text.SimpleDateFormat;
 import java.util.*;
 public class AlarmReceiver extends BroadcastReceiver{
+    // v4.95 screen toggles (pure): the toggle matching the
+    // CURRENT screen state decides. The old expression
+    // (interactive || sysScreenOff) ignored Screen-on OFF
+    // entirely, so the alarm chain checked with the screen
+    // on even when the user turned that system off. An
+    // open emergency window still overrides, as before.
+    static boolean screenCheckAllowedPure(boolean interactive,
+            boolean screenOnToggle,boolean screenOffToggle,
+            boolean emergencyWindow){
+        if(emergencyWindow) return true;
+        return interactive?screenOnToggle:screenOffToggle;
+    }
     public void onReceive(Context ctx,Intent intent){
         // v3.72 emergency Stop action: sound thame, monitoring chole.
         if(intent!=null&&EmergencyCoordinator.ACTION_STOP
@@ -143,10 +155,19 @@ public class AlarmReceiver extends BroadcastReceiver{
                     // pending kokhono weather/health check-er
                     // pechone atkabe na.
                     final Context fapp=app;
-                    new Thread(new Runnable(){public void run(){
+                    // v4.94 phase4: flush thread joined inside
+                    // this wake-lock/goAsync lifecycle, so the
+                    // container cannot freeze it mid-flush when
+                    // the alarm thread finishes first. Bounded:
+                    // a hung fetch cannot hold the alarm forever.
+                    Thread flushThread=new Thread(new Runnable(){
+                        public void run(){
                         try{ PendingAlerts.flush(fapp,"alarm wake"); }
                         catch(Exception e){}
-                    }}).start();
+                    }});
+                    flushThread.start();
+                    try{ flushThread.join(60000); }
+                    catch(Exception e){}
                     // Revival: if Always-on should be running (server
                     // down / emergency window) but the service was
                     // killed, this alarm chain restarts it. revive()
@@ -163,9 +184,11 @@ public class AlarmReceiver extends BroadcastReceiver{
                     SharedPreferences apr=app.getSharedPreferences(
                         WeatherEngine.PREFS,Context.MODE_PRIVATE);
                     long last=apr.getLong("lastCheck",0);
-                    boolean checkAllowed=PendingAlerts.interactive(app)
-                        ||apr.getBoolean("sysScreenOff",true)
-                        ||EmergencyCoordinator.isWindowOpen(app);
+                    boolean checkAllowed=screenCheckAllowedPure(
+                        PendingAlerts.interactive(app),
+                        apr.getBoolean("sysScreenOn",true),
+                        apr.getBoolean("sysScreenOff",true),
+                        EmergencyCoordinator.isWindowOpen(app));
                     long dupGapMs=Math.min(2*60*1000L,
                         Scheduler.alarmIntervalMs(app,apr)*3/4);
                     if(checkAllowed&&System.currentTimeMillis()-last>dupGapMs){
@@ -182,7 +205,12 @@ public class AlarmReceiver extends BroadcastReceiver{
                     try{ ServerWatch.backgroundHealthCheck(app); }
                     catch(Exception e){}
                     // Update check last: weather + health first.
-                    try{ if(PendingAlerts.interactive(app)||app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE).getBoolean("sysScreenOff",true)) UpdateManager.check(app,false); }catch(Exception e){}
+                    try{ SharedPreferences upr=app.getSharedPreferences(WeatherEngine.PREFS,Context.MODE_PRIVATE);
+                        if(screenCheckAllowedPure(
+                            PendingAlerts.interactive(app),
+                            upr.getBoolean("sysScreenOn",true),
+                            upr.getBoolean("sysScreenOff",true),false))
+                            UpdateManager.check(app,false); }catch(Exception e){}
                 }
             }catch(Exception e){
             }finally{

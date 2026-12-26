@@ -118,7 +118,11 @@ async function kvGet(env, k) {
 async function kvGetStrict(env, k) {
   const r = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?").bind(k).first();
   if (!r || (r.exp && r.exp <= Date.now())) return null;
-  return JSON.parse(r.v);
+  // Corrupt JSON is not a DB outage: treat as {} so the
+  // cycle runs and the next kvPut rewrites the record,
+  // instead of skipping every cycle forever. DB errors
+  // above still throw (false-alarm guard).
+  try { return JSON.parse(r.v); } catch { return {}; }
 }
 function safeEq(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
@@ -178,6 +182,100 @@ async function updateControl(env, mutator) {
   return { value: await kvGet(env, "control-last"),
     changed: false, conflict: true };
 }
+// Generic CAS read-modify-write on one kv key (same
+// conditional-UPDATE pattern as updateControl), for the
+// sync record dead-token clear below.
+async function updateKv(env, key, mutator) {
+  for (let i = 0; i < 4; i++) {
+    let row;
+    try {
+      row = await env.DB.prepare("SELECT v, exp FROM kv WHERE k=?")
+        .bind(key).first();
+    } catch { return { value: null, changed: false, error: true }; }
+    let cur = null;
+    if (row && !(row.exp && row.exp <= Date.now())) {
+      try { cur = JSON.parse(row.v); } catch { cur = null; }
+    }
+    const next = mutator(cur ? { ...cur } : null);
+    if (!next) return { value: cur, changed: false };
+    const exp = Date.now() + 30 * 24 * 3600 * 1000;
+    try {
+      const r = row
+        ? await env.DB.prepare(
+            "UPDATE kv SET v=?, exp=? WHERE k=? AND v=?")
+            .bind(JSON.stringify(next), exp, key, row.v).run()
+        : await env.DB.prepare(
+            "INSERT INTO kv(k,v,exp) VALUES(?,?,?) ON CONFLICT(k) DO NOTHING")
+            .bind(key, JSON.stringify(next), exp).run();
+      if (r && r.meta && r.meta.changes === 1)
+        return { value: next, changed: true };
+    } catch { return { value: cur, changed: false, error: true }; }
+  }
+  return { value: await kvGet(env, key),
+    changed: false, conflict: true };
+}
+// v4.93 dead FCM token: same parse/hash/selection rule as
+// the main worker (keep in sync). CAS-clear sync token only
+// if it still equals the dead one; hash marker stops the
+// DEVICE_TOKEN fallback and stale /sync resurrecting it.
+function tokenHashPure(token) {
+  let h1 = 1469598103934665603n, h2 = 1099511628211n;
+  const t = String(token || "");
+  for (let i = 0; i < t.length; i++) {
+    const c = BigInt(t.charCodeAt(i));
+    h1 = ((h1 ^ c) * 1099511628211n) & 0xffffffffffffffffn;
+    h2 = ((h2 ^ (c + 0x9e37n)) * 1469598103934665603n)
+      & 0xffffffffffffffffn;
+  }
+  return h1.toString(16) + "-" + h2.toString(16) + "-" + t.length;
+}
+function fcmDeadTokenPure(status, bodyText) {
+  if (status !== 404 && status !== 403 && status !== 400)
+    return false;
+  let d = null;
+  try { d = JSON.parse(bodyText || ""); } catch { return false; }
+  const err = d && d.error;
+  if (!err) return false;
+  const codes = [err.status];
+  if (Array.isArray(err.details))
+    for (const x of err.details) if (x) codes.push(x.errorCode);
+  // SENDER_ID_MISMATCH is not dead (wrong sender/project
+  // config); only UNREGISTERED clears a token.
+  if (codes.includes("UNREGISTERED")) return true;
+  const msg = String(err.message || "");
+  return codes.includes("INVALID_ARGUMENT") &&
+    /registration token/i.test(msg) &&
+    /(not a valid|invalid|unregistered)/i.test(msg);
+}
+function syncToken(env, sync) {
+  if (sync && sync.token) return sync.token;
+  const fb = env && env.DEVICE_TOKEN;
+  if (!fb) return null;
+  if (sync && sync.tokenDeadHash &&
+      tokenHashPure(fb) === sync.tokenDeadHash) return null;
+  return fb;
+}
+async function clearDeadSyncToken(env, deadToken) {
+  if (!deadToken) return false;
+  const hash = tokenHashPure(deadToken);
+  const now = Date.now();
+  const r = await updateKv(env, "sync", cur => {
+    // v4.94: sync absent -> dead-token marker only, never a
+    // fabricated Dhaka place overriding main worker location
+    if (!cur) return {
+      token: null, tokenDeadAt: now, tokenDeadHash: hash,
+      tokenDeadOnly: true, at: now };
+    // Token already null but dead token came from the
+    // DEVICE_TOKEN fallback: write the marker or the
+    // fallback resurrects it on every send.
+    if (!cur.token) return { ...cur, token: null,
+      tokenDeadAt: now, tokenDeadHash: hash };
+    if (cur.token !== deadToken) return null; // rotated: keep
+    return { ...cur, token: null,
+      tokenDeadAt: now, tokenDeadHash: hash };
+  });
+  return !!r.changed;
+}
 function controlSummary(c) {
   if (!c) return null;
   return {
@@ -234,8 +332,18 @@ async function getOrCreateControl(env, down) {
       reused = true; intendedWrite = true;
       return { ...cur, lastAttemptAt: now };
     }
+    // Creation cap per type/window (flap storm): history
+    // rides in the record, max 4 creations/type/hour.
+    const creates = (cur && Array.isArray(cur.creates)
+      ? cur.creates : []).filter(c => c &&
+        now - (c.ts || 0) < 3600 * 1000);
+    if (creates.filter(c => c.type === type).length >= 4) {
+      capped = true;
+      return null;
+    }
     intendedWrite = true;
     return { ...newControl(down, false), lastAttemptAt: now,
+      creates: [...creates, { type, ts: now }],
       ...(epoch != null ? { epoch } : {}) };
   });
   if (ackedExisting)
@@ -275,14 +383,28 @@ async function importKey(pem) {
   return crypto.subtle.importKey("pkcs8", der.buffer,
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
 }
-// Data-only control push: NO notification payload (top-level or
-// android), the app renders title/body from data itself.
-async function sendDirect(env, control) {
-  if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
-    return { ok: false, error: "own FCM secrets not set" };
-  const sync = await kvGet(env, "sync");
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
-  if (!token) return { ok: false, error: "no device token" };
+// v4.93 OAuth cache: the watchdog used to mint a fresh
+// access token (JWT sign + token fetch) on EVERY direct
+// send, including every 60s retry. Cache it in the isolate
+// like the main worker: single-flight mint, keyed by client
+// email, expiry from expires_in, 401 clears only if the
+// cache still holds the token that failed, then one retry.
+let cachedToken = null, cachedExp = 0, cachedTokenFor = null;
+let tokenPromise = null, tokenPromiseFor = null;
+async function getAccessToken(env) {
+  if (cachedToken && cachedTokenFor === env.FCM_CLIENT_EMAIL &&
+      Date.now() < cachedExp - 60000) return cachedToken;
+  if (tokenPromise && tokenPromiseFor === env.FCM_CLIENT_EMAIL)
+    return tokenPromise;
+  tokenPromiseFor = env.FCM_CLIENT_EMAIL;
+  tokenPromise = mintAccessToken(env).finally(() => {
+    if (tokenPromiseFor === env.FCM_CLIENT_EMAIL) {
+      tokenPromise = null; tokenPromiseFor = null;
+    }
+  });
+  return tokenPromise;
+}
+async function mintAccessToken(env) {
   const now = Math.floor(Date.now() / 1000);
   const unsigned = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" })) + "." +
     b64url(JSON.stringify({
@@ -299,8 +421,26 @@ async function sendDirect(env, control) {
     body: "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=" + jwt,
     signal: AbortSignal.timeout(10000),
   });
-  const td = await tr.json();
-  if (!td.access_token) return { ok: false, error: "oauth failed" };
+  const td = await tr.json().catch(() => null);
+  if (!td || !td.access_token) throw new Error("oauth failed");
+  cachedToken = td.access_token;
+  cachedTokenFor = env.FCM_CLIENT_EMAIL;
+  cachedExp = Date.now() +
+    (Number.isFinite(td.expires_in) ? td.expires_in : 3600) * 1000;
+  return cachedToken;
+}
+// Data-only control push: NO notification payload (top-level or
+// android), the app renders title/body from data itself.
+async function sendDirect(env, control) {
+  if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
+    return { ok: false, error: "own FCM secrets not set" };
+  const sync = await kvGet(env, "sync");
+  const token = syncToken(env, sync);
+  if (!token) return { ok: false, error: "no device token",
+    deadToken: !!(sync && sync.tokenDeadHash) };
+  let access;
+  try { access = await getAccessToken(env); }
+  catch { return { ok: false, error: "oauth failed" }; }
   const message = {
     token,
     data: { type: control.type, controlId: control.controlId,
@@ -312,12 +452,26 @@ async function sendDirect(env, control) {
     android: { priority: control.type === "server_down" ? "HIGH" : "NORMAL",
       ttl: CONTROL_TTL, collapse_key: "control" },
   };
-  const res = await fetch(
-    "https://fcm.googleapis.com/v1/projects/" + env.FCM_PROJECT_ID + "/messages:send",
-    { method: "POST",
-      headers: { Authorization: "Bearer " + td.access_token, "content-type": "application/json" },
-      body: JSON.stringify({ message }), signal: AbortSignal.timeout(10000) });
-  return { ok: res.ok, status: res.status };
+  const sendOne = async (retried) => {
+    const res = await fetch(
+      "https://fcm.googleapis.com/v1/projects/" + env.FCM_PROJECT_ID + "/messages:send",
+      { method: "POST",
+        headers: { Authorization: "Bearer " + access, "content-type": "application/json" },
+        body: JSON.stringify({ message }), signal: AbortSignal.timeout(10000) });
+    const text = await res.text().catch(() => "");
+    if (res.status === 401 && !retried) {
+      if (cachedToken === access) {
+        cachedToken = null; cachedExp = 0; cachedTokenFor = null;
+      }
+      access = await getAccessToken(env).catch(() => access);
+      return sendOne(true);
+    }
+    return { ok: res.ok, status: res.status,
+      deadToken: !res.ok && fcmDeadTokenPure(res.status, text) };
+  };
+  const r = await sendOne(false);
+  if (r.deadToken) await clearDeadSyncToken(env, token);
+  return r;
 }
 
 // Send one control: direct first (works even if main worker is
@@ -326,8 +480,10 @@ async function sendDirect(env, control) {
 // the send (main records its own fallback send). Simulate never
 // touches control state on either worker.
 async function sendControl(env, control, reason, simulate) {
+  let directDead = false;
   try {
     const r = await sendDirect(env, control);
+    directDead = !!r.deadToken;
     if (r.ok) {
       if (simulate) return { alerted: true, via: "direct" };
       if (await recordControlSent(env, control.controlId))
@@ -358,10 +514,22 @@ async function sendControl(env, control, reason, simulate) {
       body.controlId === control.controlId &&
       body.type === control.type && body.stale !== true &&
       body.capped !== true;
+    // v4.93: direct token dead and main fallback could not
+    // deliver either (its token selection is dead-blocked
+    // too): report dead-token so callers park retries
+    // instead of storming every minute. If main delivered
+    // via a different live token, verified wins above.
+    if (!verified && directDead)
+      return { alerted: false, via: "dead-token",
+        deadToken: true, fallbackStatus: r.status };
     return { alerted: !!verified, via: "main",
       ...(verified ? {} : { fallbackRejected: true,
         fallbackStatus: r.status }) };
-  } catch { return { alerted: false, via: "none" }; }
+  } catch {
+    return directDead
+      ? { alerted: false, via: "dead-token", deadToken: true }
+      : { alerted: false, via: "none" };
+  }
 }
 
 async function notify(env, down, reason) {
@@ -407,6 +575,14 @@ async function maybeResendControl(env, down, st) {
   });
   if (!changed || !claimed) return { resent: false, control: controlSummary(value) };
   const r = await sendControl(env, claimed, "ack-resend", false);
+  if (r.deadToken) {
+    // Park the resend claim ~10 min: dead token will not
+    // revive by retrying every minute.
+    await updateControl(env, cur =>
+      cur && cur.controlId === claimed.controlId && !cur.ackedAt
+        ? { ...cur, lastAttemptAt: Date.now() + 9 * 60000 }
+        : null).catch(() => {});
+  }
   const after = await kvGet(env, "control-last");
   return { resent: r.alerted, via: r.via, control: controlSummary(after) };
 }
@@ -472,7 +648,13 @@ async function check(env, simulate) {
   const healthyCount = nextHealthyCount(
     st.healthyCount, st.lastCheck, now, !down);
   const wantUp = !down && st.down && recoveryReady(healthyCount);
-  if ((wantDown || wantUp) && now - (st.lastAlertAttempt || 0) >= 60000)
+  // Attempt backoff: consecutive failed notifies retry at
+  // 60s, 120s, 240s, 480s, then 15-min cap, instead of
+  // hammering FCM/main every 60s for a whole outage.
+  const notifyBackoffMs = Math.min(15 * 60000,
+    60000 * Math.pow(2, Math.min(st.notifyFails || 0, 4)));
+  if ((wantDown || wantUp) &&
+      now - (st.lastAlertAttempt || 0) >= notifyBackoffMs)
     result = await notify(env, down, down ? reason : "recovered");
   // Steady state: ack-resend only (never in a transition cycle, so
   // a fresh down/ok control always wins over resending the old one).
@@ -480,7 +662,12 @@ async function check(env, simulate) {
   if (!wantDown && !wantUp) {
     try { resend = await maybeResendControl(env, down, st); } catch {}
   }
-  const confirmedDown = result.alerted ? down : !!st.down;
+  // A capped control (resend/creation cap reached) counts
+  // as delivered for the transition: the cap means this
+  // episode was already pushed the maximum times, and
+  // leaving the transition unrecorded retried forever.
+  const transitionDelivered = result.alerted || !!result.capped;
+  const confirmedDown = transitionDelivered ? down : !!st.down;
   const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
     healthyCount: confirmedDown && down ? 0 : healthyCount,
     pendingDown: down && !confirmedDown,
@@ -488,7 +675,16 @@ async function check(env, simulate) {
     // the server_ok notice is confirmed sent/acked, including
     // while the 60s notify throttle or a failed send retries.
     pendingUp: !down && confirmedDown, reason,
-    lastAlertAttempt: (wantDown || wantUp) && result.via ? now : (st.lastAlertAttempt || null),
+    // v4.93 dead token: park the next notify attempt ~10
+    // min (future lastAlertAttempt) instead of every 60s.
+    lastAlertAttempt: (wantDown || wantUp) && result.via
+      ? (result.deadToken ? now + 9 * 60000 : now)
+      : (st.lastAlertAttempt || null),
+    notifyFails: result.via
+      ? (transitionDelivered ? 0
+        : result.deadToken ? (st.notifyFails || 0)
+        : (st.notifyFails || 0) + 1)
+      : (wantDown || wantUp ? (st.notifyFails || 0) : 0),
     lastAlert: result.alerted && down ? now : (st.lastAlert || null),
     via: result.via || st.via || null,
     directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) };
@@ -510,6 +706,10 @@ async function check(env, simulate) {
 async function ack(req, env) {
   if (req.method !== "POST")
     return Response.json({ ok: false, error: "POST only" }, { status: 405 });
+  // v4.94 auth before body (match main worker)
+  const hdr0 = req.headers.get("x-app-secret") || "";
+  if (!(env.APP_SECRET && safeEq(hdr0, env.APP_SECRET)))
+    return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
   let body;
   try {
     const text = await req.text();
@@ -529,7 +729,8 @@ async function ack(req, env) {
       (type !== "server_down" && type !== "server_ok"))
     return Response.json({ ok: false, error: "bad control" }, { status: 400 });
   let acked = false, ackWriteNeeded = false;
-  const { value, changed } = await updateControl(env, cur => {
+  const { value, changed, error, conflict } =
+    await updateControl(env, cur => {
     acked = false; ackWriteNeeded = false;
     if (!cur || cur.controlId !== controlId || cur.type !== type) return null;
     acked = true;
@@ -537,6 +738,11 @@ async function ack(req, env) {
     ackWriteNeeded = true;
     return { ...cur, ackedAt: Date.now() };
   });
+  // v4.95 ack error return 503 (match main worker): a DB
+  // error/conflict is not an unknown control.
+  if (error || conflict)
+    return Response.json({ ok: false, acked: false,
+      error: "ack persist failed, retry" }, { status: 503 });
   if (!acked)
     return Response.json({ ok: true, acked: false, ignored: true });
   if (ackWriteNeeded && !changed)
@@ -641,4 +847,5 @@ export class WatchdogDO {
 // Pure helpers exported for node regression checks (no effect
 // on the Worker runtime).
 export { validateSuspect, nextHealthyCount, recoveryReady,
-  healthDownReason, cleanEpoch };
+  healthDownReason, cleanEpoch, fcmDeadTokenPure,
+  tokenHashPure, syncToken };

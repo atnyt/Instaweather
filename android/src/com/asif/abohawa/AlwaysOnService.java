@@ -86,7 +86,7 @@ public class AlwaysOnService extends Service {
                 .putLong("alwaysOnServerUntil", 0)
                 .putLong("alwaysOnUntil", 0).apply();
             stop(ctx);
-        }
+        } else launch(ctx); // v4.94 manual/test window: revive
     }
 
     // Fresh confirmed-down: panel na, listener health dayitto.
@@ -96,7 +96,7 @@ public class AlwaysOnService extends Service {
                 .putLong("alwaysOnServerUntil", 0)
                 .putLong("alwaysOnUntil", 0).apply();
             stop(ctx);
-        }
+        } else launch(ctx); // v4.94 manual/test window: revive
     }
 
     // alwaysOnUntil stays as the display/back-compat deadline:

@@ -1128,6 +1128,142 @@ public class SelfCheck{
         ok((Boolean)tw.invoke(null,2000L,0L),"tombstone beats legacy v4.92");
         ok(!(Boolean)tw.invoke(null,2000L,3000L),"edit after delete wins v4.92");
         ok(!(Boolean)tw.invoke(null,0L,1000L),"no tombstone no delete v4.92");
+        // v4.93 control dedupe set + same-type suppression.
+        Class<?> pr93=Class.forName("com.asif.abohawa.PushReceiver");
+        Method csup=pr93.getDeclaredMethod("controlSuppressPure",
+            boolean.class,String.class,long.class,String.class,
+            String.class,long.class);
+        csup.setAccessible(true);
+        long ct=1700000000000L;
+        ok((Boolean)csup.invoke(null,true,"server_ok",ct,
+            "server_down","down-a",ct+1000),
+           "seen controlId suppressed v4.93");
+        ok((Boolean)csup.invoke(null,false,"server_down",ct,
+            "server_down","down-b",ct+60000),
+           "other watchdog same-type suppressed v4.93");
+        ok(!(Boolean)csup.invoke(null,false,"server_down",ct,
+            "server_ok","ok-b",ct+60000),
+           "opposite type still buzzes v4.93");
+        ok(!(Boolean)csup.invoke(null,false,"server_down",ct,
+            "server_down","down-b",ct+2*3600*1000L+1000),
+           "same-type window expires without refresh v4.93");
+        ok(!(Boolean)csup.invoke(null,false,"server_down",ct,
+            "server_down","sim-x",ct+60000),
+           "sim test exempt same-type v4.93");
+        Method cseen=pr93.getDeclaredMethod("controlSeenPure",
+            String.class,String.class,long.class);
+        cseen.setAccessible(true);
+        String cset="down-a@"+ct+";down-b@"+(ct+3600000L);
+        ok((Boolean)cseen.invoke(null,cset,"down-a",
+            ct+3*3600*1000L),
+           "control set A-B-A still seen v4.93");
+        ok(!(Boolean)cseen.invoke(null,cset,"down-c",ct),
+           "control set unknown id not seen v4.93");
+        // v4.93 DirectSound same-owner duplicate.
+        Method sod=ds.getDeclaredMethod("sameOwnerDuplicatePure",
+            String.class,String.class,int.class,int.class);
+        sod.setAccessible(true);
+        ok((Boolean)sod.invoke(null,"alert-1","alert-1",2,2),
+           "same owner sev2 duplicate suppressed v4.93");
+        ok(!(Boolean)sod.invoke(null,"alert-1","alert-1",3,2),
+           "same owner escalation allowed v4.93");
+        ok(!(Boolean)sod.invoke(null,"manual-sound",
+            "manual-sound",2,2),
+           "manual test owner exempt v4.93");
+        ok(!(Boolean)sod.invoke(null,"alert-1","alert-2",2,2),
+           "different owner not duplicate v4.93");
+        // v4.93 PendingAlerts flush duplicate copy.
+        Method fdp=paDA.getDeclaredMethod("flushDuplicatePure",
+            java.util.List.class,String.class,String.class,int.class);
+        fdp.setAccessible(true);
+        java.util.List<String> dk=new java.util.ArrayList<>();
+        dk.add("hash1#2"); dk.add("id:alert-1#2");
+        ok((Boolean)fdp.invoke(null,dk,"hash1","alert-2",2),
+           "flush same-text copy duplicate v4.93");
+        ok((Boolean)fdp.invoke(null,dk,"other","alert-1",1),
+           "flush same-id copy duplicate v4.93");
+        ok(!(Boolean)fdp.invoke(null,dk,"hash1","alert-2",3),
+           "flush sev escalation not duplicate v4.93");
+        ok(!(Boolean)fdp.invoke(null,dk,"hash2","alert-3",2),
+           "flush distinct alert not duplicate v4.93");
+        // v4.95 phase5 pure checks.
+        Method cci=pr93.getDeclaredMethod("canonicalControlId",String.class);
+        cci.setAccessible(true);
+        ok("down-abc".equals(cci.invoke(null,"  DOWN-abc ")),
+           "canonical control id trim+prefix v4.95");
+        ok("down-AbC".equals(cci.invoke(null,"down-AbC")),
+           "canonical control id body exact v4.95");
+        Method csk=bdc.getDeclaredMethod("canonicalShownKey",String.class);
+        csk.setAccessible(true);
+        ok("123:456".equals(csk.invoke(null," 0123 : +456 ")),
+           "canonical calendar key numeric v4.95");
+        ok("holiday:2026-12-16:today".equals(
+            csk.invoke(null,"Holiday:2026-12-16:TODAY")),
+           "canonical holiday key v4.95");
+        Method sem=bdc.getDeclaredMethod("shownEntryMatches",
+            String.class,String.class);
+        sem.setAccessible(true);
+        ok((Boolean)sem.invoke(null,"0123:456","123:456"),
+           "shown legacy raw entry matches v4.95");
+        ok((Boolean)sem.invoke(null,"a%3Bb%40c","a;b@c"),
+           "shown encoded separator entry matches v4.95");
+        ok(!(Boolean)sem.invoke(null,"123:457","123:456"),
+           "shown different occurrence no match v4.95");
+        Method crp=bdc.getDeclaredMethod("clampRepeat",int.class);
+        Method crm=bdc.getDeclaredMethod("clampReminderMin",int.class);
+        Method sec=bdc.getDeclaredMethod("syncEventCountOk",int.class);
+        crp.setAccessible(true); crm.setAccessible(true);
+        sec.setAccessible(true);
+        ok((Integer)crp.invoke(null,99)==4
+            &&(Integer)crp.invoke(null,-3)==0,
+           "sync repeat clamp v4.95");
+        ok((Integer)crm.invoke(null,999999)==10080
+            &&(Integer)crm.invoke(null,-9)==-1,
+           "sync reminder clamp v4.95");
+        ok((Boolean)sec.invoke(null,5000)
+            &&!(Boolean)sec.invoke(null,5001),
+           "sync count cap v4.95");
+        Class<?> ar=Class.forName("com.asif.abohawa.AlarmReceiver");
+        Method sca=ar.getDeclaredMethod("screenCheckAllowedPure",
+            boolean.class,boolean.class,boolean.class,boolean.class);
+        sca.setAccessible(true);
+        ok(!(Boolean)sca.invoke(null,true,false,true,false),
+           "screen-on OFF blocks alarm check v4.95");
+        ok((Boolean)sca.invoke(null,true,true,false,false),
+           "screen-on ON allows alarm check v4.95");
+        ok(!(Boolean)sca.invoke(null,false,true,false,false),
+           "screen-off OFF blocks alarm check v4.95");
+        ok((Boolean)sca.invoke(null,false,false,false,true),
+           "emergency window overrides toggles v4.95");
+        Class<?> um=Class.forName("com.asif.abohawa.UpdateManager");
+        Method mu=um.getDeclaredMethod("mirrorUsablePure",
+            int.class,int.class,String.class,boolean.class);
+        mu.setAccessible(true);
+        ok(!(Boolean)mu.invoke(null,99999,215,"9.9",true),
+           "poison mirror rejected v4.95");
+        ok(!(Boolean)mu.invoke(null,216,215,"4.96",false),
+           "bad-url newer mirror rejected v4.95");
+        ok((Boolean)mu.invoke(null,216,215,"4.96",true),
+           "valid newer mirror usable v4.95");
+        ok((Boolean)mu.invoke(null,215,215,"",false),
+           "latest mirror needs no url v4.95");
+        Method x429=we.getDeclaredMethod("xweather429Expired",
+            long.class,long.class);
+        x429.setAccessible(true);
+        ok(!(Boolean)x429.invoke(null,t0,t0+3600*1000L),
+           "lightning 429 still blocked at 1h v4.95");
+        ok((Boolean)x429.invoke(null,t0,t0+6*3600*1000L),
+           "lightning 429 expires at 6h v4.95");
+        ok(!(Boolean)x429.invoke(null,0L,t0),
+           "lightning 429 unknown age blocked v4.95");
+        Method lDue2=we.getDeclaredMethod("lightningPollDue",
+            long.class,long.class,int.class,int.class,String.class,
+            long.class);
+        lDue2.setAccessible(true);
+        ok((Boolean)lDue2.invoke(null,t0+6*3600*1000L,0L,2,0,"429",t0),
+           "lightning poll retries after 429 expiry v4.95");
+        ok(!(Boolean)lDue2.invoke(null,t0+24*3600*1000L,0L,2,0,"401",t0),
+           "lightning 401 never expires v4.95");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }

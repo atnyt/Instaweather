@@ -18,6 +18,10 @@ public class BdCalendar{
     // v4.50 Important = real alarm-priority channel, distinct
     // from the normal reminder channel.
     public static final String CHANNEL_IMPORTANT="calendar_important";
+    // One lock for save/apply/reschedule persist paths:
+    // concurrent edit + sync-apply + boot reschedule must
+    // never interleave read-modify-write of the event set.
+    static final Object LOCK=new Object();
     static final String[] BANGA_MONTHS={"Boishakh","Jaishtha","Asharh","Shrabon",
         "Bhadro","Ashwin","Kartik","Agrahayan","Poush","Magh","Falgun","Chaitra"};
     static final int[] BANGA_LEN={31,31,31,31,31,31,30,30,30,30,29,30};
@@ -171,7 +175,7 @@ public class BdCalendar{
         if(raw.equals(pr.getString("eventsQuarantine",""))) return;
         pr.edit().putString("eventsQuarantine",raw)
             .putLong("eventsQuarantineAt",System.currentTimeMillis())
-            .putBoolean("eventsQuarantined",true).apply();
+            .putBoolean("eventsQuarantined",true).commit();
     }
     public static boolean eventsQuarantined(Context ctx){
         return ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
@@ -179,7 +183,7 @@ public class BdCalendar{
     }
     public static void clearQuarantine(Context ctx){
         ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putBoolean("eventsQuarantined",false).apply();
+            .putBoolean("eventsQuarantined",false).commit();
     }
     public static JSONArray events(Context ctx){
         SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
@@ -427,7 +431,9 @@ public class BdCalendar{
         try{
             r.put("events",outEv);
             r.put("tombstones",tombstoneArray(tombs));
-            r.put("updatedAt",Math.max(aAt,bAt));
+            r.put("updatedAt",Math.max(0L,Math.min(
+                System.currentTimeMillis()+5*60000L,
+                Math.max(aAt,bAt))));
         }catch(Exception ignored){}
         return r;
     }
@@ -454,6 +460,16 @@ public class BdCalendar{
                         &&e.optLong("modifiedAt",0)<=0)
                     e.put("modifiedAt",o.optLong("modifiedAt"));
             }catch(Exception ignored){}
+            // createdAt: no reminder for a time before the
+            // event existed. Legacy events approximate it
+            // from their previous modifiedAt.
+            try{
+                if(e.optLong("createdAt",0)<=0){
+                    if(o==null) e.put("createdAt",now);
+                    else if(o.optLong("modifiedAt",0)>0)
+                        e.put("createdAt",o.optLong("modifiedAt"));
+                }
+            }catch(Exception ignored){}
         }
         java.util.HashMap<Long,Long> tombs=tombstoneMap(tombstones(ctx));
         for(Long id:oldBy.keySet())
@@ -466,16 +482,64 @@ public class BdCalendar{
         }
         return tombstoneArray(tombs);
     }
+    // v4.95 sync/save validation clamps (pure).
+    static int clampRepeat(int repeat){
+        return Math.max(0,Math.min(4,repeat)); }
+    static int clampReminderMin(int reminderMin){
+        return Math.max(-1,Math.min(10080,reminderMin)); }
+    static boolean syncEventCountOk(int count){
+        return count>=0&&count<=5000; }
+    // A save/restore set is validated only when every event
+    // is a well-formed object with a unique positive id, a
+    // non-empty title and a sane date/repeat/reminder.
+    static boolean validatedEvents(JSONArray a){
+        if(a==null||!syncEventCountOk(a.length())) return false;
+        java.util.HashSet<Long> ids=new java.util.HashSet<>();
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i);
+            if(e==null) return false;
+            long id=e.optLong("id",0);
+            if(id<=0||ids.contains(id)) return false;
+            ids.add(id);
+            if(!(e.opt("title") instanceof String)
+                    ||e.optString("title").trim().length()==0
+                    ||e.optString("title").length()>300) return false;
+            if(!(e.opt("date") instanceof Number)
+                    ||e.optLong("date")<=0
+                    ||e.optLong("date")>4102444800000L) return false;
+            if(e.has("repeat")&&(!(e.opt("repeat") instanceof Number)
+                    ||e.optInt("repeat",0)!=clampRepeat(
+                        e.optInt("repeat",0)))) return false;
+            if(e.has("reminderMin")
+                    &&(!(e.opt("reminderMin") instanceof Number)
+                    ||e.optInt("reminderMin",-1)!=clampReminderMin(
+                        e.optInt("reminderMin",-1)))) return false;
+        }
+        return true;
+    }
     public static void saveEvents(Context ctx,JSONArray a){
+        synchronized(LOCK){ saveEventsLocked(ctx,a); }
+    }
+    private static void saveEventsLocked(Context ctx,JSONArray a){
         JSONArray old=events(ctx);
         long now=System.currentTimeMillis();
         JSONArray tombs=prepareSave(ctx,old,a,now); // v4.92 tombstones
         ensureAlarmCodes(a);
         cancelRemoved(ctx,old,a); // delete/restore: no orphan alarms
-        ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+        SharedPreferences.Editor ed=ctx.getSharedPreferences(
+            PREFS,Context.MODE_PRIVATE).edit()
             .putString("events",a.toString())
             .putString("eventTombstones",tombs.toString())
-            .putLong("eventsUpdatedAt",now).apply();
+            .putLong("eventsUpdatedAt",now);
+        // v4.95 quarantine clear on validated save/restore,
+        // in the SAME edit and before syncAsync below: the
+        // old code cleared it only after restore's save had
+        // already tried (and skipped) the sync, and a
+        // normal validated save never cleared it at all,
+        // so sync stayed paused forever after corruption.
+        // An unvalidated set never clears quarantine.
+        if(validatedEvents(a)) ed.putBoolean("eventsQuarantined",false);
+        ed.commit(); // durability: edit must survive process death
         rescheduleAll(ctx);
         syncAsync(ctx,null); // own server backup, quota-safe: on change only
     }
@@ -485,6 +549,15 @@ public class BdCalendar{
     // result differs from what the server sent, so the caller
     // can push the merge back once.
     static boolean applyServerEvents(Context ctx,JSONArray a,JSONArray srvTomb,long updatedAt){
+        synchronized(LOCK){
+            return applyServerEventsLocked(ctx,a,srvTomb,updatedAt);
+        }
+    }
+    private static boolean applyServerEventsLocked(Context ctx,JSONArray a,JSONArray srvTomb,long updatedAt){
+        // Clamp server clock: a future updatedAt must not
+        // poison every later merge comparison.
+        updatedAt=Math.max(0L,Math.min(
+            System.currentTimeMillis()+5*60000L,updatedAt));
         SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         JSONArray old=events(ctx);
         JSONObject merged=mergeCalendar(old,tombstones(ctx),
@@ -495,10 +568,13 @@ public class BdCalendar{
         if(tombs==null) tombs=new JSONArray();
         // keep local alarm codes for surviving events
         java.util.HashMap<Long,Integer> codes=new java.util.HashMap<>();
+        java.util.HashMap<Long,Long> created=new java.util.HashMap<>();
         for(int i=0;i<old.length();i++){
             JSONObject e=old.optJSONObject(i);
             if(e!=null&&e.optInt("alarmCode",0)>0)
                 codes.put(e.optLong("id"),e.optInt("alarmCode"));
+            if(e!=null&&e.optLong("createdAt",0)>0)
+                created.put(e.optLong("id"),e.optLong("createdAt"));
         }
         for(int i=0;i<out.length();i++){
             JSONObject e=out.optJSONObject(i);
@@ -507,19 +583,81 @@ public class BdCalendar{
             try{
                 if(code!=null) e.put("alarmCode",code.intValue());
                 else e.remove("alarmCode");
+                Long cr=created.get(e.optLong("id"));
+                if(cr!=null&&e.optLong("createdAt",0)<=0)
+                    e.put("createdAt",cr.longValue());
             }catch(Exception ignored){}
         }
         ensureAlarmCodes(out);
         cancelRemoved(ctx,old,out);
-        long mergedAt=Math.max(updatedAt,pr.getLong("eventsUpdatedAt",0));
+        long mergedAt=Math.max(0L,Math.min(
+            System.currentTimeMillis()+5*60000L,
+            Math.max(updatedAt,pr.getLong("eventsUpdatedAt",0))));
         pr.edit()
             .putString("events",out.toString())
             .putString("eventTombstones",tombs.toString())
             .putLong("eventsUpdatedAt",mergedAt)
-            .putBoolean("eventsQuarantined",false).apply();
+            .putBoolean("eventsQuarantined",false).commit();
         rescheduleAll(ctx);
+        // Full tombstone-map compare (size alone missed a
+        // same-size different-id/deletedAt divergence).
         return !canonicalSet(out).equals(canonicalSet(a))
-            ||tombstoneMap(tombs).size()!=tombstoneMap(srvTomb).size();
+            ||!tombstoneMap(tombs).equals(tombstoneMap(srvTomb));
+    }
+    // Strict server-event validation: typed/ranged fields
+    // like restore; repeat/reminder clamped, everything
+    // else out of range rejects the whole server set so a
+    // poisoned response never arms alarms or balloons store.
+    static boolean sanitizeServerEvents(JSONArray a){
+        if(a==null||!syncEventCountOk(a.length())) return false;
+        java.util.HashSet<Long> ids=new java.util.HashSet<>();
+        for(int i=0;i<a.length();i++){
+            JSONObject e=a.optJSONObject(i);
+            if(e==null) return false;
+            if(!(e.opt("id") instanceof Number)) return false;
+            long id=e.optLong("id",0);
+            if(id<=0||ids.contains(id)) return false;
+            ids.add(id);
+            if(!(e.opt("title") instanceof String)
+                    ||e.optString("title").trim().length()==0
+                    ||e.optString("title").length()>300) return false;
+            if(!(e.opt("date") instanceof Number)
+                    ||e.optLong("date")<=0
+                    ||e.optLong("date")>4102444800000L) return false;
+            String[] numFields={"startMin","endMin","birthYear",
+                "modifiedAt","createdAt","repeat","reminderMin"};
+            for(String f:numFields)
+                if(e.has(f)&&!(e.opt(f) instanceof Number))
+                    return false;
+            int startMin=e.optInt("startMin",540);
+            int endMin=e.optInt("endMin",600);
+            int birthYear=e.optInt("birthYear",0);
+            if(startMin<0||startMin>1439||endMin<0||endMin>1440
+                    ||(!(e.optBoolean("allDay")
+                        ||e.optBoolean("importantDay"))
+                        &&endMin<=startMin)
+                    ||(birthYear!=0&&(birthYear<1900
+                        ||birthYear>2100))
+                    ||e.optLong("modifiedAt",0)<0
+                    ||e.optLong("createdAt",0)<0) return false;
+            String[] boolFields={"allDay","important","importantDay"};
+            for(String f:boolFields)
+                if(e.has(f)&&!(e.opt(f) instanceof Boolean))
+                    return false;
+            String[] strFields={"location","note"};
+            for(String f:strFields){
+                if(e.has(f)&&!(e.opt(f) instanceof String))
+                    return false;
+                if(e.optString(f).length()>2000) return false;
+            }
+            try{
+                e.put("repeat",clampRepeat(e.optInt("repeat",0)));
+                e.put("reminderMin",clampReminderMin(
+                    e.optInt("reminderMin",-1)));
+                e.remove("alarmCode"); // local codes only
+            }catch(Exception ignored){ return false; }
+        }
+        return true;
     }
     static String canonicalSet(JSONArray a){
         if(a==null) return "";
@@ -532,15 +670,53 @@ public class BdCalendar{
         Collections.sort(parts);
         return parts.toString();
     }
+    // v4.95 canonical dedupe key (pure): one spelling for
+    // phone alarm, server FCM copy and holiday notice.
+    // Numeric id:start loses leading zeros/plus/space;
+    // holiday:date:when lower-cases the when; anything
+    // else is trimmed. Storage additionally URL-encodes
+    // the key so a server-supplied ';'/'@' can never forge
+    // or split a shownKeys entry; legacy raw entries are
+    // still recognised on read (canonical compare).
+    static String canonicalShownKey(String key){
+        if(key==null) return null;
+        String k=key.trim();
+        if(k.length()==0) return k;
+        String[] parts=k.split(":",-1);
+        if(parts.length==2){
+            try{
+                long id=Long.parseLong(parts[0].trim());
+                long start=Long.parseLong(parts[1].trim());
+                if(id>0&&start>0) return id+":"+start;
+            }catch(Exception ignored){}
+        }
+        if(parts.length==3&&"holiday".equalsIgnoreCase(parts[0].trim()))
+            return "holiday:"+parts[1].trim()+":"
+                +parts[2].trim().toLowerCase(Locale.US);
+        if(parts.length==2&&"holiday-new".equalsIgnoreCase(parts[0].trim()))
+            return "holiday-new:"+parts[1].trim();
+        return k;
+    }
+    static String encShownKey(String canonical){
+        try{ return java.net.URLEncoder.encode(canonical,"UTF-8"); }
+        catch(Exception e){ return canonical; }
+    }
+    static boolean shownEntryMatches(String storedKey,String canonical){
+        if(storedKey==null||canonical==null) return false;
+        if(storedKey.equals(encShownKey(canonical))) return true;
+        // Legacy raw entry from older builds.
+        return canonical.equals(canonicalShownKey(storedKey));
+    }
     // One-sound dedupe between phone alarm and server FCM copy.
-    public static boolean wasShown(Context ctx,String key){
-        if(key==null||key.length()==0) return false;
+    public static synchronized boolean wasShown(Context ctx,String key){
+        String canon=canonicalShownKey(key);
+        if(canon==null||canon.length()==0) return false;
         String all=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
             .getString("shownKeys","");
         long now=System.currentTimeMillis();
         for(String e:all.split(";")){
             int at=e.lastIndexOf('@'); if(at<=0) continue;
-            if(e.substring(0,at).equals(key)){
+            if(shownEntryMatches(e.substring(0,at),canon)){
                 try{ long ts=Long.parseLong(e.substring(at+1));
                     if(now-ts<7*86400000L) return true;
                 }catch(Exception ignored){}
@@ -548,20 +724,21 @@ public class BdCalendar{
         }
         return false;
     }
-    public static void markShown(Context ctx,String key){
-        if(key==null||key.length()==0) return;
+    public static synchronized void markShown(Context ctx,String key){ // v4.94 RMW lock
+        String canon=canonicalShownKey(key);
+        if(canon==null||canon.length()==0) return;
         SharedPreferences pr=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         long now=System.currentTimeMillis();
-        StringBuilder sb=new StringBuilder(key+"@"+now);
+        StringBuilder sb=new StringBuilder(encShownKey(canon)+"@"+now);
         int kept=1;
         for(String e:pr.getString("shownKeys","").split(";")){
-            int at=e.lastIndexOf('@'); if(at<=0||kept>=40) continue;
-            if(e.substring(0,at).equals(key)) continue;
+            int at=e.lastIndexOf('@'); if(at<=0||kept>=200) continue; // v4.94 cap 40->200
+            if(shownEntryMatches(e.substring(0,at),canon)) continue;
             try{ long ts=Long.parseLong(e.substring(at+1));
                 if(now-ts<7*86400000L){ sb.append(';').append(e); kept++; }
             }catch(Exception ignored){}
         }
-        pr.edit().putString("shownKeys",sb.toString()).apply();
+        pr.edit().putString("shownKeys",sb.toString()).commit(); // v4.94
     }
     static final String CAL_SYNC_URL=
         "https://instaweather-push.pallobhasan62.workers.dev/calendar-sync";
@@ -570,6 +747,13 @@ public class BdCalendar{
     // calendar open only (no polling, quota-safe). Failure is
     // silent: phone calendar keeps working fully offline.
     public interface SyncDone{ void done(boolean ok); }
+    // Single-flight sync: concurrent triggers coalesce into
+    // at most a bounded rerun, callbacks all delivered once.
+    private static final Object SYNC_LOCK=new Object();
+    private static boolean SYNC_RUNNING=false;
+    private static boolean SYNC_AGAIN=false;
+    private static final java.util.List<SyncDone> SYNC_CBS=
+        new ArrayList<>();
     // Legacy callback fires ONLY on success ("Sync done"
     // must never show for a failed sync).
     public static void syncAsync(final Context ctx0,final Runnable done){
@@ -578,111 +762,254 @@ public class BdCalendar{
     }
     public static void syncAsyncResult(final Context ctx0,final SyncDone done){
         final Context ctx=ctx0.getApplicationContext();
+        boolean start=false;
+        synchronized(SYNC_LOCK){
+            if(done!=null) SYNC_CBS.add(done);
+            if(SYNC_RUNNING) SYNC_AGAIN=true;
+            else{ SYNC_RUNNING=true; start=true; }
+        }
+        if(!start) return;
         new Thread(new Runnable(){ public void run(){
             boolean ok=false;
+            for(int pass=0;pass<3;pass++){
+                synchronized(SYNC_LOCK){ SYNC_AGAIN=false; }
+                ok=syncOnce(ctx);
+                java.util.List<SyncDone> deliver=null;
+                synchronized(SYNC_LOCK){
+                    if(SYNC_AGAIN&&pass<2) continue;
+                    SYNC_RUNNING=false; SYNC_AGAIN=false;
+                    deliver=new ArrayList<>(SYNC_CBS);
+                    SYNC_CBS.clear();
+                }
+                for(SyncDone cb:deliver)
+                    try{ cb.done(ok); }catch(Exception ignored){}
+                break;
+            }
+        }}).start();
+    }
+    private static boolean syncOnce(Context ctx){
             try{
-                if(eventsQuarantined(ctx)) return; // never push corrupt/empty set
+                if(eventsQuarantined(ctx)) return false;
                 SharedPreferences pr=ctx.getSharedPreferences(PREFS,
                     Context.MODE_PRIVATE);
                 JSONObject body=new JSONObject();
                 body.put("events",events(ctx));
-                body.put("tombstones",tombstones(ctx)); // v4.92
+                body.put("tombstones",tombstones(ctx));
                 body.put("updatedAt",pr.getLong("eventsUpdatedAt",0));
                 String token=PushReceiver.prefs(ctx).getString("fcmToken","");
                 String auth=PushReceiver.authHeader(ctx,token);
-                if(auth==null||auth.length()==0) return;
-                java.net.HttpURLConnection con=(java.net.HttpURLConnection)
-                    new java.net.URL(CAL_SYNC_URL).openConnection();
-                con.setRequestMethod("POST");
-                con.setConnectTimeout(10000); con.setReadTimeout(15000);
-                con.setRequestProperty("content-type","application/json");
-                con.setRequestProperty("x-app-secret",auth);
-                con.setDoOutput(true);
-                byte[] out=body.toString().getBytes("UTF-8");
-                java.io.OutputStream os=con.getOutputStream();
-                os.write(out); os.close();
-                if(con.getResponseCode()!=200) return;
-                java.io.BufferedReader br=new java.io.BufferedReader(
-                    new java.io.InputStreamReader(con.getInputStream(),"UTF-8"));
-                StringBuilder sb=new StringBuilder(); String line;
-                while((line=br.readLine())!=null) sb.append(line);
-                br.close();
-                JSONObject r=new JSONObject(sb.toString());
-                if(!r.optBoolean("ok")) return;
-                JSONArray srvEvents=null;
-                if(r.has("events")&&!r.isNull("events")){
-                    srvEvents=r.optJSONArray("events");
-                    if(srvEvents==null) return; // malformed: not success
-                    for(int i=0;i<srvEvents.length();i++)
-                        if(srvEvents.optJSONObject(i)==null) return;
-                    JSONArray st=r.optJSONArray("tombstones");
-                    if(r.has("tombstones")&&!r.isNull("tombstones")){
-                        if(st==null) return;
-                        for(int i=0;i<st.length();i++)
-                            if(st.optJSONObject(i)==null) return;
+                if(auth==null||auth.length()==0) return false;
+                java.net.HttpURLConnection con=null;
+                String respText;
+                try{
+                    con=(java.net.HttpURLConnection)
+                        new java.net.URL(CAL_SYNC_URL).openConnection();
+                    con.setRequestMethod("POST");
+                    con.setConnectTimeout(10000); con.setReadTimeout(15000);
+                    con.setRequestProperty("content-type","application/json");
+                    con.setRequestProperty("x-app-secret",auth);
+                    con.setDoOutput(true);
+                    byte[] out=body.toString().getBytes("UTF-8");
+                    java.io.OutputStream os=con.getOutputStream();
+                    try{ os.write(out); }finally{ os.close(); }
+                    if(con.getResponseCode()!=200) return false;
+                    // Capped response read: a poisoned/huge
+                    // body must not exhaust memory.
+                    java.io.InputStream in=con.getInputStream();
+                    try{
+                        java.io.ByteArrayOutputStream bos=
+                            new java.io.ByteArrayOutputStream();
+                        byte[] buf=new byte[8192]; int n;
+                        while((n=in.read(buf))>0){
+                            bos.write(buf,0,n);
+                            if(bos.size()>10*1024*1024) return false;
+                        }
+                        respText=new String(bos.toByteArray(),"UTF-8");
+                    }finally{ in.close(); }
+                }finally{
+                    if(con!=null) try{ con.disconnect(); }
+                        catch(Exception ignored){}
+                }
+                JSONObject r=new JSONObject(respText);
+                if(!r.optBoolean("ok")) return false;
+                // Events array is required: a response
+                // without it is malformed, never "success".
+                if(!r.has("events")||r.isNull("events")) return false;
+                JSONArray srvEvents=r.optJSONArray("events");
+                if(srvEvents==null) return false;
+                if(!sanitizeServerEvents(srvEvents)) return false;
+                JSONArray srvTomb=null;
+                if(r.has("tombstones")&&!r.isNull("tombstones")){
+                    srvTomb=r.optJSONArray("tombstones");
+                    if(srvTomb==null
+                            ||!syncEventCountOk(srvTomb.length()))
+                        return false;
+                    for(int i=0;i<srvTomb.length();i++){
+                        JSONObject t=srvTomb.optJSONObject(i);
+                        if(t==null
+                                ||!(t.opt("id") instanceof Number)
+                                ||!(t.opt("deletedAt")
+                                    instanceof Number)
+                                ||t.optLong("id",0)<=0
+                                ||t.optLong("deletedAt",0)<=0)
+                            return false;
                     }
                 }
-                long srvAt=r.optLong("updatedAt",0);
-                JSONArray srvTomb=r.optJSONArray("tombstones");
-                if(srvEvents!=null){
-                    boolean pushBack=applyServerEvents(ctx,srvEvents,
-                        srvTomb,srvAt);
-                    // local edit/delete during flight merged in:
-                    // push the merge back so server converges too
-                    if(pushBack) syncAsync(ctx,null);
-                }
+                long srvAt=Math.max(0L,Math.min(
+                    System.currentTimeMillis()+5*60000L,
+                    r.optLong("updatedAt",0)));
+                boolean pushBack=applyServerEvents(ctx,srvEvents,
+                    srvTomb,srvAt);
+                // Local edit/delete during flight merged in:
+                // rerun (single-flight) so server converges.
+                if(pushBack) syncAsync(ctx,null);
                 JSONObject hol=r.optJSONObject("holidays");
-                if(hol!=null&&hol.length()>0) // empty list never wipes local
+                if(hol!=null&&hol.length()>0)
                     mergeServerHolidays(ctx,hol);
-                pr.edit().putLong("lastSyncAt",System.currentTimeMillis()).apply();
-                ok=true;
-            }catch(Exception ignored){}
-            finally{ if(done!=null) done.done(ok); }
-        }}).start();
+                else attemptPendingHolidayNotifies(ctx);
+                pr.edit().putLong("lastSyncAt",
+                    System.currentTimeMillis()).commit();
+                return true;
+            }catch(Exception ignored){ return false; }
     }
     // Store server holidays; a new/changed upcoming holiday
-    // (sudden govt holiday) is told once, same alert sound/popup.
-    static void mergeServerHolidays(Context ctx,JSONObject hol){
+    // (sudden govt holiday) is told once, same alert sound.
+    // Pending-notify list persists until delivery succeeds,
+    // so a failed/blocked notify retries on the next sync
+    // instead of being lost when prev is updated.
+    static long parseHolidayDate(String date){
         try{
-            if(hol==null||hol.length()==0) return; // empty = ignore
-            JSONObject clean=new JSONObject();
-            java.util.Iterator<String> kit=hol.keys();
-            while(kit.hasNext()){
-                String k=kit.next(); Object v=hol.opt(k);
-                if(v instanceof String&&((String)v).trim().length()>0)
-                    clean.put(k,((String)v).trim());
+            java.text.SimpleDateFormat f=new java.text
+                .SimpleDateFormat("yyyy-MM-dd",Locale.ENGLISH);
+            f.setLenient(false);
+            return f.parse(date).getTime();
+        }catch(Exception e){ return 0; }
+    }
+    static java.util.LinkedHashMap<String,String>
+            loadPendingHolidays(SharedPreferences pr){
+        java.util.LinkedHashMap<String,String> m=
+            new java.util.LinkedHashMap<>();
+        try{
+            JSONArray a=new JSONArray(pr.getString(
+                "holidayNotifyPending","[]"));
+            for(int i=0;i<a.length();i++){
+                JSONObject e=a.optJSONObject(i);
+                if(e==null) continue;
+                String d=e.optString("date",""),
+                    n=e.optString("name","");
+                if(parseHolidayDate(d)>0&&n.length()>0
+                        &&n.length()<=200) m.put(d,n);
             }
-            if(clean.length()==0) return; // all-empty = ignore
+        }catch(Exception ignored){}
+        return m;
+    }
+    static JSONArray pendingHolidayArray(
+            java.util.Map<String,String> m){
+        JSONArray a=new JSONArray();
+        for(java.util.Map.Entry<String,String> en:m.entrySet()){
+            try{ JSONObject e=new JSONObject();
+                e.put("date",en.getKey()); e.put("name",en.getValue());
+                a.put(e);
+            }catch(Exception ignored){}
+        }
+        return a;
+    }
+    private static final java.util.concurrent.atomic.AtomicBoolean
+        HOLIDAY_NOTIFYING=new java.util.concurrent.atomic
+            .AtomicBoolean(false);
+    static void attemptPendingHolidayNotifies(Context ctx){
+        if(!HOLIDAY_NOTIFYING.compareAndSet(false,true)) return;
+        try{
             SharedPreferences pr=ctx.getSharedPreferences(PREFS,
                 Context.MODE_PRIVATE);
-            JSONObject prev;
-            try{ prev=new JSONObject(pr.getString("serverHolidays","{}")); }
-            catch(Exception e){ prev=new JSONObject(); }
-            boolean first=prev.length()==0;
-            pr.edit().putString("serverHolidays",clean.toString()).apply();
-            if(first) return; // first sync: list is not news
-            if(!pr.getBoolean("holidayNotify",true)) return;
+            java.util.LinkedHashMap<String,String> pending=
+                loadPendingHolidays(pr);
+            if(pending.isEmpty()) return;
+            if(!pr.getBoolean("holidayNotify",true)){
+                // Opted out: drop, do not spam later.
+                pr.edit().remove("holidayNotifyPending").commit();
+                return;
+            }
             long now=System.currentTimeMillis();
-            java.util.Iterator<String> it=clean.keys();
-            while(it.hasNext()){
-                String date=it.next(); String name=clean.optString(date,"");
-                if(name.length()==0) continue;
-                if(name.equals(prev.optString(date,""))) continue;
-                if(name.equals(HOLIDAYS.get(date))) continue;
-                long at=0;
-                try{ at=new java.text.SimpleDateFormat("yyyy-MM-dd",
-                    Locale.ENGLISH).parse(date).getTime(); }
-                catch(Exception ignored){}
-                if(at<now-86400000L||at>now+60*86400000L) continue;
+            boolean changed=false;
+            for(String date:new ArrayList<>(pending.keySet())){
+                String name=pending.get(date);
+                long at=parseHolidayDate(date);
                 String key="holiday-new:"+date;
-                if(wasShown(ctx,key)) continue;
+                if(at<=0||at<now-86400000L
+                        ||at>now+60*86400000L||wasShown(ctx,key)){
+                    pending.remove(date); changed=true; continue;
+                }
                 boolean delivered=false;
                 try{ delivered=WeatherEngine.notifyAlertSev(ctx,
                     "Govt holiday",displayHoliday(name)+" \u00b7 "+date,
                     730000+Math.abs(date.hashCode()%9000),2); }
                 catch(Exception ignored){}
-                if(delivered) markShown(ctx,key); // only after notify
+                if(delivered){
+                    markShown(ctx,key);
+                    pending.remove(date); changed=true;
+                }
+                // else: stays pending, retried next sync
             }
+            if(changed) pr.edit().putString("holidayNotifyPending",
+                pendingHolidayArray(pending).toString()).commit();
+        }catch(Exception ignored){}
+        finally{ HOLIDAY_NOTIFYING.set(false); }
+    }
+    static void mergeServerHolidays(Context ctx,JSONObject hol){
+        try{
+            if(hol==null||hol.length()==0||hol.length()>1000){
+                attemptPendingHolidayNotifies(ctx); return;
+            }
+            JSONObject clean=new JSONObject();
+            java.util.Iterator<String> kit=hol.keys();
+            while(kit.hasNext()){
+                String k=kit.next(); Object v=hol.opt(k);
+                if(parseHolidayDate(k)>0&&v instanceof String
+                        &&((String)v).trim().length()>0
+                        &&((String)v).trim().length()<=200)
+                    clean.put(k,((String)v).trim());
+            }
+            if(clean.length()==0){
+                attemptPendingHolidayNotifies(ctx); return;
+            }
+            synchronized(LOCK){
+                SharedPreferences pr=ctx.getSharedPreferences(PREFS,
+                    Context.MODE_PRIVATE);
+                JSONObject prev;
+                try{ prev=new JSONObject(pr.getString(
+                    "serverHolidays","{}")); }
+                catch(Exception e){ prev=new JSONObject(); }
+                boolean first=prev.length()==0;
+                java.util.LinkedHashMap<String,String> pending=
+                    loadPendingHolidays(pr);
+                // Prune pending the server no longer lists
+                // (or that now matches the built-in list).
+                for(String date:new ArrayList<>(pending.keySet()))
+                    if(!clean.has(date)||clean.optString(date,"")
+                            .equals(HOLIDAYS.get(date)))
+                        pending.remove(date);
+                if(!first){
+                    java.util.Iterator<String> it=clean.keys();
+                    while(it.hasNext()){
+                        String date=it.next();
+                        String name=clean.optString(date,"");
+                        if(name.equals(prev.optString(date,"")))
+                            continue;
+                        if(name.equals(HOLIDAYS.get(date))) continue;
+                        long at=parseHolidayDate(date);
+                        long now=System.currentTimeMillis();
+                        if(at<now-86400000L
+                                ||at>now+60*86400000L) continue;
+                        pending.put(date,name);
+                    }
+                }
+                pr.edit().putString("serverHolidays",clean.toString())
+                    .putString("holidayNotifyPending",
+                        pendingHolidayArray(pending).toString())
+                    .commit();
+            }
+            attemptPendingHolidayNotifies(ctx);
         }catch(Exception ignored){}
     }
     public static List<JSONObject> eventsOn(Context ctx,Calendar day){
@@ -824,7 +1151,7 @@ public class BdCalendar{
                 .setUsage(android.media.AudioAttributes.USAGE_ALARM)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
             ch.enableVibration(true);
-            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
             nm.createNotificationChannel(ch);
         }
     }
@@ -870,6 +1197,16 @@ public class BdCalendar{
         }catch(Exception ignored){}
     }
     public static void rescheduleAll(Context ctx){
+        rescheduleAll(ctx,null);
+    }
+    // excludeKey = occurrence that just fired: arm the NEXT
+    // occurrence, never catch-up re-arm the same one (v4.95
+    // normal rearm loop; see CalendarReminderReceiver).
+    public static void rescheduleAll(Context ctx,String excludeKey){
+        synchronized(LOCK){ rescheduleAllLocked(ctx,excludeKey); }
+    }
+    private static void rescheduleAllLocked(Context ctx,String excludeKey){
+        final String exclude=canonicalShownKey(excludeKey);
         try{
             ensureChannel(ctx);
             AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
@@ -877,7 +1214,7 @@ public class BdCalendar{
             JSONArray a=events(ctx); long now=System.currentTimeMillis();
             if(ensureAlarmCodes(a)) // persist codes quietly, no sync churn
                 ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-                    .putString("events",a.toString()).apply();
+                    .putString("events",a.toString()).commit();
             java.util.HashSet<Integer> usedCodes=new java.util.HashSet<>();
             for(int i=0;i<a.length();i++){
                 JSONObject e=a.optJSONObject(i);
@@ -894,23 +1231,35 @@ public class BdCalendar{
                 int legacy=(int)(e.optLong("id")&0x3fffffff);
                 if(legacy!=code&&!usedCodes.contains(legacy))
                     cancelCode(ctx,legacy); // clear pre-fix alarm
-                int rem=e.optInt("reminderMin",-1);
+                int rem=clampReminderMin(e.optInt("reminderMin",-1));
                 if(rem<0) continue;
-                // v4.92 catch-up: reminder time passed while the
-                // phone/app was off but the event has not started
-                // (60s grace) -> fire now instead of dropping it.
+                // Catch-up: reminder time passed while off
+                // but event not started (60s grace) fires
+                // now, bounded by the iteration cap and the
+                // never-arm-in-the-past guard below, and
+                // never for a reminder time before the event
+                // was created.
                 long start=nextStart(e,now-60000L);
-                if(start<0) continue;
-                long at=start-rem*60000L;
-                if(at<=now){
-                    if(start<now-60000L) continue;
-                    if(wasShown(ctx,e.optLong("id")+":"+start)){
-                        start=nextStart(e,start);
-                        if(start<0) continue;
-                        at=start-rem*60000L;
-                        if(at<=now) continue;
-                    } else at=now+1000L;
+                long at=-1; boolean skip=false;
+                long created=e.optLong("createdAt",0);
+                if(created<=0) created=e.optLong("modifiedAt",0);
+                for(int iter=0;start>=0&&iter<40;iter++){
+                    String occKey=e.optLong("id")+":"+start;
+                    at=start-rem*60000L;
+                    if(exclude!=null&&exclude.equals(occKey)){
+                        long nx=nextStart(e,start);
+                        if(nx<0){ skip=true; break; }
+                        start=nx; continue;
+                    }
+                    if(at>now) break;
+                    if(!wasShown(ctx,occKey)&&at>=created){
+                        at=now+1000L; break; // catch-up fire now
+                    }
+                    long nx=nextStart(e,start);
+                    if(nx<0){ skip=true; break; }
+                    start=nx;
                 }
+                if(skip||start<0||at<=now) continue;
                 in.putExtra("occurrence",start);
                 pi=PendingIntent.getBroadcast(ctx,code,in,
                     PendingIntent.FLAG_UPDATE_CURRENT

@@ -42,23 +42,53 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                 start=BdCalendar.nextStart(ev,System.currentTimeMillis()-60000L);
             String eventKey=id+":"+start;
             if(BdCalendar.wasShown(ctx,eventKey)){
-                BdCalendar.rescheduleAll(ctx); return; }
-            BdCalendar.markShown(ctx,eventKey);
+                BdCalendar.rescheduleAll(ctx,eventKey); return; }
             String when=start>0?new SimpleDateFormat("EEE d MMM, h:mm a",Locale.ENGLISH)
                 .format(new Date(start)):"";
             String body=when+(ev.optString("note","").length()>0
                 ?"  \u00b7  "+ev.optString("note"):"");
-            if(ev.optBoolean("important")||ev.optBoolean("importantDay"))
-                notifyImportant(ctx,ev.optString("title","Event"),body,
-                    (int)(id&0x3fffffff)+700000);
-            else WeatherEngine.notifyAlertSev(ctx,
+            // Notification id from the persisted unique
+            // alarmCode (legacy id&mask collided across events).
+            int alarmCode=ev.optInt("alarmCode",0);
+            int notifId=(alarmCode>=1000000&&alarmCode<1900000)
+                ?alarmCode:(int)(id&0x3fffffff)+700000;
+            // v4.94: burn dedupe only after delivery confirmed,
+            // so a failed notify does not suppress server backup
+            final String shownKey=eventKey; final Context app=ctx;
+            if(ev.optBoolean("important")||ev.optBoolean("importantDay")){
+                // v4.95 important markShown only on success:
+                // a failed post must not burn the dedupe, so
+                // the server backup copy can still deliver.
+                boolean posted=notifyImportant(ctx,
+                    ev.optString("title","Event"),body,notifId);
+                if(posted) BdCalendar.markShown(ctx,eventKey);
+            } else WeatherEngine.notifyAlertSev(ctx,
                 ev.optString("title","Event"),body,
-                (int)(id&0x3fffffff)+700000,2);
-            BdCalendar.rescheduleAll(ctx); // arm next repeat
+                notifId,2,null,
+                new Runnable(){ public void run(){
+                    BdCalendar.markShown(app,shownKey); }});
+            // v4.95 normal rearm loop fix: rearm EXCLUDING
+            // this occurrence. The old plain rescheduleAll
+            // ran before the async markShown landed, saw
+            // this occurrence unshown and catch-up re-armed
+            // it ~1s later, firing again and again. The
+            // next repeat is armed now; a failed delivery
+            // stays unmarked for the server backup copy.
+            BdCalendar.rescheduleAll(ctx,eventKey);
         }catch(Exception ignored){}
     }
-    static void notifyImportant(Context ctx,String title,String body,int id){
+    static boolean notifyImportant(Context ctx,String title,String body,int id){
         try{
+            NotificationManager nm=(NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if(nm==null||!nm.areNotificationsEnabled()) return false;
+            if(android.os.Build.VERSION.SDK_INT>=26){
+                NotificationChannel ch=nm.getNotificationChannel(
+                    BdCalendar.CHANNEL_IMPORTANT);
+                if(ch!=null&&ch.getImportance()
+                        ==NotificationManager.IMPORTANCE_NONE)
+                    return false;
+            }
             Intent open=new Intent(ctx,CalendarActivity.class);
             open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 |Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -70,13 +100,19 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                 .setContentTitle(title)
                 .setContentText(body)
                 .setCategory(Notification.CATEGORY_ALARM)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                // Private: event title/note must not show on
+                // the lock screen; the alarm still rings.
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(pi)
-                .setFullScreenIntent(pi,true)
                 .setAutoCancel(true);
-            NotificationManager nm=(NotificationManager)
-                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if(nm!=null) nm.notify(id,b.build());
-        }catch(Exception ignored){}
+            // Full-screen only where the OS permits it
+            // (API 34+ needs USE_FULL_SCREEN_INTENT grant);
+            // otherwise the heads-up alarm still posts.
+            if(android.os.Build.VERSION.SDK_INT<34
+                    ||nm.canUseFullScreenIntent())
+                b.setFullScreenIntent(pi,true);
+            nm.notify(id,b.build());
+            return true;
+        }catch(Exception ignored){ return false; }
     }
 }

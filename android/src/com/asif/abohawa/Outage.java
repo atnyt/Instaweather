@@ -377,7 +377,14 @@ public class Outage {
                 long lastCounted = pr.getLong("outageFailAt", 0);
                 int streak = pr.getInt("outageFailStreak", 0);
                 long first = pr.getLong("outageFirstFailAt", 0);
-                if (streak == 0 || now - lastCounted >= FAIL_MIN_GAP_MS) {
+                // Only proven-internet failures count toward
+                // the streak (and reset the healthy streak):
+                // unproven failures prove nothing about the
+                // server, and counting them let one later
+                // proven failure confirm BACKUP instantly on
+                // a streak built while the phone was offline.
+                if (internetOk && (streak == 0
+                        || now - lastCounted >= FAIL_MIN_GAP_MS)) {
                     if (streak == 0) first = now;
                     streak++;
                     pr.edit().putInt("outageFailStreak", streak)
@@ -848,6 +855,11 @@ public class Outage {
             String[] chunks = rss.split("<item>");
             int processed = 0, alerted = 0;
             boolean anyFail = false;
+            // Earliest retry wins: several items may each ask
+            // for a sooner poll (fetch fail / future onset /
+            // queue full); a later item must not push the
+            // retry out past an earlier item's retry time.
+            long earliestRetryPollAt = Long.MAX_VALUE;
             double[][] points = WeatherEngine.relevancePoints(ctx);
             String[] placeNames = WeatherEngine.relevancePlaceNames(ctx);
             for (int i = 1; i < chunks.length && processed < 10; i++) {
@@ -873,8 +885,11 @@ public class Outage {
                 catch (Exception e) {
                     anyFail = true;
                     // Retry sooner than the 15-min cadence.
+                    earliestRetryPollAt = Math.min(
+                        earliestRetryPollAt,
+                        now - BMD_POLL_MS + 5 * 60 * 1000L);
                     pr.edit().putLong("bmdAppPollAt",
-                        now - BMD_POLL_MS + 5 * 60 * 1000L)
+                            earliestRetryPollAt)
                         .putString("bmdAppStatus",
                             "cap fetch failed, retry in 5 min")
                         .apply();
@@ -891,11 +906,18 @@ public class Outage {
                     long retryAt = onset > now
                         ? onset - BMD_POLL_MS
                         : now - BMD_POLL_MS + 5 * 60 * 1000L;
-                    pr.edit().putLong("bmdAppPollAt", retryAt)
+                    earliestRetryPollAt = Math.min(
+                        earliestRetryPollAt, retryAt);
+                    pr.edit().putLong("bmdAppPollAt",
+                            earliestRetryPollAt)
                         .putString("bmdAppStatus",
                             "BMD warning starts later, retry at onset")
                         .apply();
                     anyFail = true;
+                    // A future item is not terminal work: it
+                    // must not consume the per-poll cap and
+                    // starve a current warning behind it.
+                    processed--;
                     continue;
                 }
                 if (!"ok".equals(v[0])) {
@@ -924,8 +946,11 @@ public class Outage {
                 if (queued || alreadyShown) bmdMarkSeen(ctx, guid);
                 else {
                     anyFail = true;
+                    earliestRetryPollAt = Math.min(
+                        earliestRetryPollAt,
+                        now - BMD_POLL_MS + 5 * 60 * 1000L);
                     pr.edit().putLong("bmdAppPollAt",
-                        now - BMD_POLL_MS + 5 * 60 * 1000L)
+                            earliestRetryPollAt)
                         .putString("bmdAppStatus",
                             "queue full, retry in 5 min").apply();
                     continue;

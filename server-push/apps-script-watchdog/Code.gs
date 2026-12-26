@@ -51,7 +51,15 @@
  *   - Title/body are the exact strings the Cloudflare watchdog uses.
  *   - The app acks control pushes to the two Cloudflare Workers only;
  *     Apps Script receives no ack, hence the fixed hourly reminder
- *     instead of ack-resend.
+ *     instead of ack-resend. v4.93: the app dedupes controls by a
+ *     seen-id set + same-type suppression with refresh, so this
+ *     watchdog's different controlId and hourly reminder no longer
+ *     double-buzz against the Cloudflare watchdog.
+ *   - v4.93 dead token: an UNREGISTERED result stops the pair
+ *     (no second part sent) and parks push retries while the
+ *     DEVICE_TOKEN property is unchanged (hash compared, token
+ *     never logged/stored); updating DEVICE_TOKEN resumes at
+ *     once with a fresh attempt budget. Email still sends.
  *
  * Safety shape:
  *   - Fixed templates only. No function accepts a recipient, title,
@@ -370,6 +378,18 @@ function selfTest() {
   expect('state sanitize: valid values preserved',
     sanitizeState_({consecutiveFails: 2}).consecutiveFails === 2);
 
+  expect('dead token parse: UNREGISTERED',
+    fcmDeadToken_('{"error":{"status":"UNREGISTERED"}}'));
+  expect('dead token parse: payload INVALID_ARGUMENT not dead',
+    !fcmDeadToken_('{"error":{"status":"INVALID_ARGUMENT",' +
+      '"message":"bad collapse key"}}'));
+  expect('dead token hash: stable, token-sensitive',
+    tokenHash_('abc') === tokenHash_('abc') &&
+    tokenHash_('abc') !== tokenHash_('abd'));
+  expect('state sanitize: deadTokenHash string kept/defaulted',
+    sanitizeState_({deadTokenHash: 'x-y'}).deadTokenHash === 'x-y' &&
+    sanitizeState_({deadTokenHash: 42}).deadTokenHash === '');
+
   Logger.log(fails.length
     ? 'selfTest: FAIL — ' + fails.join('; ')
     : 'selfTest: PASS (health decision + payload shape; ' +
@@ -582,6 +602,26 @@ function retryWindowReopen_(attempts, max, lastAttemptAt, now) {
     now - lastAttemptAt >= RETRY_WINDOW_MS;
 }
 
+/**
+ * v4.93 dead-token gate: true while the DEVICE_TOKEN
+ * property is still the known-dead token (push retries
+ * park, email unaffected). A changed token clears the
+ * marker and resets push attempt budgets so recovery is
+ * immediate, not after the 6h retry window.
+ */
+function deadTokenParked_(state) {
+  if (!state.deadTokenHash) return false;
+  var token = PropertiesService.getScriptProperties()
+    .getProperty('DEVICE_TOKEN') || '';
+  if (token && tokenHash_(token) === state.deadTokenHash)
+    return true;
+  state.deadTokenHash = '';
+  state.downPushAttempts = 0;
+  state.recoveryPushAttempts = 0;
+  state.reminderAttempts = 0;
+  return false;
+}
+
 function attemptDownAlert_(state, now, health) {
   // Exhausted counters with no last-attempt time (corrupt /
   // legacy state) reopen immediately: retryWindowReopen_ needs
@@ -605,7 +645,12 @@ function attemptDownAlert_(state, now, health) {
     state.downEmailAttempts = 0;
   }
   var pushResult = null;
-  if (!state.downPushOk &&
+  if (!state.downPushOk && deadTokenParked_(state)) {
+    pushResult = {ok: false, deadToken: true,
+      error: 'UNREGISTERED parked: update DEVICE_TOKEN ' +
+        'Script Property from the app'};
+    state.lastPushError = pushResult.error;
+  } else if (!state.downPushOk &&
       state.downPushAttempts < MAX_PUSH_ATTEMPTS) {
     state.downPushAttempts++;
     state.downPushLastAttemptAt = now;
@@ -617,8 +662,10 @@ function attemptDownAlert_(state, now, health) {
       state.lastPushError = '';
     } else {
       state.lastPushError = pushResult.error;
+      if (pushResult.deadToken)
+        state.deadTokenHash = pushResult.tokenHash || '';
     }
-  } else if (state.downPushOk &&
+  } else if (state.downPushOk && !deadTokenParked_(state) &&
       now - Math.max(state.lastPushAt || 0,
         state.lastReminderAttemptAt || 0) >= REMINDER_MS &&
       (state.reminderAttempts || 0) < MAX_REMINDERS) {
@@ -637,6 +684,8 @@ function attemptDownAlert_(state, now, health) {
       state.lastPushError = '';
     } else {
       state.lastPushError = reminder.error;
+      if (reminder.deadToken)
+        state.deadTokenHash = reminder.tokenHash || '';
     }
   }
   if (!state.downEmailOk &&
@@ -681,14 +730,23 @@ function attemptRecovery_(state, now) {
     state.recoveryEmailAttempts = 0;
   }
   var pushResult = null;
-  if (!state.recoveryPushOk &&
+  if (!state.recoveryPushOk && deadTokenParked_(state)) {
+    pushResult = {ok: false, deadToken: true,
+      error: 'UNREGISTERED parked: update DEVICE_TOKEN ' +
+        'Script Property from the app'};
+    state.lastPushError = pushResult.error;
+  } else if (!state.recoveryPushOk &&
       state.recoveryPushAttempts < MAX_PUSH_ATTEMPTS) {
     state.recoveryPushAttempts++;
     state.recoveryPushLastAttemptAt = now;
     pushResult = sendControlPush_('server_ok',
       state.recoveryControlId, now, OK_TITLE, OK_BODY);
     if (pushResult.ok) state.recoveryPushOk = true;
-    else state.lastPushError = pushResult.error;
+    else {
+      state.lastPushError = pushResult.error;
+      if (pushResult.deadToken)
+        state.deadTokenHash = pushResult.tokenHash || '';
+    }
   }
   if (!state.recoveryEmailOk &&
       state.recoveryEmailAttempts < MAX_EMAIL_ATTEMPTS) {
@@ -717,6 +775,8 @@ function attemptRecovery_(state, now) {
 }
 
 function resetEpisode_(state) {
+  // deadTokenHash intentionally survives episode reset:
+  // the token stays dead until DEVICE_TOKEN changes.
   state.consecutiveHealthy = 0;
   state.alertedDown = false;
   state.pendingRecovery = false;
@@ -907,6 +967,7 @@ function sendControlPush_(type, controlId, tsMs, title, body,
   parts.push(['data', buildControlMessage_(
     type, controlId, tsMs, token, title, body, companion)]);
   var errors = [];
+  var deadToken = false;
   for (var i = 0; i < parts.length; i++) {
     try {
       var res = UrlFetchApp.fetch(
@@ -920,15 +981,21 @@ function sendControlPush_(type, controlId, tsMs, title, body,
         });
       var code = res.getResponseCode();
       if (code !== 200) {
+        var text = res.getContentText();
         errors.push(parts[i][0] + '_http_' + code + ' ' +
-          fcmErrorCategory_(res.getContentText()));
+          fcmErrorCategory_(text));
+        // v4.93: dead token - do not send the second part
+        // to the same dead token.
+        if (fcmDeadToken_(text)) { deadToken = true; break; }
       }
     } catch (e) {
       errors.push(parts[i][0] + '_fetch_' + errName_(e));
     }
   }
   return errors.length
-    ? {ok: false, error: 'fcm_' + errors.join('; ')}
+    ? {ok: false, error: 'fcm_' + errors.join('; '),
+       deadToken: deadToken,
+       tokenHash: deadToken ? tokenHash_(token) : ''}
     : {ok: true};
 }
 
@@ -976,6 +1043,36 @@ function getFcmAccessToken_() {
   } catch (e) {
     return {ok: false, error: 'iamcredentials_fetch_' + errName_(e)};
   }
+}
+
+/**
+ * Pure v4.93: FCM dead-token result. UNREGISTERED always
+ * (SENDER_ID_MISMATCH is a sender/project config error,
+ * not a dead token — never park on it); INVALID_ARGUMENT
+ * only when
+ * FCM names the registration token (payload bugs must
+ * never park a live token).
+ */
+function fcmDeadToken_(text) {
+  var t = String(text || '');
+  if (t.indexOf('UNREGISTERED') >= 0 ||
+      t.indexOf('registration-token-not-registered') >= 0)
+    return true;
+  return t.indexOf('INVALID_ARGUMENT') >= 0 &&
+    /registration token/i.test(t) &&
+    /(not a valid|invalid|unregistered)/i.test(t);
+}
+
+/** Pure: identity hash of a token (never the token). */
+function tokenHash_(token) {
+  var t = String(token || '');
+  var h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (var i = 0; i < t.length; i++) {
+    var c = t.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + 0x9e37), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16) + '-' + h2.toString(16) + '-' + t.length;
 }
 
 function fcmErrorCategory_(text) {
@@ -1133,7 +1230,7 @@ function sanitizeState_(state) {
     state.recoveryControlId = null;
   }
   ['emailDay', 'lastReason', 'lastFailReason', 'lastPushError',
-   'lastHealthcheckPingError'].forEach(function (name) {
+   'lastHealthcheckPingError', 'deadTokenHash'].forEach(function (name) {
     if (typeof state[name] !== 'string') state[name] = '';
   });
   return state;

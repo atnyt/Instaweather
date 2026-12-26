@@ -107,11 +107,17 @@ public class CalendarActivity extends Activity{
     int mode=1; // 0 year 1 month 2 week 3 day
     Calendar cursor=Calendar.getInstance();
     Calendar selected=Calendar.getInstance();
+    // Month/year step anchor day: Jan 31 -> Feb 28 -> Mar 31
+    // (not Mar 28). Re-anchored whenever selected was moved
+    // by anything other than the previous step.
+    int anchorDay=0; long anchorExpectedMillis=0;
     LinearLayout body; ScrollView bodyScroll;
     LinearLayout pinned; ScrollView timelineScroll; // v4.80 pinned header
     TextView titleTv, subTv, todayPill;
     TextView[] segPills=new TextView[4];
-    View navRow;
+    View navRow; View titlesView;
+    boolean suppressAutoScrollOnce=false; int restoreTimelineY=0;
+    String lastRenderDay="";
 
     int dp(float v){ return Math.round(v*getResources().getDisplayMetrics().density); }
     int lighten(int c,int amt){
@@ -341,8 +347,9 @@ public class CalendarActivity extends Activity{
     String fmt(Calendar c,String p){
         return new SimpleDateFormat(p,Locale.ENGLISH).format(c.getTime()); }
     String timeLabel(int mins){
+        int m=Math.max(0,Math.min(1440,mins))%1440; // 1440=12:00 AM
         return String.format(Locale.ENGLISH,"%d:%02d %s",
-            ((mins/60+11)%12)+1,mins%60,mins/60<12?"AM":"PM"); }
+            ((m/60+11)%12)+1,m%60,m/60<12?"AM":"PM"); }
     boolean regional(String hol,Calendar day){
         return hol!=null&&BdCalendar.isRegional(day,hol);
     }
@@ -354,8 +361,50 @@ public class CalendarActivity extends Activity{
         return WHITE;
     }
 
+    protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        // v4.94: font/density/uiMode recreate keeps place
+        out.putInt("calMode",mode);
+        out.putLong("calCursor",cursor.getTimeInMillis());
+        out.putLong("calSelected",selected.getTimeInMillis());
+    }
+    public void onConfigurationChanged(
+            android.content.res.Configuration cfg){
+        super.onConfigurationChanged(cfg);
+        // v4.94 rotation/resize: grid/timeline/circle sizes are
+        // width-baked at render; re-render preserving scroll,
+        // suppressing the now-jump, refreshing touch delegates.
+        final int bodyY=bodyScroll!=null?bodyScroll.getScrollY():0;
+        restoreTimelineY=timelineScroll!=null
+            ?timelineScroll.getScrollY():0;
+        suppressAutoScrollOnce=true;
+        render();
+        if(bodyScroll!=null) bodyScroll.post(new Runnable(){
+            public void run(){ bodyScroll.scrollTo(0,bodyY); }});
+        View[] parents={titlesView!=null
+                ?(View)titlesView.getParent():null,
+            segPills[0]!=null?(View)segPills[0].getParent():null,
+            todayPill!=null?(View)todayPill.getParent():null};
+        for(View p:parents) if(p!=null) p.setTouchDelegate(null);
+        if(titlesView!=null) expandTouch(titlesView);
+        for(TextView pill:segPills) if(pill!=null) expandTouch(pill);
+        if(todayPill!=null) expandTouch(todayPill);
+    }
+    protected void onResume(){
+        super.onResume();
+        // v4.94 today/now fresh only when the day rolled over
+        Calendar n=Calendar.getInstance();
+        String today=n.get(Calendar.YEAR)+"-"+n.get(Calendar.DAY_OF_YEAR);
+        if(!today.equals(lastRenderDay)) render();
+    }
     protected void onCreate(Bundle b){
         super.onCreate(b);
+        if(b!=null){
+            mode=b.getInt("calMode",1);
+            long cm=b.getLong("calCursor",0), sm=b.getLong("calSelected",0);
+            if(cm>0) cursor.setTimeInMillis(cm);
+            if(sm>0) selected.setTimeInMillis(sm);
+        }
         getWindow().setStatusBarColor(BLACK);
         getWindow().setNavigationBarColor(BLACK);
         BdCalendar.ensureChannel(this);
@@ -368,7 +417,8 @@ public class CalendarActivity extends Activity{
         head.addView(topIcon(PremiumViews.TopIconView.PLUS,"Add event",
             new View.OnClickListener(){
             public void onClick(View v){ editSheet(null,selected,-1); }}));
-        LinearLayout titles=col(); titles.setPadding(dp(2),0,0,0);
+        LinearLayout titles=col(); titlesView=titles;
+        titles.setPadding(dp(2),0,0,0);
         titleTv=tv("",30,WHITE,3);
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -443,22 +493,16 @@ public class CalendarActivity extends Activity{
                 if(!isFinishing()) render(); }}); }});
     }
     void step(int dir){
-        if(mode==0){
-            cursor.add(Calendar.YEAR,dir);
+        if(mode==0||mode==1){
+            if(selected.getTimeInMillis()!=anchorExpectedMillis)
+                anchorDay=selected.get(Calendar.DAY_OF_MONTH);
             Calendar ns=(Calendar)selected.clone();
-            int dom=selected.get(Calendar.DAY_OF_MONTH);
-            ns.set(cursor.get(Calendar.YEAR),
-                selected.get(Calendar.MONTH),1);
-            ns.set(Calendar.DAY_OF_MONTH,Math.min(dom,
+            ns.set(Calendar.DAY_OF_MONTH,1);
+            ns.add(mode==0?Calendar.YEAR:Calendar.MONTH,dir);
+            ns.set(Calendar.DAY_OF_MONTH,Math.min(anchorDay,
                 ns.getActualMaximum(Calendar.DAY_OF_MONTH)));
             selected=ns; cursor=(Calendar)selected.clone();
-        } else if(mode==1){
-            int dom=selected.get(Calendar.DAY_OF_MONTH);
-            cursor.add(Calendar.MONTH,dir);
-            Calendar ns=(Calendar)cursor.clone();
-            ns.set(Calendar.DAY_OF_MONTH,Math.min(dom,
-                cursor.getActualMaximum(Calendar.DAY_OF_MONTH)));
-            selected=ns; cursor=(Calendar)selected.clone();
+            anchorExpectedMillis=selected.getTimeInMillis();
         } else if(mode==2){
             cursor.add(Calendar.DAY_OF_YEAR,7*dir);
             Calendar ws=(Calendar)cursor.clone();
@@ -484,6 +528,8 @@ public class CalendarActivity extends Activity{
         return isToday(selected);
     }
     void render(){
+        Calendar rn=Calendar.getInstance();
+        lastRenderDay=rn.get(Calendar.YEAR)+"-"+rn.get(Calendar.DAY_OF_YEAR);
         if(mode!=2) titleTv.setTextSize(30);
         for(int i=0;i<4;i++){
             boolean a=mode==i;
@@ -1034,6 +1080,8 @@ public class CalendarActivity extends Activity{
                         JSONObject copy=new JSONObject(e.toString());
                         copy.put("id",BdCalendar.newEventId(a));
                         copy.remove("alarmCode");
+                        copy.remove("createdAt");
+                        copy.remove("modifiedAt");
                         a.put(copy);
                         BdCalendar.saveEvents(CalendarActivity.this,a);
                         snack("Duplicated"); render();
@@ -1198,7 +1246,10 @@ public class CalendarActivity extends Activity{
                 ts.setLayoutParams(lp);
             }
             bodyScroll.scrollTo(0,0);
-            autoScrollNow();
+            if(suppressAutoScrollOnce){
+                suppressAutoScrollOnce=false;
+                ts.scrollTo(0,restoreTimelineY);
+            } else autoScrollNow();
         }});
     }
     // v4.80 auto-scroll ONLY inner timeline to ~1h before now
@@ -1455,9 +1506,19 @@ public class CalendarActivity extends Activity{
     Dialog sheetDialog(View content,boolean full){
         Dialog d=new FocusDialog();
         d.setCanceledOnTouchOutside(true);
+        if(!full){
+            // v4.94 landscape: sheet taller than viewport
+            // scrolls instead of clipping its top away.
+            ScrollView ssv=new ScrollView(this);
+            ssv.setVerticalScrollBarEnabled(false);
+            ssv.addView(content);
+            content=ssv;
+        }
         d.setContentView(content);
         Window w=d.getWindow();
         if(w!=null){
+            w.setSoftInputMode(android.view.WindowManager
+                .LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
                 Color.TRANSPARENT));
             if(full) w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1961,6 +2022,12 @@ public class CalendarActivity extends Activity{
         return r;
     }
     void backup(){
+        // Quarantined store reads as empty/partial: a backup
+        // now would overwrite a good backup with nothing.
+        if(BdCalendar.eventsQuarantined(this)){
+            snack("Calendar data is quarantined - backup refused");
+            return;
+        }
         try{
             android.content.ClipboardManager cm=
                 (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
@@ -2007,7 +2074,7 @@ public class CalendarActivity extends Activity{
             long date=e.optLong("date");
             if(date<=0||date>4102444800000L) throw new Exception("date");
             String[] numFields={"startMin","endMin","reminderMin",
-                "repeat","birthYear","modifiedAt"};
+                "repeat","birthYear","modifiedAt","createdAt"};
             for(String f:numFields)
                 if(e.has(f)&&!(e.opt(f) instanceof Number))
                     throw new Exception(f);
@@ -2119,7 +2186,7 @@ public class CalendarActivity extends Activity{
                             getSharedPreferences(BdCalendar.PREFS,MODE_PRIVATE)
                                 .edit().putString("eventTombstones",
                                     BdCalendar.tombstoneArray(tm).toString())
-                                .apply();
+                                .commit();
                             BdCalendar.syncAsync(CalendarActivity.this,null);
                         }
                         BdCalendar.clearQuarantine(CalendarActivity.this);
@@ -2365,7 +2432,7 @@ public class CalendarActivity extends Activity{
                         public void pick(int mins){
                             startMin[0]=mins;
                             if(endMin[0]<=startMin[0])
-                                endMin[0]=Math.min(1439,startMin[0]+60);
+                                endMin[0]=Math.min(1440,startMin[0]+60);
                             refresh[0].run(); }});
                 }}); }});
         endRow.setOnClickListener(new View.OnClickListener(){
@@ -2374,7 +2441,7 @@ public class CalendarActivity extends Activity{
                     public void pick(int mins){
                         endMin[0]=mins;
                         if(endMin[0]<=startMin[0])
-                            endMin[0]=Math.min(1439,startMin[0]+60);
+                            endMin[0]=Math.min(1440,startMin[0]+60);
                         refresh[0].run(); }}); }});
         remRow.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
@@ -2411,6 +2478,32 @@ public class CalendarActivity extends Activity{
             public void onClick(View v){
                 String t=title.getText().toString().trim();
                 if(t.length()==0){ snack("Title needed"); return; }
+                // Same limits as restore validation, so a
+                // saved event can always be backed up and
+                // restored, and sync never rejects our own set.
+                if(t.length()>300){
+                    snack("Title too long (max 300)"); return; }
+                if(location.getText().toString().trim().length()>2000){
+                    snack("Location too long (max 2000)"); return; }
+                if(note.getText().toString().trim().length()>2000){
+                    snack("Note too long (max 2000)"); return; }
+                String byText=birthYear.getText().toString().trim();
+                int byVal=0;
+                if(byText.length()>0){
+                    try{ byVal=Integer.parseInt(byText); }
+                    catch(Exception ex){
+                        snack("Birth year must be 1900-2100");
+                        return; }
+                    if(byVal<1900||byVal>2100){
+                        snack("Birth year must be 1900-2100");
+                        return; }
+                }
+                boolean allDaySave=allDay[0]||impDay[0];
+                if(!allDaySave&&(startMin[0]<0||startMin[0]>1439
+                        ||endMin[0]<0||endMin[0]>1440
+                        ||endMin[0]<=startMin[0])){
+                    snack("End time must be after start time");
+                    return; }
                 try{
                     JSONArray a=BdCalendar.events(CalendarActivity.this);
                     // put by id: existing is a detached copy, so
@@ -2435,11 +2528,7 @@ public class CalendarActivity extends Activity{
                     e.put("important",important[0]||impDay[0]);
                     e.put("importantDay",impDay[0]);
                     e.put("location",location.getText().toString().trim());
-                    int by=0;
-                    try{ by=Integer.parseInt(
-                        birthYear.getText().toString().trim()); }
-                    catch(Exception ignored){}
-                    e.put("birthYear",by);
+                    e.put("birthYear",byVal);
                     e.put("reminderMin",reminder[0]);
                     e.put("repeat",repeat[0]);
                     e.put("note",note.getText().toString().trim());

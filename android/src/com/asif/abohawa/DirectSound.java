@@ -57,6 +57,20 @@ public class DirectSound {
     static boolean pendingBlocksPure(int pendingSev,int newSev){
         return pendingSev>=3&&newSev<3;
     }
+    // v4.93 same-owner duplicate: the same alert owner
+    // already playing/preparing/deferred at >= severity must
+    // not queue a second buzz (a sev1/2 duplicate used to
+    // defer behind itself and sound again after finishing;
+    // a sev3 duplicate re-vibrated and unpaused a paused
+    // loop). Severity escalation still goes through, and
+    // the manual test owner is exempt so test taps behave
+    // exactly as before.
+    static boolean sameOwnerDuplicatePure(String owner,
+            String otherOwner,int sev,int otherSev){
+        return owner!=null&&owner.length()>0
+            &&!"manual-sound".equals(owner)
+            &&owner.equals(otherOwner)&&otherSev>=sev&&sev>0;
+    }
     // Caller holds the class lock.
     static void cancelPendingLocked(){
         if(pendingSev==0) return;
@@ -147,6 +161,11 @@ public class DirectSound {
     // id in the tapped notification is stale/mismatched.
     public static synchronized boolean stopSev3Loop(){
         boolean did=false;
+        // v4.93: a deferred copy of the same emergency owner
+        // must not buzz after the user stopped the loop.
+        String emergOwner=pendingSev>=3?pendingOwner
+            :playingSev>=3?playingOwner:"";
+        if(emergOwner.length()>0) cancelDeferredLocked(emergOwner);
         if(pendingSev>=3){ cancelPendingLocked(); did=true; }
         if(player!=null&&playingSev>=3){ stopLocked(); did=true; }
         return did;
@@ -207,6 +226,52 @@ public class DirectSound {
                 Context.MODE_PRIVATE)
                 .getBoolean("emergMinVolume",false);
         }catch(Exception e){ return false; }
+    }
+
+    // Raised-volume persistence: raisedFrom/ToVol are
+    // in-memory only, so process death during a sev3 loop
+    // left the alarm stream raised forever. The raise is
+    // committed to prefs BEFORE the stream is raised and
+    // cleared on every stop; a later play start in a fresh
+    // process restores an orphaned raise (only if the user
+    // has not changed the volume meanwhile, same rule as
+    // stopLocked). Caller holds the class lock.
+    static void persistRaisedLocked(Context app,int from,int to){
+        try{ app.getSharedPreferences(WeatherEngine.PREFS,
+                Context.MODE_PRIVATE).edit()
+            .putInt("directRaisedFromVol",from)
+            .putInt("directRaisedToVol",to).commit(); }
+        catch(Exception ignored){}
+    }
+    static void clearPersistedRaisedLocked(Context app){
+        if(app==null) return;
+        try{ SharedPreferences pr=app.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            if(!pr.contains("directRaisedFromVol")
+                    &&!pr.contains("directRaisedToVol")) return;
+            pr.edit().remove("directRaisedFromVol")
+                .remove("directRaisedToVol").commit(); }
+        catch(Exception ignored){}
+    }
+    static void restoreOrphanedRaisedLocked(Context app){
+        // This process raised it and a loop may be live:
+        // stopLocked owns the restore, never this path.
+        if(raisedFromVol>=0||player!=null||pendingSev!=0)
+            return;
+        try{
+            SharedPreferences pr=app.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            int from=pr.getInt("directRaisedFromVol",-1);
+            int to=pr.getInt("directRaisedToVol",-1);
+            if(from<0||to<0) return;
+            AudioManager am=(AudioManager)app.getSystemService(
+                Context.AUDIO_SERVICE);
+            if(am!=null&&am.getStreamVolume(
+                    AudioManager.STREAM_ALARM)==to)
+                am.setStreamVolume(AudioManager.STREAM_ALARM,
+                    from,0);
+            clearPersistedRaisedLocked(app);
+        }catch(Exception ignored){}
     }
 
     // Pure: sev3 alarm usage, sev1/2 notification usage.
@@ -272,6 +337,19 @@ public class DirectSound {
         final long token;
         synchronized(DirectSound.class){
             appCtx=app;
+            restoreOrphanedRaisedLocked(app);
+            // v4.93 same-owner duplicate gate (see pure helper).
+            if(sameOwnerDuplicatePure(owner,playingOwner,sev,
+                    player!=null&&(player.isPlaying()||paused)
+                        ?playingSev:0)
+                ||sameOwnerDuplicatePure(owner,pendingOwner,
+                    sev,pendingSev)
+                ||sameOwnerDuplicatePure(owner,deferredOwner,
+                    sev,deferredSev)){
+                record(app,sev,"duplicate-owner-suppressed",
+                    -1,t0,playingSource);
+                return true;
+            }
             audioMgr=(AudioManager)app.getSystemService(
                 Context.AUDIO_SERVICE);
             if(audioMgr!=null)
@@ -282,6 +360,11 @@ public class DirectSound {
                 // while the old loop stays paused would be silent.
                 if(sev>=3&&playingSev>=3){
                     cancelPendingLocked();
+                    // v4.95 pending/playing sev3 wakelock:
+                    // takeover (incl. unpausing a long-paused
+                    // loop whose 75s lock expired) refreshes
+                    // the lock, never runs screen-off bare.
+                    acquireWakeLocked(app,true);
                     playingOwner=owner==null?"":owner;
                     if(paused){ player.start(); paused=false; }
                     armSev3Deadline(player);
@@ -499,6 +582,8 @@ public class DirectSound {
                             if(target>vol){
                                 raisedFromVol=vol;
                                 raisedToVol=target;
+                                persistRaisedLocked(app,
+                                    vol,target);
                                 audioMgr.setStreamVolume(
                                     AudioManager.STREAM_ALARM,
                                     target,0);
@@ -1043,6 +1128,7 @@ public class DirectSound {
                 player.setVolume(1.0f,1.0f);
                 player.start(); paused=false;
                 if(playingSev>=3){
+                    if(appCtx!=null) acquireWakeLocked(appCtx,true);
                     armSev3Deadline(player);
                     if(appCtx!=null) vibrate(appCtx,playingSev);
                 }
@@ -1076,18 +1162,34 @@ public class DirectSound {
     static java.io.File toneFileLocked(Context app) throws Exception{
         java.io.File f=new java.io.File(app.getCacheDir(),
             "alert_tone_drip_v366.wav");
-        if(f.exists()&&f.length()>10000) return f;
         java.io.InputStream in=app.getResources()
             .openRawResource(R.raw.alert_tone);
         java.io.ByteArrayOutputStream bos=
             new java.io.ByteArrayOutputStream();
         byte[] buf=new byte[8192]; int n;
-        while((n=in.read(buf))>0) bos.write(buf,0,n);
-        in.close();
+        try{ while((n=in.read(buf))>0) bos.write(buf,0,n); }
+        finally{ in.close(); }
         byte[] wav=android.util.Base64.decode(
             bos.toString("UTF-8"),android.util.Base64.DEFAULT);
-        java.io.FileOutputStream out=new java.io.FileOutputStream(f);
-        out.write(wav); out.close();
+        // Exact length is the validity check: a partial
+        // cache from an old build (process death mid-write,
+        // still >10000 bytes) is healed, never played.
+        if(f.exists()&&f.length()==wav.length) return f;
+        // v4.95 tone cache atomic: write tmp + fsync +
+        // rename, so no reader/process-death can ever
+        // observe a half-written tone as the cache file.
+        java.io.File tmp=new java.io.File(app.getCacheDir(),
+            "alert_tone_drip_v366.wav.tmp");
+        java.io.FileOutputStream out=new java.io.FileOutputStream(tmp);
+        try{
+            out.write(wav); out.flush();
+            try{ out.getFD().sync(); }catch(Exception ignored){}
+        }finally{ out.close(); }
+        if(f.exists()) f.delete();
+        if(!tmp.renameTo(f)){
+            try{ tmp.delete(); }catch(Exception ignored){}
+            throw new java.io.IOException("tone cache rename failed");
+        }
         return f;
     }
     static void vibrate(Context app,int sev){
@@ -1141,9 +1243,14 @@ public class DirectSound {
                 audioMgr.abandonAudioFocusRequest(focusReq);
         }catch(Exception ignored){}
         focusReq=null;
-        try{ if(emergWakeLock!=null&&emergWakeLock.isHeld())
-            emergWakeLock.release(); }catch(Exception ignored){}
-        emergWakeLock=null;
+        // v4.95 wakelock pending sev3: stopping the current
+        // player (e.g. a sev1/2 completing while a sev3 is
+        // still preparing) must not release the lock the
+        // pending sev3 prepare is relying on screen-off.
+        // Release only when nothing sev3 is pending/playing;
+        // stop/stopAndReset cancel pending first, so a user
+        // stop still releases at once.
+        releaseWakeIfIdleLocked();
         // Min-volume ferot: user majhe volume bodle thakle
         // tar notun level-e hat na.
         try{
@@ -1154,8 +1261,12 @@ public class DirectSound {
                     AudioManager.STREAM_ALARM,raisedFromVol,0);
         }catch(Exception ignored){}
         raisedFromVol=-1; raisedToVol=-1;
+        clearPersistedRaisedLocked(appCtx);
     }
     public static synchronized void stop(){
+        // v4.93: stop means stop - a deferred sev1/2 must
+        // not buzz later (stopAndReset already did this).
+        deferredGen++; deferredSev=0; deferredOwner="";
         cancelPendingLocked();
         stopLocked();
     }

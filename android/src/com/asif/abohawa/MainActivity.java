@@ -688,7 +688,11 @@ public class MainActivity extends Activity{
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
         }
-        if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) startRadarAnim();
+        if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE){ startRadarAnim();
+            if(radarRefresh!=null){ radarHandler.removeCallbacks(radarRefresh);
+                radarHandler.postDelayed(radarRefresh,60000); } }
+        if(soundScroll!=null&&soundScroll.getVisibility()==View.VISIBLE)
+            startVolumeSync();
         if(salatScroll!=null&&salatScroll.getVisibility()==View.VISIBLE&&moonView!=null) moonView.startBreathing();
         if(channelScroll!=null&&channelScroll.getVisibility()==View.VISIBLE) refreshChannelStatus();
         UpdateManager.checkOnResume(this,new Runnable(){public void run(){
@@ -735,6 +739,9 @@ public class MainActivity extends Activity{
     }
     protected void onPause(){
         super.onPause(); unregisterAutoRefresh(); resumed=false;
+        stopVolumeSync(); // v4.94 no 500ms loop in background
+        if(radarRefresh!=null)
+            radarHandler.removeCallbacks(radarRefresh);
         stopRadarAnim();
         if(moonView!=null) moonView.stopBreathing();
         if(floatAnim!=null){ floatAnim.cancel(); floatAnim=null; }
@@ -744,6 +751,38 @@ public class MainActivity extends Activity{
             View v=content.getChildAt(i); v.animate().cancel();
             v.setAlpha(1f); v.setTranslationY(0);
         }
+    }
+    // v4.94 phase4 rotation/resize: configChanges stops
+    // recreation, so width-baked sizes must recompute here.
+    void resizeRadar(){
+        if(radarView==null) return;
+        int side2=dp((int)(getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density)-24);
+        int hgt=(int)(getResources().getDisplayMetrics().heightPixels
+            *(radarFullscreen?0.74f:0.58f));
+        LinearLayout.LayoutParams lp=
+            new LinearLayout.LayoutParams(side2,hgt);
+        lp.setMargins(0,dp(8),0,dp(6));
+        radarView.setLayoutParams(lp);
+    }
+    void resizePanel(ScrollView sv,int widthDp){
+        if(sv==null) return;
+        float screenDp=getResources().getDisplayMetrics().widthPixels
+            /getResources().getDisplayMetrics().density;
+        int w=Math.min(widthDp,Math.max(110,(int)screenDp-28));
+        ViewGroup.LayoutParams lp=sv.getLayoutParams();
+        if(lp!=null){ lp.width=dp(w); sv.setLayoutParams(lp); }
+    }
+    public void onConfigurationChanged(
+            android.content.res.Configuration cfg){
+        super.onConfigurationChanged(cfg);
+        final int sy=mainScroll!=null?mainScroll.getScrollY():0;
+        lastUiHash=0; refreshUi();
+        resizeRadar();
+        resizePanel(menuScroll,140);
+        resizePanel(salatScroll,192);
+        if(mainScroll!=null) mainScroll.post(new Runnable(){
+            public void run(){ mainScroll.scrollTo(0,sy); }});
     }
     // Pull down anywhere from the top: refresh + location update, only on pull.
     // Nothing visible before the pull (no icon, no text).
@@ -3173,7 +3212,7 @@ public class MainActivity extends Activity{
         String v=t.optString(k,"");
         return v.length()>5?v.substring(0,5):v;
     }
-    int salatGen=0;
+    volatile int salatGen=0;
     void loadSalat(){
         final int gen=++salatGen;
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
@@ -3226,7 +3265,12 @@ public class MainActivity extends Activity{
                   +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
                   +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
                 completeOut=complete;
-                if(complete) pr.edit().putString("salatCache",cacheKey+"\n"+out)
+                // Cache write is gen-guarded too, not only the
+                // UI update: a stale load (old place/date)
+                // finishing late must not evict the newer
+                // load's single-slot cache.
+                if(complete&&gen==salatGen)
+                    pr.edit().putString("salatCache",cacheKey+"\n"+out)
                     .putString("salatCacheLast",cacheKey+"\n"+out).apply();
             }
             final String fout=out;
@@ -3957,14 +4001,7 @@ public class MainActivity extends Activity{
         radarFullPill.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;
-                int side2=dp((int)(getResources().getDisplayMetrics().widthPixels
-                    /getResources().getDisplayMetrics().density)-24);
-                int hgt=radarFullscreen
-                    ?(int)(getResources().getDisplayMetrics().heightPixels*0.74f)
-                    :(int)(getResources().getDisplayMetrics().heightPixels*0.58f);
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(side2,hgt);
-                lp.setMargins(0,dp(8),0,dp(6));
-                radarView.setLayoutParams(lp);
+                resizeRadar(); // v4.94 shared size helper
                 if(radarZoomRow!=null)
                     radarZoomRow.setVisibility(radarFullscreen?View.GONE:View.VISIBLE);
                 radarFullPill.setBackground(radarPillBg(false));
@@ -4345,7 +4382,7 @@ public class MainActivity extends Activity{
                     if(latest>0&&System.currentTimeMillis()-latest>11*60000L)
                         loadRadar();
                 }
-                radarHandler.postDelayed(radarRefresh,60000);
+                if(resumed) radarHandler.postDelayed(radarRefresh,60000); // v4.94
             }};
             radarHandler.postDelayed(radarRefresh,60000);
         }
@@ -4944,6 +4981,17 @@ public class MainActivity extends Activity{
             c.get(Calendar.HOUR_OF_DAY),c.get(Calendar.MINUTE),false).show();
     }
     void setSearchMode(boolean route){
+        if(routeMode!=route){
+            // Mode switch invalidates any in-flight search
+            // and clears its results: a stale result tapped
+            // after switching would act in the NEW mode
+            // (route vs place) instead of the searched one.
+            ++searchGen;
+            if(liveRunnable!=null)
+                searchHandler.removeCallbacks(liveRunnable);
+            if(searchResults!=null)
+                searchResults.removeAllViews();
+        }
         routeMode=route;
         if(modeRouteTv!=null){ modeRouteTv.setBackground(pillBg(route));
             modeRouteTv.setTextColor(route?Color.WHITE:SUB); }
@@ -5406,7 +5454,9 @@ public class MainActivity extends Activity{
         int hash=(uiStr+"|"+pr.getBoolean("offline",false)
             +"|age"+(uiFetchedAt()>0?(System.currentTimeMillis()-uiFetchedAt())/60000L:0)
             +"|"+pr.getString("place","")+"|dn"+dn
-            +"|h"+(System.currentTimeMillis()/3600000L)).hashCode();
+            +"|h"+(System.currentTimeMillis()/3600000L)
+            +"|w"+(int)(getResources().getDisplayMetrics().widthPixels
+                /getResources().getDisplayMetrics().density)).hashCode(); // v4.94 rotation
         if(hash==lastUiHash&&content.getChildCount()>0) return;
         lastUiHash=hash;
         content.removeAllViews();
@@ -5497,7 +5547,7 @@ public class MainActivity extends Activity{
         if(today!=null) content.addView(sunCard(daily,isDay));
 
         animateIn();
-        if(ringView!=null){ if(!ringSwept){ ringSwept=true; ringView.sweepIn(); } ringView.startRotation(); }
+        if(ringView!=null){ if(!ringSwept){ ringSwept=true; ringView.sweepIn(); } if(resumed) ringView.startRotation(); }
         startFloat();
     }
     void animateIn(){

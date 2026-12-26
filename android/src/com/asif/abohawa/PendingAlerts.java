@@ -169,7 +169,7 @@ public class PendingAlerts {
                 .putLong("lastAlertSentAt", sentAt)
                 .putLong("lastAlertReceivedAt", receivedAt)
                 .putLong("lastAlertShownAt", shownAt)
-                .apply();
+                .commit(); // v4.94 dedupe survives process death
         } catch (Exception ignored) {}
     }
     static void onScreenOn(final Context app, String action) {
@@ -445,6 +445,26 @@ public class PendingAlerts {
                     a.optLong("createdAt", 0));
             }
             int idx = evictIndex(sevs, times, incomingSev);
+            // v4.94 phase4: prefer evicting a server-origin
+            // entry (refetchable) over a local-only held entry
+            // (no server copy; eviction loses it for good).
+            if (idx >= 0) {
+                JSONObject cand = arr.optJSONObject(idx);
+                boolean candLocal = cand == null
+                    || cand.optString("alertId", "").length() == 0;
+                if (candLocal) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject x = arr.optJSONObject(i);
+                        if (x != null
+                                && x.optString("alertId", "").length() > 0
+                                && sevs[i] <= incomingSev
+                                && (sevs[i] < sevs[idx]
+                                    || times[i] < times[idx])) {
+                            idx = i; break;
+                        }
+                    }
+                }
+            }
             if (idx < 0) return false;
             JSONObject evicted = arr.optJSONObject(idx);
             arr.remove(idx);
@@ -474,6 +494,29 @@ public class PendingAlerts {
     // next unrelated trigger).
     static boolean flushQueueAgainPure(boolean isFlushing) {
         return isFlushing;
+    }
+    // v4.93: within one flush, an entry whose exact text (or
+    // alertId) was already delivered at >= severity is a
+    // duplicate copy (local held copy + server copy carry
+    // different canonical ids, so the notify hash gate alone
+    // let both buzz). deliveredKeys holds "hash#sev" and
+    // "id:<alertId>#sev" entries from this flush only.
+    static boolean flushDuplicatePure(
+            java.util.List<String> deliveredKeys,
+            String hash, String alertId, int sev) {
+        for (String e : deliveredKeys) {
+            int m = e.lastIndexOf('#');
+            if (m <= 0) continue;
+            int seenSev;
+            try { seenSev = Integer.parseInt(e.substring(m + 1)); }
+            catch (Exception ex) { continue; }
+            if (seenSev < sev) continue;
+            String k = e.substring(0, m);
+            if (k.equals(hash)) return true;
+            if (alertId != null && alertId.length() > 0
+                    && k.equals("id:" + alertId)) return true;
+        }
+        return false;
     }
     public static void flushAsync(final Context ctx, final String why) {
         final Context app = ctx.getApplicationContext();
@@ -640,9 +683,11 @@ public class PendingAlerts {
                 return flushLocal(app, System.currentTimeMillis(),
                     interactive(app));
             }
-            lastFetchOk = true;
             JSONObject root = new JSONObject(resp);
             JSONArray arr = root.optJSONArray("pending");
+            // Only a valid parse counts as fetch-ok: an
+            // unparseable 200 body must keep prefetch backoff.
+            lastFetchOk = true;
             int total = arr == null ? 0 : arr.length();
             SharedPreferences pr = prefs(app);
             int queued = 0;
@@ -672,13 +717,33 @@ public class PendingAlerts {
                     ackAlertAsync(app, alertId);
                     continue;
                 }
-                if (enqueueServer(app, alertId,
-                        a.optString("key", "alert"),
+                EnqueueResult er = enqueueServerResult(app,
+                        alertId, a.optString("key", "alert"),
                         a.optString("keys", ""),
                         a.optString("eventId", ""),
                         a.optString("title", "Instaweather"),
                         a.optString("body", ""), sev, createdAt,
-                        hold)) queued++;
+                        hold);
+                if (er == EnqueueResult.QUEUED) queued++;
+                else if (er == EnqueueResult.TERMINAL_RECORD_ACK) {
+                    // Terminal dedupe (event/local/tray already
+                    // buzzed): record this id + ack, or the
+                    // server copy is refetched until expiry and
+                    // can buzz late once a dedupe window lapses.
+                    PushReceiver.recordServerAlert(app, alertId,
+                        a.optString("key", "alert"),
+                        a.optString("keys", ""),
+                        a.optString("eventId", ""), now, true);
+                    ackAlertAsync(app, alertId);
+                } else if (er == EnqueueResult.TERMINAL_ACK_ONLY) {
+                    // Expired, or id already recorded as shown:
+                    // ack only. Recording again would refresh
+                    // the 2h local-suppression window for an
+                    // alert that did not just buzz.
+                    ackAlertAsync(app, alertId);
+                }
+                // RETRY (already queued / cap / failure): no
+                // ack, the server copy stays for a later fetch.
             }
             shown = flushLocal(app, now, interactive(app));
             prefs(app).edit().putLong("pendingFlushAt", now)
@@ -735,11 +800,26 @@ public class PendingAlerts {
             title, body, sev, createdAt, hold);
     }
 
+    // Why an enqueue did not queue matters to the caller:
+    // terminal dedupe must be recorded+acked so the server
+    // stops resending it, while already-queued / cap-drop /
+    // failure must stay unacked so the server copy survives.
+    enum EnqueueResult { QUEUED, TERMINAL_RECORD_ACK,
+        TERMINAL_ACK_ONLY, RETRY }
+
     // v3.87: keys = whole bundle, eventId = event identity;
     // both ride the local queue so delivery records every key.
     static boolean enqueueServer(Context app, String alertId,
             String key, String keys, String eventId,
             String title, String body, int sev,
+            long createdAt, boolean hold) {
+        return enqueueServerResult(app, alertId, key, keys,
+            eventId, title, body, sev, createdAt, hold)
+            == EnqueueResult.QUEUED;
+    }
+    static EnqueueResult enqueueServerResult(Context app,
+            String alertId, String key, String keys,
+            String eventId, String title, String body, int sev,
             long createdAt, boolean hold) {
         synchronized (SHOW_LOCK) {
             try {
@@ -748,18 +828,25 @@ public class PendingAlerts {
                 createdAt=PushReceiver.normalizeTsMs(createdAt,now);
                 if(title!=null&&title.length()>120)title=title.substring(0,120);
                 if(body!=null&&body.length()>1000)body=body.substring(0,1000);
-                if (pendingExpired(createdAt, sev, now)) return false;
+                if (pendingExpired(createdAt, sev, now))
+                    return EnqueueResult.TERMINAL_ACK_ONLY;
                 SharedPreferences pr = prefs(app);
                 if (alertId != null && alertId.length() > 0
                         && PushReceiver.recentAlertSeen(pr, alertId, now))
-                    return false;
+                    return EnqueueResult.TERMINAL_ACK_ONLY;
                 if (PushReceiver.eventSeen(pr, "serverEventIds",
                         eventId, now))
-                    return false;
+                    return EnqueueResult.TERMINAL_RECORD_ACK;
+                // v4.94 phase4: held local claim rechecked
+                // under SHOW_LOCK (push pre-check races storeLocal)
+                if (PushReceiver.localAlreadyBuzzed(pr,
+                        PushReceiver.bundleLocalKeys(keys, key),
+                        eventId, sev, now))
+                    return EnqueueResult.TERMINAL_RECORD_ACK;
                 if (sev >= 2 && alertId != null
                         && PushReceiver.trayAlertSeen(pr,
                             alertId, now))
-                    return false; // tray already buzzed
+                    return EnqueueResult.TERMINAL_RECORD_ACK;
                 JSONArray arr;
                 try { arr = new JSONArray(
                     pr.getString("localPending", "[]")); }
@@ -773,14 +860,35 @@ public class PendingAlerts {
                     if (alertId != null && alertId.length() > 0
                             && alertId.equals(
                                 a.optString("alertId", ""))) {
-                        // Already queued: a non-hold arrival
-                        // (push/screen-on) releases the hold.
-                        if (!hold && a.optBoolean("hold", false)) {
-                            a.put("hold", false);
-                            pr.edit().putString("localPending",
-                                arr.toString()).commit();
+                        // v4.94 phase4: duplicate arrival
+                        // upgrades sev/keys/event/body (a sev3
+                        // re-send must not deliver as held sev1)
+                        // and releases hold on non-hold arrival.
+                        // Writes keep (expired pruned), not arr.
+                        if (sev > a.optInt("sev", 1)) {
+                            a.put("sev", sev); a.put("hold", false);
                         }
-                        return false;
+                        if (!hold) a.put("hold", false);
+                        if (keys != null && keys.length() > 0)
+                            a.put("keys", keys);
+                        if (eventId != null && eventId.length() > 0)
+                            a.put("eventId", eventId);
+                        if (title != null && title.length() > 0)
+                            a.put("title", title);
+                        if (body != null && body.length() > 0)
+                            a.put("body", body);
+                        keep.put(a);
+                        // keep remaining non-expired entries
+                        for (int j = i + 1; j < arr.length(); j++) {
+                            JSONObject x = arr.optJSONObject(j);
+                            if (x != null && !pendingExpired(
+                                    x.optLong("createdAt", 0),
+                                    x.optInt("sev", 1), now))
+                                keep.put(x);
+                        }
+                        pr.edit().putString("localPending",
+                            keep.toString()).commit();
+                        return EnqueueResult.RETRY;
                     }
                     keep.put(a);
                 }
@@ -800,15 +908,24 @@ public class PendingAlerts {
                 a.put("hold", hold && sev < 3);
                 // Severity-aware cap: sev3 evicts sev1/2, never
                 // the reverse; full of higher sev drops incoming.
-                if (!makeRoom(app, keep, sev)) return false;
+                if (!makeRoom(app, keep, sev))
+                    return EnqueueResult.RETRY;
                 keep.put(a);
                 pr.edit().putString("localPending",
                     keep.toString()).commit();
-                return true;
-            } catch (Exception e) { return false; }
+                return EnqueueResult.QUEUED;
+            } catch (Exception e) { return EnqueueResult.RETRY; }
         }
     }
 
+    // v4.94 phase4: cheap gate so heartbeat does not spawn
+    // a held-flush thread when the local queue is empty.
+    static boolean queueNonEmpty(Context app) {
+        try {
+            String raw = prefs(app).getString("localPending", "[]");
+            return raw != null && raw.length() > 2;
+        } catch (Exception e) { return false; }
+    }
     static boolean queueContains(Context app, String alertId) {
         try {
             JSONArray arr = new JSONArray(
@@ -892,7 +1009,7 @@ public class PendingAlerts {
               .putLong("lastAlertReceivedAt",
                   a.optLong("queuedAt", now))
               .putLong("lastAlertShownAt", now)
-              .apply();
+              .commit(); // v4.94 dedupe survives process death
         } catch (Exception ignored) {}
     }
     static boolean samePendingEntry(JSONObject x, JSONObject a) {
@@ -925,8 +1042,27 @@ public class PendingAlerts {
                 .commit();
         } catch (Exception ignored) {}
     }
-    static int flushLocal(Context app, long now, boolean screenOn) {
+    static int flushLocal(final Context app, long now,
+            boolean screenOn) {
+        // v4.94 phase4: never flush on the main thread.
+        // Main-thread notify is async/unconfirmed, which
+        // defeated duplicate dedupe, normal-collapse and
+        // local-entry removal. Hop off-main; synchronous
+        // delivered semantics restored.
+        if (android.os.Looper.myLooper()
+                == android.os.Looper.getMainLooper()) {
+            new Thread(new Runnable() { public void run() {
+                try { flushLocal(app,
+                    System.currentTimeMillis(), interactive(app)); }
+                catch (Throwable ignored) {}
+            }}).start();
+            return 0;
+        }
         synchronized (SHOW_LOCK) {
+            // v4.94: caller snapshots may be stale after lock
+            // waits/network; recompute at claim time.
+            now = System.currentTimeMillis();
+            screenOn = interactive(app);
             int shown = 0;
             try {
                 SharedPreferences pr = prefs(app);
@@ -980,25 +1116,32 @@ screenOffSoundOn(app))) claim.add(a);
                 // only AFTER the latest is confirmed shown;
                 // if it fails they stay queued, never lost.
                 // Emergency/calendar/moon untouched.
-                long latestNormalAt=-1;
+                // v4.94: tie-break equal createdAt by queuedAt
+                // so exactly one latest normal survives.
+                JSONObject latestNormal=null;
                 for (JSONObject a : claim) {
-                    if (WeatherEngine.isNormalWeather(
+                    if (!WeatherEngine.isNormalWeather(
                             a.optString("title", ""),
-                            a.optInt("sev", 1)))
-                        latestNormalAt = Math.max(latestNormalAt,
-                            a.optLong("createdAt", 0));
+                            a.optInt("sev", 1))) continue;
+                    if (latestNormal==null
+                        || a.optLong("createdAt",0)
+                            > latestNormal.optLong("createdAt",0)
+                        || (a.optLong("createdAt",0)
+                            == latestNormal.optLong("createdAt",0)
+                            && a.optLong("queuedAt",0)
+                            >= latestNormal.optLong("queuedAt",0)))
+                        latestNormal=a;
                 }
                 java.util.List<JSONObject> collapsed =
                     new java.util.ArrayList<>();
-                if (latestNormalAt >= 0) {
+                if (latestNormal != null) {
                     java.util.List<JSONObject> keptClaim =
                         new java.util.ArrayList<>();
                     for (JSONObject a : claim) {
-                        if (WeatherEngine.isNormalWeather(
+                        if (a != latestNormal
+                                && WeatherEngine.isNormalWeather(
                                 a.optString("title", ""),
-                                a.optInt("sev", 1))
-                                && a.optLong("createdAt", 0)
-                                    < latestNormalAt) {
+                                a.optInt("sev", 1))) {
                             collapsed.add(a);
                             continue;
                         }
@@ -1006,6 +1149,17 @@ screenOffSoundOn(app))) claim.add(a);
                     }
                     claim = keptClaim;
                 }
+                // v4.94: sev3 first, then oldest; a sev3 never
+                // waits behind a queue of sev1/2 prepares.
+                java.util.Collections.sort(claim,
+                    new java.util.Comparator<JSONObject>() {
+                    public int compare(JSONObject x, JSONObject y) {
+                        int d = y.optInt("sev",1) - x.optInt("sev",1);
+                        if (d != 0) return d;
+                        long t = x.optLong("createdAt",0)
+                            - y.optLong("createdAt",0);
+                        return t < 0 ? -1 : (t > 0 ? 1 : 0);
+                    }});
                 // Claim stays in prefs until each delivery is
                 // confirmed (see header note).
                 JSONArray stillQueued = new JSONArray();
@@ -1016,9 +1170,58 @@ screenOffSoundOn(app))) claim.add(a);
                 pr.edit().putString("localPending",
                     stillQueued.toString()).commit();
                 boolean normalDelivered = false;
+                java.util.List<String> deliveredKeys =
+                    new java.util.ArrayList<>();
                 for (JSONObject a : claim) {
                     int sev = a.optInt("sev", 1);
                     String alertId = a.optString("alertId", "");
+                    String textHash = WeatherEngine.alertHash(
+                        a.optString("title", ""),
+                        a.optString("body", ""));
+                    if (flushDuplicatePure(deliveredKeys,
+                            textHash, alertId, sev)) {
+                        // Duplicate copy of an alert just
+                        // delivered in this flush: drop + ack,
+                        // never a second buzz.
+                        removePendingEntry(app, a);
+                        if (alertId.length() > 0) {
+                            PushReceiver.recordServerAlert(app,
+                                alertId, a.optString("key", "alert"),
+                                a.optString("keys", ""),
+                                a.optString("eventId", ""), now, true);
+                            ackAlertAsync(app, alertId);
+                        }
+                        continue;
+                    }
+                    // v4.94: recheck dedupe right before notify
+                    // (tray/event may have landed during prepare
+                    // of an earlier claim entry).
+                    if (alertId.length() > 0
+                            && (PushReceiver.recentAlertSeen(
+                                    prefs(app), alertId,
+                                    System.currentTimeMillis())
+                                || (sev >= 2
+                                    && PushReceiver.trayAlertSeen(
+                                        prefs(app), alertId,
+                                        System.currentTimeMillis()))
+                                || PushReceiver.eventSeen(prefs(app),
+                                    "serverEventIds",
+                                    a.optString("eventId", ""),
+                                    System.currentTimeMillis()))) {
+                        // Only drop if another path recorded it;
+                        // our own earlier claim check passed, so
+                        // a hit here is a genuine duplicate.
+                        // Record this id too (event/tray hit may
+                        // not have recorded it), then ack.
+                        removePendingEntry(app, a);
+                        PushReceiver.recordServerAlert(app,
+                            alertId, a.optString("key", "alert"),
+                            a.optString("keys", ""),
+                            a.optString("eventId", ""),
+                            System.currentTimeMillis(), true);
+                        ackAlertAsync(app, alertId);
+                        continue;
+                    }
                     boolean delivered = false;
                     try {
                         delivered = WeatherEngine.notifyAlertSev(
@@ -1036,6 +1239,10 @@ screenOffSoundOn(app))) claim.add(a);
                                 a.optString("body", ""), alertId),
                             System.currentTimeMillis(), sev);
                     if (delivered || hashConfirmed) {
+                        deliveredKeys.add(textHash + "#" + sev);
+                        if (alertId.length() > 0)
+                            deliveredKeys.add(
+                                "id:" + alertId + "#" + sev);
                         // Confirmed: remove first, then ack.
                         removePendingEntry(app, a);
                         shown++;
@@ -1106,6 +1313,20 @@ screenOffSoundOn(app))) claim.add(a);
                 try { arr = new JSONArray(
                     pr.getString("localPending", "[]")); }
                 catch (Exception e) { arr = new JSONArray(); }
+                // v4.94: prune expired first (full of dead
+                // sev3 must not cap-drop a live sev1)
+                {
+                    JSONArray alive=new JSONArray();
+                    long now0=System.currentTimeMillis();
+                    for(int i=0;i<arr.length();i++){
+                        JSONObject q=arr.optJSONObject(i);
+                        if(q!=null&&!pendingExpired(
+                                q.optLong("createdAt",0),
+                                q.optInt("sev",1),now0))
+                            alive.put(q);
+                    }
+                    arr=alive;
+                }
                 String hash=WeatherEngine.alertHash(title,body);
                 for(int i=0;i<arr.length();i++){
                     JSONObject q=arr.optJSONObject(i);
@@ -1117,6 +1338,11 @@ screenOffSoundOn(app))) claim.add(a);
                             q.put("sev",sev);
                             q.put("hold",false);
                         }
+                        // A non-hold (or sev3) arrival of the
+                        // same alert releases a held copy: it
+                        // must not stay held for screen-on when
+                        // this arrival was allowed to buzz now.
+                        if(!hold||sev>=3) q.put("hold",false);
                         if(localKeys!=null&&localKeys.length()>0)
                             q.put("localKeys",localKeys);
                         pr.edit().putString("localPending",

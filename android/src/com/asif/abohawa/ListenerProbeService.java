@@ -414,24 +414,39 @@ public class ListenerProbeService extends NotificationListenerService {
                             pr3.getInt("prefetchFailStreak", 0),
                             currentRisk(pr3),
                             EmergencyCoordinator.isWindowOpen(app));
-                        if (shouldPrefetch(
-                                pr3.getLong("prefetchAt", 0),
-                                System.currentTimeMillis(), iv,
-                                false)) {
-                            pr3.edit().putLong("prefetchAt",
-                                System.currentTimeMillis()).apply();
-                            boolean ok = PendingAlerts.prefetch(app);
-                            SharedPreferences pr4 = prefs(app);
-                            pr4.edit()
-                                .putInt("prefetchFailStreak", ok ? 0
-                                    : pr4.getInt(
-                                        "prefetchFailStreak", 0) + 1)
-                                .putString("prefetchResult", ok
-                                    ? "ok, queue ready"
-                                    : "unreachable, backoff")
-                                .putLong("prefetchCount",
-                                    pr4.getLong("prefetchCount", 0) + 1)
-                                .apply();
+                        boolean claimed;
+                        synchronized (PREFETCH_CLAIM_LOCK) {
+                            claimed = shouldPrefetch(
+                                    pr3.getLong("prefetchAt", 0),
+                                    System.currentTimeMillis(), iv,
+                                    false)
+                                && PREFETCHING.compareAndSet(
+                                    false, true);
+                            if (claimed)
+                                pr3.edit().putLong("prefetchAt",
+                                    System.currentTimeMillis())
+                                    .commit();
+                        }
+                        if (claimed) {
+                            try {
+                                boolean ok =
+                                    PendingAlerts.prefetch(app);
+                                SharedPreferences pr4 = prefs(app);
+                                pr4.edit()
+                                    .putInt("prefetchFailStreak",
+                                        ok ? 0 : pr4.getInt(
+                                            "prefetchFailStreak",
+                                            0) + 1)
+                                    .putString("prefetchResult", ok
+                                        ? "ok, queue ready"
+                                        : "unreachable, backoff")
+                                    .putLong("prefetchCount",
+                                        pr4.getLong(
+                                            "prefetchCount", 0) + 1)
+                                    .apply();
+                            } finally {
+                                PREFETCHING.set(false);
+                            }
                         }
                     }
                     long doneAt = System.currentTimeMillis();
@@ -455,12 +470,22 @@ public class ListenerProbeService extends NotificationListenerService {
         } catch (Exception ignored) { offscreenChecking = false; }
     }
 
-    private volatile boolean prefetching = false;
+    // Atomic prefetch claim: heartbeat (main) and the
+    // offscreen-check thread both prefetch; a volatile
+    // check-then-set let both claim the same interval
+    // (double fetch, double fail-streak counting). The
+    // claim lock also makes the prefetchAt due-check +
+    // stamp atomic across the two paths.
+    private static final java.util.concurrent.atomic.AtomicBoolean
+        PREFETCHING =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final Object PREFETCH_CLAIM_LOCK = new Object();
     private volatile boolean heldFlushing = false;
     // v4.13 M8: held flush does JSON + synchronous commit under
     // SHOW_LOCK; never on the main (heartbeat) thread.
     private void flushHeldAsync(final Context app) {
         if (heldFlushing) return;
+        if (!PendingAlerts.queueNonEmpty(app)) return; // v4.94
         heldFlushing = true;
         new Thread(new Runnable() { public void run() {
             try {
@@ -475,6 +500,7 @@ public class ListenerProbeService extends NotificationListenerService {
         }}).start();
     }
     private void maybePrefetch(final Context app) {
+        boolean claimedPrefetch = false;
         try {
             if (!prefs(app).getBoolean("sysPrefetch", true)) {
                 // Prefetch OFF is absolute for network, but a
@@ -483,7 +509,7 @@ public class ListenerProbeService extends NotificationListenerService {
                     flushHeldAsync(app);
                 return;
             }
-            if (prefetching) return;
+            if (PREFETCHING.get()) return;
             android.os.PowerManager pm = (android.os.PowerManager)
                 app.getSystemService(Context.POWER_SERVICE);
             boolean interactive = pm != null && pm.isInteractive();
@@ -496,20 +522,27 @@ public class ListenerProbeService extends NotificationListenerService {
                     pr.getInt("prefetchFailStreak", 0),
                     currentRisk(pr),
                     EmergencyCoordinator.isWindowOpen(app));
-            boolean due = interactive
-                ? shouldPendingPoll(pr.getLong("prefetchAt", 0),
-                    now, interval)
-                : shouldPrefetch(pr.getLong("prefetchAt", 0), now,
-                    interval, false);
-            if (!due
-                    || ServerWatch.isServerDown(app)) {
+            boolean claimed;
+            synchronized (PREFETCH_CLAIM_LOCK) {
+                boolean due = interactive
+                    ? shouldPendingPoll(
+                        pr.getLong("prefetchAt", 0), now, interval)
+                    : shouldPrefetch(
+                        pr.getLong("prefetchAt", 0), now,
+                        interval, false);
+                claimed = due
+                    && !ServerWatch.isServerDown(app)
+                    && PREFETCHING.compareAndSet(false, true);
+                if (claimed)
+                    pr.edit().putLong("prefetchAt", now).commit();
+            }
+            if (!claimed) {
                 // Held entries past MAX_HOLD buzz even screen-off
                 // (local only, no network), off the main thread.
                 flushHeldAsync(app);
                 return;
             }
-            prefetching = true;
-            pr.edit().putLong("prefetchAt", now).apply();
+            claimedPrefetch = true;
             new Thread(new Runnable() { public void run() {
                 android.os.PowerManager.WakeLock wl = null;
                 try {
@@ -544,12 +577,16 @@ public class ListenerProbeService extends NotificationListenerService {
                         .apply();
                 } catch (Throwable ignored) {
                 } finally {
-                    prefetching = false;
+                    PREFETCHING.set(false);
                     try { if (wl != null && wl.isHeld()) wl.release(); }
                     catch (Exception ignored) {}
                 }
             }}).start();
-        } catch (Exception ignored) { prefetching = false; }
+        } catch (Exception ignored) {
+            // Only our own claim is released here; clearing
+            // unconditionally could drop the other path's.
+            if (claimedPrefetch) PREFETCHING.set(false);
+        }
     }
 
     @Override public void onNotificationPosted(
@@ -562,20 +599,53 @@ public class ListenerProbeService extends NotificationListenerService {
             if (!getPackageName().equals(sbn.getPackageName()))
                 return;
             SharedPreferences pr = prefs(getApplicationContext());
-            String tag = sbn.getTag();
-            // v4.13 M9: companion control display confirmed by
-            // its tag (=controlId): only now mark it seen, with
-            // the stored server ts, never device now.
-            boolean isCompanion = tag != null && tag.length() > 0
-                && tag.equals(pr.getString("pendingCompanionId", ""));
-            if (isCompanion) {
-                pr.edit().putString("lastControlId", tag)
-                    .putLong("lastControlAt",
-                        pr.getLong("pendingCompanionTs",
-                            System.currentTimeMillis()))
-                    .remove("pendingCompanionId")
-                    .remove("pendingCompanionTs")
-                    .remove("pendingCompanionAt").apply();
+            // v4.95 canonical dedupe id: tray tag compared
+            // in the same spelling as the data copy.
+            String tag = PushReceiver.canonicalControlId(sbn.getTag());
+            // v4.93 companion control (tag=down-/ok-/sim- id):
+            // display is confirmed by this posting, whichever
+            // of the pair lands first (the old pending-only
+            // match missed companion-first order, so the
+            // hourly reminder buzzed again). A companion whose
+            // controlId was already seen, or whose type already
+            // buzzed inside the window (the other watchdog),
+            // is a duplicate: cancel it and refresh the
+            // windows instead of letting it sit/sound again.
+            String controlType = tag == null ? null
+                : tag.startsWith("down-") ? "server_down"
+                : tag.startsWith("ok-") ? "server_ok"
+                : tag.startsWith("sim-")
+                    ? pr.getString("pendingCompanionType", "")
+                    : null;
+            boolean isCompanion = controlType != null;
+            // Serialised with the companion timeout fallback
+            // claim in PushReceiver: confirmation (record +
+            // pending removal) and the fallback claim cannot
+            // interleave into a double render.
+            if (isCompanion) synchronized (PushReceiver.class) {
+                long cnow = System.currentTimeMillis();
+                boolean pendingMatch = tag.equals(
+                    PushReceiver.canonicalControlId(
+                        pr.getString("pendingCompanionId", "")));
+                if (controlType.length() == 0)
+                    controlType = "server_down";
+                if (PushReceiver.controlSuppress(
+                        pr, controlType, tag, cnow)) {
+                    PushReceiver.refreshControlSeen(
+                        getApplicationContext(), tag,
+                        controlType, cnow);
+                    try { cancelNotification(sbn.getKey()); }
+                    catch (Exception ignored) {}
+                } else {
+                    PushReceiver.recordControlBuzz(
+                        getApplicationContext(), tag,
+                        controlType, cnow);
+                }
+                if (pendingMatch)
+                    pr.edit().remove("pendingCompanionId")
+                        .remove("pendingCompanionType")
+                        .remove("pendingCompanionTs")
+                        .remove("pendingCompanionAt").apply();
             }
             if (tag != null && tag.startsWith("pushtest-"))
                 PushTest.recordShown(getApplicationContext(), tag,

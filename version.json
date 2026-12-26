@@ -1,6 +1,1 @@
-{
- "apkUrl": "https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64",
- "notes": "v4.92 phase2 audit: Week/Day overlap lanes, calendar tombstone merge sync, touch targets, reminder catch-up. Locked designs preserved.",
- "versionCode": 212,
- "versionName": "4.92"
-}
+{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v4.96 phase6 final audit: pending terminal dedupe, placeGen recheck, companion fallback, outage proven streak, BMD retry, prefetch claim, volume restore, server budget/dedupe-burn/dead-marker/corrupt-state/sender-mismatch/calendar-413/BMD-ack/health-slim, calendar lock/validation/single-flight/holiday-retry, update poison cap, secret regenerate.","versionCode":216,"versionName":"4.96"}

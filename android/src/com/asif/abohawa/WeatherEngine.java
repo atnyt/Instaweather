@@ -568,10 +568,27 @@ public class WeatherEngine {
                 ||(rainProbNext>=50&&gustNext>=40)) return 1;
         return 0;
     }
+    // v4.95 lightning 429 expiry (pure): a 429 is a rate
+    // limit, not a dead key. It blocks for 6h, then one
+    // gated retry may probe again (ledger/day/month caps
+    // still apply, and a fresh 429 re-arms the block).
+    // 401 (bad keys) stays blocked until keys are re-saved.
+    // Unknown status age (0) stays blocked, never guessed.
+    static final long XWEATHER_429_BLOCK_MS=6*3600*1000L;
+    static boolean xweather429Expired(long statusAt,long nowMs){
+        return statusAt>0&&nowMs-statusAt>=XWEATHER_429_BLOCK_MS;
+    }
     static boolean lightningPollDue(long nowMs,long lastPollMs,int risk,
             int monthCount,String xweatherStatus){
+        return lightningPollDue(nowMs,lastPollMs,risk,monthCount,
+            xweatherStatus,0);
+    }
+    static boolean lightningPollDue(long nowMs,long lastPollMs,int risk,
+            int monthCount,String xweatherStatus,long statusAt){
         if(risk<=0) return false;
-        if("401".equals(xweatherStatus)||"429".equals(xweatherStatus)) return false;
+        if("401".equals(xweatherStatus)) return false;
+        if("429".equals(xweatherStatus)
+                &&!xweather429Expired(statusAt,nowMs)) return false;
         if(monthCount>=LIGHTNING_MONTH_CAP) return false;
         long interval=risk>=2?5*60*1000L:10*60*1000L;
         return nowMs-lastPollMs>=interval;
@@ -685,7 +702,8 @@ public class WeatherEngine {
             int dayCount=pr.getInt("lightningPollDay",0)==dayKey?pr.getInt("lightningPollDayCount",0):0;
             if(dayCount>=LIGHTNING_DAY_CAP) return null;
             if(!lightningPollDue(now,pr.getLong("lightningLastPollAt",0),risk,
-                    monthCount,pr.getString("xweatherStatus",""))) return null;
+                    monthCount,pr.getString("xweatherStatus",""),
+                    pr.getLong("xweatherStatusAt",0))) return null;
             // Shared monthly ledger budget with the Safe key-check:
             // polls + checks together stay inside the app reserve.
             // Capped = no poll; the server push still carries lightning.
@@ -799,7 +817,10 @@ public class WeatherEngine {
                     if(dual!=null) pts.add(dual);
                 }
             }
-            if(pr.contains("routeLat")&&pr.contains("routeLon")){
+            // v4.95 expired route relevance: an expired
+            // route must not make a BMD warning relevant.
+            if(pr.contains("routeLat")&&pr.contains("routeLon")
+                    &&!routeExpired(pr,System.currentTimeMillis())){
                 double la=pr.getFloat("routeLat",0);
                 double lo=pr.getFloat("routeLon",0);
                 if(validLatLon(la,lo)) pts.add(new double[]{la,lo});
@@ -822,7 +843,9 @@ public class WeatherEngine {
             }
             String route=pr.getString("routeName","");
             if(route!=null&&route.length()>0
-                    &&pr.contains("routeLat")) names.add(route);
+                    &&pr.contains("routeLat")
+                    &&!routeExpired(pr,System.currentTimeMillis()))
+                names.add(route); // v4.95 expired route excluded
         }catch(Exception e){}
         return names.toArray(new String[0]);
     }
@@ -1441,9 +1464,16 @@ public class WeatherEngine {
         // v3.72 central sev3 window: sob path (push/local/
         // pending-prefetch/offline queue) ekhanei ashe.
         if(emerg) EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"notify");
+        String ownerId=canonicalId!=null&&canonicalId.length()>0?canonicalId:hash;
         Intent i=new Intent(ctx,MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if(emerg){i.putExtra("emergency_ack",true);i.putExtra("emergency_id",canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);}
+        // Extras are not PendingIntent identity: without an
+        // owner-unique data URI, a later alert reusing this
+        // request code overwrites the earlier notification's
+        // emergency_id extra (FLAG_UPDATE_CURRENT).
+        i.setData(Uri.parse("abohawa://alert/"
+            +Uri.encode(ownerId)));
+        if(emerg){i.putExtra("emergency_ack",true);i.putExtra("emergency_id",ownerId);}
         PendingIntent pi=PendingIntent.getActivity(ctx,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm==null) return false; // before sound: unclaimed, retryable
@@ -1451,6 +1481,12 @@ public class WeatherEngine {
         // definite failure falls back to old sounding channel,
         // so never double sound, never silent.
         boolean directOk=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
+        // Sound already heard: claim the dedupe hash NOW,
+        // before build/post. If posting then throws, the
+        // catch returns false and a retry must not replay
+        // the sound. (Fallback-channel sound is claimed
+        // after posting below, as before.)
+        if(directOk&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev);
         String channelId=directOk?directId
             :(emerg?EMERGENCY_CHANNEL:CHANNEL);
         Notification.Builder b;
@@ -1480,7 +1516,9 @@ public class WeatherEngine {
             // Stop action: sound thame, monitoring chole.
             Intent stopI=new Intent(ctx,AlarmReceiver.class);
             stopI.setAction(EmergencyCoordinator.ACTION_STOP);
-            stopI.putExtra("emergency_id",canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
+            stopI.setData(Uri.parse("abohawa://emergency-stop/"
+                +Uri.encode(ownerId)));
+            stopI.putExtra("emergency_id",ownerId);
             PendingIntent stopPi=PendingIntent.getBroadcast(ctx,
                 id+50000,stopI,PendingIntent.FLAG_UPDATE_CURRENT
                 |PendingIntent.FLAG_IMMUTABLE);
@@ -1832,6 +1870,16 @@ public class WeatherEngine {
           .remove("serverAlertAt").remove("serverAlertDelivered")
           .remove("serverAlertIds").remove("serverEventIds")
           .remove("serverEventId").remove("localEventIds");
+        // v4.95 place reset notify hash: the central
+        // duplicate gate must reset with the place too, or
+        // the same title+body at the NEW place inside
+        // 30 min was suppressed as an old-place duplicate.
+        ed.remove("lastNotifyHash").remove("lastNotifyHashes")
+          .remove("lastNotifyAt");
+        // Tray/own registries are old-place alert ids too:
+        // keeping them could suppress or mislabel a new-place
+        // alert that reuses an id/nid.
+        ed.remove("trayAlertIds").remove("ownNotifIds");
         // Old place UI must not look fresh at the new place.
         try{
             String uiS=pr.getString("uiData","");
@@ -1864,9 +1912,14 @@ public class WeatherEngine {
             .putFloat("locAccuracy",loc.hasAccuracy()?loc.getAccuracy():-1f)
             .putLong("locTime",loc.getTime()>0?loc.getTime():System.currentTimeMillis())
             .putBoolean("manualPlace",false);
-        if(far){ resetWeatherState(pr,ed);
-            ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
-        ed.apply();
+        // v4.94: queue/dedupe reset under SHOW_LOCK so a
+        // concurrent flush/enqueue cannot resurrect old-place
+        // alerts after the reset.
+        synchronized(PendingAlerts.SHOW_LOCK){
+            if(far){ resetWeatherState(pr,ed);
+                ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
+            ed.commit();
+        }
         if(far) Outage.journalAdd(ctx,"place","",0,"",
             "location place changed");
         PushReceiver.syncAsync(ctx,true,false); // place change -> server
@@ -1896,9 +1949,11 @@ public class WeatherEngine {
             .putFloat("locAccuracy",-1f)
             .putLong("locTime",System.currentTimeMillis())
             .putBoolean("manualPlace",true);
-        if(far){ resetWeatherState(pr,ed);
-            ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
-        ed.apply();
+        synchronized(PendingAlerts.SHOW_LOCK){
+            if(far){ resetWeatherState(pr,ed);
+                ed.putLong("placeGen",pr.getLong("placeGen",0)+1); }
+            ed.commit();
+        }
         Outage.journalAdd(ctx,"place","",0,"",
             "manual place: "+place);
         PushReceiver.syncAsync(ctx,true,false); // place change -> server
@@ -3212,6 +3267,11 @@ public class WeatherEngine {
               .putInt("uiCode",code).putInt("uiIsDay",effIsDay).apply();
             boolean delivered=true;
             boolean heldStored=false;
+            // Recheck right before notify/store: a far move
+            // during UI build must not buzz old-place alerts.
+            if(!fresh.isEmpty()
+                    &&pr.getLong("placeGen",0)!=placeGen0)
+                return "moved";
             if(!fresh.isEmpty()){
                 StringBuilder body=new StringBuilder();
                 for(Alert a:fresh){ if(body.length()>0)body.append("\n"); body.append(a.text); }
@@ -3257,6 +3317,14 @@ public class WeatherEngine {
             }
             if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
             if(delivered||heldStored){
+              // v4.94: localEventIds RMW under SHOW_LOCK, cap 64
+              synchronized(PendingAlerts.SHOW_LOCK){
+                // Final guard inside the lock the place reset
+                // also takes: a move that landed during
+                // notify must not let old-place baseline/
+                // dedupe commit over the reset state.
+                if(pr.getLong("placeGen",0)!=placeGen0)
+                    return "moved";
                 SharedPreferences.Editor ed=pr.edit();
                 ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
                   .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
@@ -3279,7 +3347,7 @@ public class WeatherEngine {
                     for(Alert a:fresh){
                         String ev=PushReceiver.eventIdFor(a.key,now);
                         localEvents=PushReceiver.eventSetAdd(
-                            localEvents,ev,now,24);
+                            localEvents,ev,now,64);
                         Outage.journalAdd(ctx,"alert",a.key,a.sev,ev,
                             a.text);
                     }
@@ -3287,7 +3355,8 @@ public class WeatherEngine {
                     for(Alert a:fresh) if("route_departure".equals(a.key))
                         ed.putLong("departAlertFor",pr.getLong("routeDepartAt",0));
                 }
-                ed.apply();
+                ed.commit();
+              }
             }
             if(!fresh.isEmpty())
                 return (delivered||heldStored)?"alert":"alert_failed";

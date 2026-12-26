@@ -1407,7 +1407,7 @@ echo "PASS v4.90 moon shrink tap-details present"
 for pat in 'v4.92 overlap lanes' 'visualEndMin' 'subLane' 'subCount' 'expandTouch' 'MultiTouchDelegate' 'v4.92 touch'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.92 calendar: $pat"; exit 1; }
 done
-for pat in 'tombstoneWins' 'mergeCalendar' 'prepareSave' 'eventTombstones' 'v4.92 catch-up' '"occurrence"'; do
+for pat in 'tombstoneWins' 'mergeCalendar' 'prepareSave' 'eventTombstones' 'catch-up fire now' '"occurrence"'; do
   grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.92 bdcal: $pat"; exit 1; }
 done
 for pat in 'cleanTombstones' 'mergeCalendarSets' 'tombstone wins' 'full event fields preserved' 'calendarPersistSent' 'auth before body' 'primaryPlaceId' 'monotonic stage'; do
@@ -1422,5 +1422,111 @@ grep -qF 'occurrence carried by the alarm' android/src/com/asif/abohawa/Calendar
 node --check server-push/worker/src/index.js || { echo "FAIL v4.92 worker syntax"; exit 1; }
 node tests/calendar-merge-test.js || { echo "FAIL v4.92 calendar merge test"; exit 1; }
 echo "PASS v4.92 overlap tombstone touch catch-up present"
+
+# v4.93 phase3: control dedupe set/same-type/refresh,
+# calendar cap, dead-token CAS, watchdog OAuth cache,
+# DirectSound/PendingAlerts double-buzz fixes.
+for pat in 'controlSeenIds' 'controlSuppressPure' 'refreshControlSeen' 'recordControlBuzz' 'tokenDead' 'pendingCompanionType'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.93 push: $pat"; exit 1; }
+done
+for pat in 'controlSuppress' 'cancelNotification' 'recordControlBuzz'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.93 listener: $pat"; exit 1; }
+done
+for pat in 'sameOwnerDuplicatePure' 'duplicate-owner-suppressed'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v4.93 sound: $pat"; exit 1; }
+done
+grep -qF 'flushDuplicatePure' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.93 pending"; exit 1; }
+for pat in 'fcmDeadTokenPure' 'clearDeadSyncToken' 'syncToken' 'tokenDeadHash'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.93 worker: $pat"; exit 1; }
+  grep -qF "$pat" server-push/watchdog/src/index.js || { echo "FAIL v4.93 watchdog: $pat"; exit 1; }
+done
+for pat in 'tickSends < 4' 'subreqUsedInRun() < 24'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.93 calendar cap: $pat"; exit 1; }
+done
+for pat in 'cachedToken' 'getAccessToken' 'dead-token'; do
+  grep -qF "$pat" server-push/watchdog/src/index.js || { echo "FAIL v4.93 watchdog oauth: $pat"; exit 1; }
+done
+if grep -qF 'due.slice(0, 20)' server-push/worker/src/index.js; then echo "FAIL v4.93 calendar 20 back"; exit 1; fi
+for pat in 'fcmDeadToken_' 'deadTokenParked_' 'deadTokenHash'; do
+  grep -qF "$pat" server-push/apps-script-watchdog/Code.gs || { echo "FAIL v4.93 appsscript: $pat"; exit 1; }
+done
+node --check server-push/worker/src/index.js || { echo "FAIL v4.93 worker syntax"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.93 watchdog syntax"; exit 1; }
+node tests/phase3-pure-test.mjs || { echo "FAIL v4.93 phase3 pure"; exit 1; }
+echo "PASS v4.93 phase3 dedupe calendar dead-token oauth present"
+
+# v4.94 phase4: rotation, PendingAlerts lock/queue, server fixes
+for pat in 'nextTriggerPure' 'v4.94 phase4'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/Scheduler.java || { echo "FAIL v4.94 scheduler: $pat"; exit 1; }
+done
+for pat in 'onConfigurationChanged' 'resizeRadar' 'resizePanel' 'stopVolumeSync(); // v4.94'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.94 main rotation: $pat"; exit 1; }
+done
+for pat in 'onConfigurationChanged' 'suppressAutoScrollOnce' 'onSaveInstanceState' 'landscape: sheet taller'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.94 cal rotation: $pat"; exit 1; }
+done
+for pat in 'never flush on the main thread' 'sev3 first' 'recheck dedupe right before notify' 'duplicate arrival' 'prune expired first' 'prefer evicting a server-origin' 'queueNonEmpty'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.94 pending: $pat"; exit 1; }
+done
+grep -qF 'localEventIds RMW under SHOW_LOCK, cap 64' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.94 localEventIds"; exit 1; }
+grep -qF 'queue/dedupe reset under SHOW_LOCK' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.94 reset lock"; exit 1; }
+grep -qF 'excludeKey = occurrence that just fired' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.94 phone reminder occurrence"; exit 1; }
+grep -qF 'synchronized void markShown' android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.94 markShown lock"; exit 1; }
+grep -qF 'burn dedupe only after delivery confirmed' android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.94 receiver mark"; exit 1; }
+grep -qF 'poison guard' android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.94 update poison"; exit 1; }
+grep -qF 'stopped mid-work' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v4.94 netjob gen"; exit 1; }
+grep -qF 'SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED' android/AndroidManifest.xml || { echo "FAIL v4.94 manifest exact alarm"; exit 1; }
+for pat in 'was undefined var: journal always failed' 'choose occurrence by REMINDER time' 'calendar-tick-lock' 'reserve 1 of 4 slots' 'write ledger under BOTH' 'daily pending-test cap' 'CAS claim before wake' 'burn alertedAt only after pending store'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.94 worker: $pat"; exit 1; }
+done
+for pat in 'auth before body (match main worker)' 'dead-token marker only'; do
+  grep -qF "$pat" server-push/watchdog/src/index.js || { echo "FAIL v4.94 watchdog: $pat"; exit 1; }
+done
+if grep -qF '"x-app-secret": header' server-push/worker/src/index.js; then echo "FAIL v4.94 header bug back"; exit 1; fi
+node --check server-push/worker/src/index.js || { echo "FAIL v4.94 worker syntax"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.94 watchdog syntax"; exit 1; }
+echo "PASS v4.94 phase4 rotation pending server present"
+
+# v4.95 phase5: legacy delivered, calendar important/rearm,
+# canonical ids, screen toggles, DirectSound, BdCalendar,
+# WeatherEngine, update mirror, server marker/ack/cache.
+grep -qF 'legacy delivered inheritance fix' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.95 legacy delivered"; exit 1; }
+grep -qF 'if (delivered) ed.putString("serverAlertId", alertId);' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.95 legacy slot"; exit 1; }
+for pat in 'canonicalControlId' 'canonical dedupe id'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.95 control canon: $pat"; exit 1; }
+done
+grep -qF 'canonicalControlId(sbn.getTag())' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.95 listener canon"; exit 1; }
+for pat in 'important markShown only on success' 'normal rearm loop fix' 'rescheduleAll(ctx,eventKey)' 'static boolean notifyImportant'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/CalendarReminderReceiver.java || { echo "FAIL v4.95 cal receiver: $pat"; exit 1; }
+done
+for pat in 'canonicalShownKey' 'quarantine clear on validated save/restore' 'validatedEvents' 'sanitizeServerEvents' 'Capped response read' 'con.disconnect()' 'excludeKey = occurrence that just fired'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/BdCalendar.java || { echo "FAIL v4.95 bdcal: $pat"; exit 1; }
+done
+grep -qF 'screenCheckAllowedPure' android/src/com/asif/abohawa/AlarmReceiver.java || { echo "FAIL v4.95 screen toggles"; exit 1; }
+for pat in 'wakelock pending sev3' 'releaseWakeIfIdleLocked();' 'tone cache atomic' 'alert_tone_drip_v366.wav.tmp' 'f.length()==wav.length'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java || { echo "FAIL v4.95 directsound: $pat"; exit 1; }
+done
+for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
+done
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=216'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
+done
+for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
+  grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.95 worker: $pat"; exit 1; }
+done
+grep -qF 'ack error return 503' server-push/watchdog/src/index.js || { echo "FAIL v4.95 watchdog ack"; exit 1; }
+node --check server-push/worker/src/index.js || { echo "FAIL v4.95 worker syntax"; exit 1; }
+node --check server-push/watchdog/src/index.js || { echo "FAIL v4.95 watchdog syntax"; exit 1; }
+node tests/phase5-pure-test.mjs || { echo "FAIL v4.95 phase5 pure"; exit 1; }
+echo "PASS v4.95 phase5 fixes present"
+
+# v4.96 phase6 final audit sweep
+grep -qF EnqueueResult android/src/com/asif/abohawa/PendingAlerts.java || { echo FAIL-v496-pending; exit 1; }
+grep -qF normalizeControlTs android/src/com/asif/abohawa/PushReceiver.java || { echo FAIL-v496-push; exit 1; }
+grep -qF sanitizeServerEvents android/src/com/asif/abohawa/BdCalendar.java || { echo FAIL-v496-bdcal; exit 1; }
+grep -qF transitionDelivered server-push/watchdog/src/index.js || { echo FAIL-v496-watchdog; exit 1; }
+grep -qF USE_FULL_SCREEN_INTENT android/AndroidManifest.xml || { echo FAIL-v496-manifest; exit 1; }
+echo PASS-v496-phase6
 
 echo ALL_SELFCHECKS_OK

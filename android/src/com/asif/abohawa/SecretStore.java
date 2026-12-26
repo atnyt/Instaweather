@@ -32,11 +32,33 @@ public class SecretStore {
     private static final String TRANSFORMATION =
         "AES/GCM/NoPadding";
 
+    // One regeneration per process for a truly
+    // unrecoverable/invalidated alias: without it every
+    // future save fails forever and the user can never
+    // re-enter a key. Old ciphertext under a dead key is
+    // already unreadable, so nothing recoverable is lost.
+    private static boolean regeneratedOnce = false;
+
     private static SecretKey key() throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(ALIAS)) {
-            return (SecretKey) ks.getKey(ALIAS, null);
+            try {
+                SecretKey k = (SecretKey) ks.getKey(ALIAS, null);
+                if (k == null) throw new java.security
+                    .UnrecoverableKeyException("null key");
+                // Probe: an invalidated key returns from
+                // getKey but fails cipher init.
+                Cipher probe = Cipher.getInstance(TRANSFORMATION);
+                probe.init(Cipher.ENCRYPT_MODE, k);
+                return k;
+            } catch (java.security.UnrecoverableKeyException
+                    | java.security.InvalidKeyException e) {
+                if (regeneratedOnce) throw e;
+                regeneratedOnce = true;
+                ks.deleteEntry(ALIAS);
+                // fall through: generate a fresh alias once
+            }
         }
         KeyGenerator kg = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
@@ -92,9 +114,27 @@ public class SecretStore {
             if (enc != null && enc.length() > 0) {
                 try { return decrypt(enc); }
                 catch (Exception e) {
-                    // Keystore key invalidated etc: keep the
-                    // ciphertext (may recover), report missing
-                    // so the user can re-save in Safe.
+                    // Legacy plaintext fallback: if a plain
+                    // copy also exists, keep working with it
+                    // and re-migrate (the key may have just
+                    // been regenerated above).
+                    String plain = pr.getString(name, "");
+                    if (plain != null && plain.length() > 0) {
+                        try {
+                            pr.edit().putString(name + "_enc",
+                                    encrypt(plain))
+                                .remove(name)
+                                .remove(errorKey(name)).commit();
+                        } catch (Exception e2) {
+                            pr.edit().putString(errorKey(name),
+                                e2.getClass().getSimpleName())
+                                .apply();
+                        }
+                        return plain;
+                    }
+                    // Keep the ciphertext (may recover),
+                    // report missing so the user can
+                    // re-save in Safe.
                     pr.edit().putString(errorKey(name),
                         e.getClass().getSimpleName()).apply();
                     return "";

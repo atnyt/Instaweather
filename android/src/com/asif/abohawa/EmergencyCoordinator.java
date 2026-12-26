@@ -122,15 +122,18 @@ public class EmergencyCoordinator {
         String current=prefs(ctx).getString("emergAlertId","");
         if(owner==null||owner.length()==0) owner=current;
         boolean matches=current.length()==0||owner.equals(current);
-        // Stop/tap ALWAYS stops the sev3 loop, even on owner
-        // mismatch (stale notification, owner changed): the
-        // user pressing Stop must never leave a loop running.
+        // Only a matching owner stops the loop: a stale Stop
+        // from an older notification must not silence a
+        // newer emergency's loop (or a test/manual loop).
+        // A missing owner defaults to the current emergency
+        // above, so a generic Stop/tap still works.
         boolean stopped=false;
-        try { stopped=DirectSound.stopSev3Loop();
-            if(!stopped&&matches) stopped=DirectSound.stopIfOwner(owner);
-        } catch (Exception ignored) {}
+        if(matches){
+            try { stopped=DirectSound.stopIfOwner(owner); }
+            catch (Exception ignored) {}
+        }
         // Only a matching owner marks the current emergency
-        // acked; a stale Stop silences sound without acking a
+        // acked; a stale Stop neither silences nor acks a
         // newer emergency's monitoring window.
         if(!matches) return stopped;
         try {
@@ -144,7 +147,7 @@ public class EmergencyCoordinator {
     // Listener heartbeat watchdog: sound deadline par hole
     // purono generation-er loop songe songe bondho (process
     // freeze hoye pore jagleo).
-    public static void checkSoundDeadline(Context ctx) {
+    public static synchronized void checkSoundDeadline(Context ctx) { // v4.94 phase4 lock
         try {
             long until = soundUntil(ctx);
             if (until > 0 && System.currentTimeMillis() > until
@@ -154,7 +157,8 @@ public class EmergencyCoordinator {
                     && deadlineAppliesPure(
                         DirectSound.currentOwner(),
                         prefs(ctx).getString("emergAlertId", ""))) {
-                DirectSound.stopSev3Loop();
+                DirectSound.stopIfOwner(
+                    prefs(ctx).getString("emergAlertId", ""));
                 prefs(ctx).edit()
                     .putBoolean("emergAcked", true)
                     .putString("emergAckHow", "deadline").apply();
@@ -198,8 +202,10 @@ public class EmergencyCoordinator {
                 // Stop the test sound too: clearing only the
                 // window left the sev3 loop playing.
                 try {
-                    if (!DirectSound.stopIfOwner(testId))
-                        DirectSound.stopSev3Loop();
+                    // Only the test's own loop: falling back to
+                    // stopSev3Loop could silence a real
+                    // emergency that took over meanwhile.
+                    DirectSound.stopIfOwner(testId);
                 } catch (Exception ignored) {}
                 pr.edit().putLong("emergWindowUntil", 0)
                     .putLong("emergSoundUntil", 0)

@@ -251,7 +251,11 @@ async function resolveEventId(scope, keys, sev, now) {
     // suppression is the safer error than a double buzz).
     let acked = false;
     try {
-      acked = !!(await cacheGet("ackledger/" + prev.eventId));
+      const led = await cacheGet("ackledger/" + prev.eventId);
+      // v4.94: only shown/stopped counts as acked; a mere
+      // "received" must not mint a fresh eventId (double buzz)
+      acked = !!(led && (led.stage === "shown" ||
+        led.stage === "stopped" || !led.stage));
       if (!acked && await pendingInit().catch(() => false)) {
         bumpSubreq();
         const row = await ENV.DB.prepare(
@@ -336,7 +340,13 @@ let ENV = null;
 // source fetches, BMD items, repushes) before the cap, deferring it
 // to the next minute via persisted state. The main weather call and
 // alert push are never budget-blocked.
-const SUBREQ_OPTIONAL_BUDGET = 38;
+// Lowered 38 -> 30: reserve the mandatory tail (dedupe reads,
+// pending store, dual-track push, delivery ledger, baseline/
+// dedupe writes, lastrun) inside the ~50 subrequest cap.
+// optionalBudgetOk(reserve) also charges the caller's own
+// expected spend, so parallel/expensive optional work cannot
+// all pass the gate at the same count and overshoot together.
+const SUBREQ_OPTIONAL_BUDGET = 30;
 // Isolate-global race fix: one isolate serves concurrent
 // scheduled/fetch/DO invocations interleaved at every await, so
 // a shared counter that each invocation RESETS (the old code)
@@ -355,8 +365,9 @@ function bumpSubreq(n) { subreqUsed += (n || 1); }
 function subreqUsedInRun() {
   return Math.max(0, subreqUsed - scheduledStart);
 }
-function optionalBudgetOk() {
-  return subreqUsedInRun() < SUBREQ_OPTIONAL_BUDGET;
+function optionalBudgetOk(reserve) {
+  return subreqUsedInRun() + (reserve || 0) <
+    SUBREQ_OPTIONAL_BUDGET;
 }
 export default {
   async scheduled(event, env, ctx) {
@@ -472,7 +483,7 @@ export default {
         if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
           return json({ ok: false, error: "forbidden" }, 403);
         const sync = await cacheGet("sync");
-        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        const token = syncToken(env, sync);
         if (!token) return json({ ok: false, error: "no device token" }, 500);
         const place = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
         const now = Date.now(), code = 95, temp = 17;
@@ -502,7 +513,7 @@ export default {
         if (!env.TEST_SECRET || !safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET))
           return json({ ok: false, error: "forbidden" }, 403);
         const sync = await cacheGet("sync");
-        const token = (sync && sync.token) || env.DEVICE_TOKEN;
+        const token = syncToken(env, sync);
         if (!token) return json({ ok: false, error: "no device token" }, 500);
         const r = url.pathname === "/test"
           ? await sendPush(env, token, {
@@ -555,10 +566,18 @@ async function cacheGetRO(name) {
     return r ? await r.json() : null;
   } catch { return null; }
 }
+async function cacheOnlyGetRO(name) {
+  try {
+    bumpSubreq();
+    const r = await caches.default.match(cacheKey(name));
+    return r ? await r.json() : null;
+  } catch { return null; }
+}
 // Batched read-only kv fetch: one D1 SELECT for many keys instead
 // of one subrequest per key. Cache fallback per missing key.
 async function cacheGetManyRO(names) {
   const out = {};
+  if (!names || !names.length) return out;
   if (ENV && ENV.DB) {
     try {
       bumpSubreq();
@@ -568,6 +587,17 @@ async function cacheGetManyRO(names) {
         .bind(...names).all();
       for (const row of (r && r.results) || [])
         if (row.exp > Date.now()) { try { out[row.k] = JSON.parse(row.v); } catch {} }
+      // v4.95 cacheGetMany fallback: keys D1 did not return
+      // (absent / expired / corrupt JSON) fall back to the
+      // Cache copy per missing key, as the comment always
+      // promised. The old early return skipped it, so a
+      // legacy Cache-only record read as missing here
+      // while cacheGetRO found it.
+      for (const n of names)
+        if (!(n in out)) {
+          const v = await cacheOnlyGetRO(n);
+          if (v != null) out[n] = v;
+        }
       return out;
     } catch {}
   }
@@ -575,11 +605,19 @@ async function cacheGetManyRO(names) {
   return out;
 }
 async function health(req, env) {
-  // One batched D1 read for all health keys (Bug5).
-  const rows = await cacheGetManyRO(
-    ["lastrun", "heartbeat", "bmdcap", "delivery-recent",
-     "handover", "sync", "calibration", "calendar-error",
-     "lastrun-error"]).catch(() => ({}));
+  // Auth first (secret compare, no I/O): the public shape is
+  // only ok/down/heartbeatAgeSec/lastRunAgeSec (all the app's
+  // ServerWatch reads), so a public probe must not even READ
+  // the detail keys. Authed detail keeps one batched D1 read.
+  const authed = (env.TEST_SECRET &&
+      safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
+    (req.headers.get("x-app-secret") &&
+      await deviceAuthed(req, env).catch(() => false));
+  const rows = await cacheGetManyRO(authed
+    ? ["lastrun", "heartbeat", "bmdcap", "delivery-recent",
+       "handover", "sync", "calibration", "calendar-error",
+       "lastrun-error"]
+    : ["lastrun", "heartbeat"]).catch(() => ({}));
   const last = rows.lastrun || null, hb = rows.heartbeat || null;
   // Age is truthful, never clamped to 0: a future timestamp gives
   // a negative age. Present-but-unparseable, or >60s in the
@@ -606,10 +644,6 @@ async function health(req, env) {
   // Public shape is deliberately minimal: ages only (the app's
   // ServerWatch needs them to tell down from unknown). Everything
   // else — sources, BMD, delivery, quota — is detail behind auth.
-  const authed = (env.TEST_SECRET &&
-      safeEq(req.headers.get("x-test-secret") || "", env.TEST_SECRET)) ||
-    (req.headers.get("x-app-secret") &&
-      await deviceAuthed(req, env).catch(() => false));
   if (!authed)
     return json({ ok: !down, down, heartbeatAgeSec, lastRunAgeSec });
   const bmd = rows.bmdcap || null;
@@ -822,6 +856,113 @@ async function casKv(name, mutator, ttlSec) {
   });
 }
 
+// ---------------- dead FCM token (v4.93) ----------------
+// FCM UNREGISTERED (404) means this token will never
+// deliver again. SENDER_ID_MISMATCH is NOT dead: the token
+// belongs to another sender/project (config error), so
+// clearing it would destroy a live token for a fixable
+// secret/project mistake. The old code kept it in
+// sync and every repush/calendar/control retry re-sent to
+// it for hours. Now: parse the dead result, CAS-clear the
+// sync token ONLY if it still equals the dead one (a
+// rotated token is never cleared), remember its hash so
+// neither the DEVICE_TOKEN fallback nor a stale app /sync
+// resurrects it, and let callers stop retrying. A different
+// token from /sync clears the marker.
+function tokenHashPure(token) {
+  // Two independent 64-bit FNV-1a hashes (identity compare
+  // only, not a security hash): collision is negligible.
+  let h1 = 1469598103934665603n, h2 = 1099511628211n;
+  const t = String(token || "");
+  for (let i = 0; i < t.length; i++) {
+    const c = BigInt(t.charCodeAt(i));
+    h1 = ((h1 ^ c) * 1099511628211n) & 0xffffffffffffffffn;
+    h2 = ((h2 ^ (c + 0x9e37n)) * 1469598103934665603n)
+      & 0xffffffffffffffffn;
+  }
+  return h1.toString(16) + "-" + h2.toString(16) + "-" + t.length;
+}
+function fcmDeadTokenPure(status, bodyText) {
+  if (status !== 404 && status !== 403 && status !== 400)
+    return false;
+  let d = null;
+  try { d = JSON.parse(bodyText || ""); } catch { return false; }
+  const err = d && d.error;
+  if (!err) return false;
+  const codes = [err.status];
+  if (Array.isArray(err.details))
+    for (const x of err.details) if (x) codes.push(x.errorCode);
+  if (codes.includes("UNREGISTERED")) return true;
+  // INVALID_ARGUMENT is dead only when FCM names the token;
+  // a payload bug must never clear a live token.
+  const msg = String(err.message || "");
+  return codes.includes("INVALID_ARGUMENT") &&
+    /registration token/i.test(msg) &&
+    /(not a valid|invalid|unregistered)/i.test(msg);
+}
+// The one token-selection rule everywhere: synced token
+// first, DEVICE_TOKEN fallback only when it is not the
+// known-dead token.
+// v4.95 watchdog marker lat/lon crash: the watchdog's
+// dead-token marker record ({token:null, tokenDeadHash,
+// tokenDeadOnly, at}) deliberately carries NO lat/lon, so
+// it can never override the real place. Every reader must
+// therefore treat a sync without valid coordinates as
+// "no synced place" and use the env/default place, never
+// crash on undefined.toFixed or fetch lat=undefined.
+function syncLatLonPure(sync, envLat, envLon) {
+  const la = sync ? num(sync.lat) : null;
+  const lo = sync ? num(sync.lon) : null;
+  if (validLatLon(la, lo)) return { lat: la, lon: lo, synced: true };
+  const dLa = num(envLat), dLo = num(envLon);
+  return { lat: validLatLon(dLa, dLo) ? dLa : DEFAULT_LAT,
+    lon: validLatLon(dLa, dLo) ? dLo : DEFAULT_LON, synced: false };
+}
+function syncToken(env, sync) {
+  if (sync && sync.token) return sync.token;
+  const fb = env && env.DEVICE_TOKEN;
+  if (!fb) return null;
+  if (sync && sync.tokenDeadHash &&
+      tokenHashPure(fb) === sync.tokenDeadHash) return null;
+  return fb;
+}
+async function clearDeadSyncToken(env, deadToken) {
+  if (!deadToken) return false;
+  if (env) ENV = env;
+  const hash = tokenHashPure(deadToken);
+  const now = Date.now();
+  try {
+    const r = await casKv("sync", cur => {
+      if (!cur) {
+        // DEVICE_TOKEN-only deployment: create the marker
+        // record with the same defaults a missing sync
+        // would have used, so readers never see a
+        // half-shaped sync.
+        return { value: {
+          lat: num(env && env.LAT) ?? DEFAULT_LAT,
+          lon: num(env && env.LON) ?? DEFAULT_LON,
+          name: (env && env.PLACE_NAME) || DEFAULT_NAME,
+          token: null, tokenDeadAt: now, tokenDeadHash: hash,
+          route: null, departure: 0, places: [],
+          locationOff: false, syncVersion: null, at: now },
+          result: true };
+      }
+      // Sync token already null (cleared/tokenless sync) but
+      // the dead token came from the DEVICE_TOKEN fallback:
+      // still write the hash marker, or syncToken() keeps
+      // resurrecting the dead fallback on every send.
+      if (!cur.token)
+        return { value: { ...cur, token: null,
+          tokenDeadAt: now, tokenDeadHash: hash }, result: true };
+      if (cur.token !== deadToken)
+        return { abort: true, result: false }; // rotated: keep
+      return { value: { ...cur, token: null,
+        tokenDeadAt: now, tokenDeadHash: hash }, result: true };
+    }, 30 * 24 * 3600);
+    return !!(r && r.result);
+  } catch { return false; }
+}
+
 // ---------------- control push (server_down / server_ok) ----------------
 // Data-only: sendPush is called WITHOUT title, so no notification
 // payload is attached; title/body travel in data for the app to
@@ -939,7 +1080,7 @@ async function alertControl(req, env, down) {
   if (body.type && body.type !== type)
     return json({ ok: false, error: "type mismatch" }, 400);
   const sync = await cacheGet("sync");
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const token = syncToken(env, sync);
   if (!token) return json({ ok: false, error: "no device token" }, 500);
   const givenId = typeof body.controlId === "string" &&
     /^[A-Za-z0-9-]{1,128}$/.test(body.controlId) ? body.controlId : null;
@@ -994,7 +1135,21 @@ async function alertControl(req, env, down) {
       intendedWrite = true;
       return control;
     }
-    control = { ...newControl(down, false), lastAttemptAt: now };
+    // Creation cap per type/window: a flapping caller must
+    // not mint unlimited fresh controls (each overwrites the
+    // last, resetting ack/resend state). Same-type unacked
+    // control <10 min old: capped (resend path covers it).
+    // History rides in the record (creates[]), max 4/type/hour.
+    const creates = (cur && Array.isArray(cur.creates)
+      ? cur.creates : []).filter(c => c &&
+        now - (c.ts || 0) < 3600 * 1000);
+    if ((cur && cur.type === type && !cur.ackedAt && cur.ts &&
+          now - cur.ts < 10 * 60 * 1000) ||
+        creates.filter(c => c.type === type).length >= 4) {
+      cappedControl = true; control = cur; return null;
+    }
+    control = { ...newControl(down, false), lastAttemptAt: now,
+      creates: [...creates, { type, ts: now }] };
     if (hoEpoch != null) control.epoch = hoEpoch;
     if (givenId) control.controlId = givenId;
     if (givenTs) control.ts = givenTs;
@@ -1274,7 +1429,7 @@ async function maybeRepushPending(env, maxSends) {
   const rows = await pendingRows().catch(() => []);
   if (!rows.length) return { repushed: 0 };
   const sync = await cacheGet("sync").catch(() => null);
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const token = syncToken(env, sync);
   if (!token) return { repushed: 0 };
   let n = 0;
   const cap = maxSends || 3;
@@ -1297,7 +1452,11 @@ async function maybeRepushPending(env, maxSends) {
     const stage = repushStage(row.sev, age);
     const done = row.repushCount || 0;
     if (!stage || done >= stage) continue;
-    if (row.lastPushAt && now - row.lastPushAt < 90*1000) continue;
+    // Failed-repush spacing backs off by stage already done
+    // (90s, 180s, 270s): a failing FCM path is not retried
+    // at the flat 90s floor for the row's whole life.
+    if (row.lastPushAt &&
+        now - row.lastPushAt < 90*1000 * (done + 1)) continue;
     if (!(await pendingClaimRepush(row.alertId, done, stage, now)
         .catch(() => false))) continue;
     n++; // attempt counts toward the per-invocation cap
@@ -1317,6 +1476,10 @@ async function maybeRepushPending(env, maxSends) {
       repush: stage }).catch(() => {});
     if (!r.ok) await pendingUnclaimRepush(row.alertId, stage, done)
       .catch(() => {});
+    // v4.93 dead token: stop this run at once (token is
+    // CAS-cleared; unclaimed rows repush after a new token
+    // syncs instead of storming the dead one every minute).
+    if (r.deadToken) break;
   }
   return { repushed: n, deferred: ordered.length - n };
 }
@@ -1382,6 +1545,17 @@ async function pendingTest(req, env) {
   if (!(await deviceAuthed(req, env)))
     return json({ ok: false, error: "forbidden" }, 403);
   const now = Date.now();
+  // v4.94 daily cap: authenticated loop must not evict real
+  // pending alerts from the store.
+  const dayKey = "pending-test-day/" +
+    new Date(now + 6 * 3600000).toISOString().slice(0, 10);
+  const capRec = await casKv(dayKey, cur => {
+    const n = (cur && cur.n) || 0;
+    if (n >= 20) return { abort: true, result: false };
+    return { value: { n: n + 1 }, result: true };
+  }, 2 * 86400).catch(() => null);
+  if (!capRec || !capRec.result)
+    return json({ ok: false, error: "daily pending-test cap" }, 429);
   const alertId = "pending-test-" + now.toString(36);
   await pendingStore({ alertId, eventId: alertId, key: "pending_test",
     keys: ["pending_test"], sev: 2,
@@ -1409,19 +1583,25 @@ async function pendingTestDelayed(req, env) {
 async function materializeDelayedPending() {
   const d = await cacheGet("pending-delayed").catch(() => null);
   if (!d || !d.alertId || !d.dueAt || d.dueAt > Date.now()) return false;
+  // v4.94 CAS claim before wake: cron/DO/pending-list racing
+  // must materialize+push exactly once.
+  const claim = await casKv("pending-delayed", cur =>
+    cur && cur.alertId === d.alertId && cur.dueAt === d.dueAt
+      ? { value: { alertId: "", dueAt: 0 }, result: true }
+      : { abort: true, result: false }, 3600).catch(() => null);
+  if (!claim || !claim.result) return false;
   await pendingStore({ alertId: d.alertId, eventId: d.alertId,
     key: "pending_delayed_test", keys: ["pending_delayed_test"], sev: 2,
     title: "Delayed pending test",
     body: "This pending alert was created on the server while your screen was locked. Screen on/unlock flush works.",
     createdAt: d.dueAt });
-  await cachePut("pending-delayed", { alertId: "", dueAt: 0 }, 60);
   // v3.64 delayed silent wake: data-only push (no notification
   // payload, no sound) so the app prefetches the pending alert
   // into its local queue while locked, sev1/2 held for the
   // screen-on instant. Same as real-alert FCM pre-delivery.
   try {
     const sync = await cacheGet("sync");
-    const token = (sync && sync.token) || (ENV && ENV.DEVICE_TOKEN);
+    const token = syncToken(ENV, sync);
     if (ENV && token) await sendPush(ENV, token, {
       data: { type: "pending_wake", alertId: d.alertId,
         eventId: d.alertId, ts: String(Date.now()) }, ttlSec: 3600 });
@@ -1539,7 +1719,7 @@ async function materializePushTest(env) {
         || (rec.nextTryAt && rec.nextTryAt > Date.now()))
       continue;
     const sync0 = await cacheGet("sync").catch(() => null);
-    if (!((sync0 && sync0.token) || (env && env.DEVICE_TOKEN)))
+    if (!syncToken(env, sync0))
       continue; // no token: do not burn attempts
     const claim = { ...rec, status: "sending",
       attempts: (rec.attempts || 0) + 1, claimAt: Date.now() };
@@ -1550,7 +1730,7 @@ async function materializePushTest(env) {
     try { await cachePut("push-tests", list, 86400, true); }
     catch { return false; }
     const sync = await cacheGet("sync").catch(() => null);
-    const token = (sync && sync.token) || (env && env.DEVICE_TOKEN);
+    const token = syncToken(env, sync);
     const sentAt = Date.now();
     const title = "Server push test (" + rec.delayMin + " min)";
     const body = "TEST only. Delayed server push arrived. " +
@@ -1624,22 +1804,45 @@ async function ack(req, env) {
     const ackId = body.alertId || body.eventId;
     // v4.92 monotonic stage: a late "received" must not erase
     // an earlier "shown".
-    await casKv("ackledger/" + ackId, cur => {
-      const rank = { received: 1, sound: 2, stopped: 3, shown: 4 };
-      if (cur && (rank[cur.stage] || 0) >= (rank[stage] || 0))
-        return { abort: true, result: cur.stage };
-      return { value: { stage, at: Date.now() }, result: stage };
-    }, 7 * 24 * 3600).catch(() => {});
-    await deliveryAck(ackId, stage,
-      typeof body.ts === "number" ? body.ts : null).catch(() => {});
+    // v4.94: write ledger under BOTH alertId and eventId;
+    // app acks by alertId, resolveEventId reads by eventId.
+    // v4.95 ack error return 503: a persist failure is
+    // never reported as acked (the app/sender must retry
+    // or keep the pending copy), while a genuinely absent
+    // pending row still acks ok below.
+    let ackError = false;
+    for (const lid of [body.alertId, body.eventId]) {
+      if (typeof lid !== "string" || !lid || lid.length > 200)
+        continue;
+      const lr = await casKv("ackledger/" + lid, cur => {
+        const rank = { received: 1, sound: 2, stopped: 3, shown: 4 };
+        if (cur && (rank[cur.stage] || 0) >= (rank[stage] || 0))
+          return { abort: true, result: cur.stage };
+        return { value: { stage, at: Date.now() }, result: stage };
+      }, 7 * 24 * 3600).catch(() => null);
+      if (!lr || lr.conflict) ackError = true;
+    }
+    const dAck = await deliveryAck(ackId, stage,
+      typeof body.ts === "number" ? body.ts : null)
+      .then(() => true).catch(() => false);
+    if (!dAck) ackError = true;
     let removed = false;
     if (stage !== "received") {
-      if (body.alertId)
-        removed = await pendingAck(body.alertId).catch(() => false);
-      if (body.eventId)
-        removed = (await pendingAckByEvent(body.eventId)
-          .catch(() => 0)) > 0 || removed;
+      if (body.alertId) {
+        const r1 = await pendingAck(body.alertId)
+          .then(v => ({ v })).catch(() => null);
+        if (!r1) ackError = true; else removed = r1.v;
+      }
+      if (body.eventId) {
+        const r2 = await pendingAckByEvent(body.eventId)
+          .then(v => ({ v })).catch(() => null);
+        if (!r2) ackError = true;
+        else removed = r2.v > 0 || removed;
+      }
     }
+    if (ackError)
+      return json({ ok: false, acked: false,
+        error: "ack persist failed, retry" }, 503);
     return json({ ok: true, acked: removed,
       alertId: body.alertId || null, eventId: body.eventId || null,
       stage });
@@ -1650,7 +1853,8 @@ async function ack(req, env) {
       (type !== "server_down" && type !== "server_ok"))
     return json({ ok: false, error: "bad control" }, 400);
   let acked = false, ackWriteNeeded = false;
-  const { value, changed } = await updateControl(cur => {
+  const { value, changed, error, conflict } =
+    await updateControl(cur => {
     acked = false; ackWriteNeeded = false;
     if (!cur || cur.controlId !== controlId || cur.type !== type) return null;
     acked = true;
@@ -1658,6 +1862,12 @@ async function ack(req, env) {
     ackWriteNeeded = true;
     return { ...cur, ackedAt: Date.now() };
   });
+  // v4.95 ack error return 503: a DB read/write error or
+  // lost CAS race is NOT an unknown control; reporting
+  // ignored/200 lost the ack and burned resends.
+  if (error || conflict)
+    return json({ ok: false, acked: false,
+      error: "ack persist failed, retry" }, 503);
   if (!acked) return json({ ok: true, acked: false, ignored: true });
   if (ackWriteNeeded && !changed)
     return json({ ok: false, acked: false,
@@ -1685,6 +1895,10 @@ async function maybeResendControl(env) {
   const matches = cur.type === "server_down" ? weatherStale
     : cur.type === "server_ok" && !weatherStale;
   if (!matches) return { resent: false };
+  // v4.93: no live token (dead one CAS-cleared) = no claim
+  // burn every minute; check before claiming.
+  const syncPre = await cacheGet("sync").catch(() => null);
+  if (!syncToken(env, syncPre)) return { resent: false };
   // Atomic claim: only one of main/watchdog resends this control.
   let claimed = null;
   const { changed } = await updateControl(c => {
@@ -1698,8 +1912,7 @@ async function maybeResendControl(env) {
     return claimed;
   });
   if (!changed || !claimed) return { resent: false };
-  const sync = await cacheGet("sync");
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const token = syncToken(env, syncPre);
   if (!token) return { resent: false };
   const r = await sendControlPush(env, token, claimed);
   const recorded = r.ok
@@ -1822,8 +2035,20 @@ async function sync(req, env) {
       if (!validLatLon(lat, lon))
         return { abort: true, result: { ok: false,
           error: "bad lat/lon" } };
-      const token = typeof body.token === "string"
-        ? body.token : (prev.token || env.DEVICE_TOKEN);
+      let token = typeof body.token === "string" && body.token
+        ? body.token : (prev.token || syncToken(env, prev));
+      // v4.93 stale sync token: the known-dead token is
+      // never resurrected by /sync; the response tells the
+      // app to re-register. A different token clears this.
+      // v4.95 tokenless sync preserve dead marker: a sync
+      // with no token (or the dead one) keeps the marker
+      // in the rebuilt record. The old code dropped it
+      // whenever the resulting token was null, so the
+      // DEVICE_TOKEN fallback resurrected the dead token
+      // on the very next send.
+      const tokenDead = !!(prev.tokenDeadHash &&
+        (!token || tokenHashPure(token) === prev.tokenDeadHash));
+      if (tokenDead) token = null;
       const route = routeGiven ? routeGivenValue
         : (prev.route || null);
       let departure = departureGiven !== null ? departureGiven
@@ -1838,12 +2063,15 @@ async function sync(req, env) {
         JSON.stringify(route) && (prev.departure || 0) === departure;
       const record = { lat, lon, name, token, route, departure,
         places, locationOff,
+        ...(tokenDead ? { tokenDeadAt: prev.tokenDeadAt || now,
+          tokenDeadHash: prev.tokenDeadHash } : {}),
         routeSetAt: route
           ? (routeSame && prev.routeSetAt ? prev.routeSetAt : now) : 0,
         syncVersion: syncVersion != null ? syncVersion
           : (prev.syncVersion ?? null),
         at: now };
-      return { value: record, result: { ok: true, record } };
+      return { value: record,
+        result: { ok: true, record, tokenDead } };
     }, 30 * 24 * 3600);
   } catch {
     return json({ ok: false, accepted: false,
@@ -1891,7 +2119,7 @@ async function sync(req, env) {
         const hr = await handover(new Request(
           "https://instaweather.invalid/handover",
           { method: "POST",
-            headers: { "x-app-secret": header },
+            headers: { "x-app-secret": req.headers.get("x-app-secret") || "" }, // v4.94 was undefined var: journal always failed
             body: JSON.stringify({ ...body, epoch: jEpoch }) }), env);
         const hj = await hr.json().catch(() => null);
         if (hj && hj.ok && hj.accepted === true)
@@ -1905,6 +2133,7 @@ async function sync(req, env) {
     }
   }
   return json({ ok: true, accepted: true,
+    tokenDead: !!(saved.result && saved.result.tokenDead),
     syncVersion: rec.syncVersion ?? null,
     journalAckEpoch, journalAck: journalAckEpoch != null,
     journalError,
@@ -1983,8 +2212,8 @@ async function handover(req, env) {
   }
   const sync = await cacheGet("sync").catch(() => null);
   const places = sync && Array.isArray(sync.places) ? sync.places : [];
-  const primaryLoc = sync ? locKeyOf(sync.lat, sync.lon)
-    : locKeyOf(num(env.LAT) ?? DEFAULT_LAT, num(env.LON) ?? DEFAULT_LON);
+  const _pll = syncLatLonPure(sync, env.LAT, env.LON);
+  const primaryLoc = locKeyOf(_pll.lat, _pll.lon);
   const primaryName = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
   // v4.92: primary pending rows carry this placeId; journal
   // entries for the primary place must resolve to it or their
@@ -2183,10 +2412,10 @@ async function handover(req, env) {
 async function runCheck(env, fast) {
   const now = Date.now();
   const sync = await cacheGet("sync");
-  const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
-  const lon = sync ? sync.lon : (num(env.LON) ?? DEFAULT_LON);
+  const _ll = syncLatLonPure(sync, env.LAT, env.LON);
+  const lat = _ll.lat, lon = _ll.lon;
   const place = (sync && sync.name) || env.PLACE_NAME || DEFAULT_NAME;
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const token = syncToken(env, sync);
   const locKey = lat.toFixed(3) + "," + lon.toFixed(3);
   const places = sync && Array.isArray(sync.places) ? sync.places : [];
   const primaryPlace = places.find(p =>
@@ -2232,7 +2461,8 @@ async function runCheck(env, fast) {
   // route calls count themselves in fetchAqi/routeAlerts.
   const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
   const blendModels = fast || omUsed >= QUOTA.openmeteo.cap ? null
-    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD || subreqUsedInRun() > 25
+    : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD ||
+        !optionalBudgetOk(9)
       ? MODELS.slice(0, 3) : MODELS;
   if (blendModels && blendModels.length < MODELS.length)
     sources.blendLightened = blendModels.length;
@@ -2280,9 +2510,11 @@ async function runCheck(env, fast) {
   if (!main) {
     // Primary source down: still light-check the other dual
     // place (its own Open-Meteo call may answer) before giving up.
-    const secKeys = fast ? []
+    const secKeys = fast || !optionalBudgetOk(8) ? []
       : await secondaryPlaceChecks(env, sync, token, now, sources,
           locKey).catch(() => []);
+    if (!fast && !optionalBudgetOk(8))
+      sources.secondary = "skipped-budget";
     await saveLastRun(now, sources, secKeys);
     return false;
   }
@@ -2395,16 +2627,30 @@ async function runCheck(env, fast) {
   if (sync && sync.route && !routeExpired(sync, now) &&
       (!fast || (sync.departure > now &&
         sync.departure - now <= 3 * 3600 * 1000))) {
-    const ra = await routeAlerts(sync, now, prevRaw).catch(() => []);
-    alerts.push(...ra);
+    // Budget gate (route = up to 2 points x ledger+fetch):
+    // defer to the next check rather than starve the
+    // mandatory alert tail; dedupe is not burned.
+    if (optionalBudgetOk(4)) {
+      const ra = await routeAlerts(sync, now, prevRaw).catch(() => []);
+      alerts.push(...ra);
+    } else sources.route = "skipped-budget";
   }
 
   // Real lightning within 15 km (Xweather, risk-gated, capped).
   if (env.XWEATHER_CLIENT_ID && env.XWEATHER_CLIENT_SECRET) {
     const risk = lightningRiskLevel(code, thunderNext, nowRaining,
       rainProbNext, minutelyProbNext, gustNext);
-    const la = await lightningAlert(env, lat, lon, risk, now).catch(() => null);
-    sources.xweather = risk > 0 ? (la ? "alert" : "polled/none") : "gated";
+    // Budget gate: lightningAlert spends ~10 ops (status/day/
+    // ledger claims + fetch). Emergency risk keeps a lower
+    // reserve; routine risk defers to the next check.
+    const la = risk > 0 && !optionalBudgetOk(risk >= 2 ? 2 : 6)
+      ? null
+      : await lightningAlert(env, lat, lon, risk, now).catch(() => null);
+    sources.xweather = risk > 0
+      ? (la ? "alert"
+        : !optionalBudgetOk(risk >= 2 ? 2 : 6)
+          ? "skipped-budget" : "polled/none")
+      : "gated";
     if (la) alerts.push(la);
   }
 
@@ -2524,7 +2770,8 @@ async function runCheck(env, fast) {
         .catch(() => {});
     } else {
       // No token yet: still pending, app open after sync flushes.
-      delivered = true;
+      // delivered stays false: burn below needs keptPending.
+      delivered = false;
       sources.push = "pending-no-token";
       await recordDelivery(alertId, { eventId, keys, place: bundlePlace,
         placeId: bundlePlaceId, key: keys[0], sev: maxSev,
@@ -2537,9 +2784,13 @@ async function runCheck(env, fast) {
   // failed push does not burn the alert. Batched with the riskmode
   // write into one D1 batch (Bug5).
   const endWrites = [];
-  // Pending row evicted itself (cap): no flush guarantee, so
-  // do not burn baseline/dedupe even if FCM accepted.
-  if (delivered && keptPending) {
+  // Burn baseline/dedupe when EITHER guarantee holds: the
+  // pending row is kept (app-open flush + repush cover a
+  // failed push) OR FCM accepted (push in flight even if
+  // the pending row evicted itself at cap). Requiring both
+  // re-fired the same alert next check in either case.
+  // Both failed = do not burn, retry next check.
+  if (delivered || keptPending) {
     endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: fresh.some(a => a.key === "route_departure")
@@ -2581,9 +2832,11 @@ async function runCheck(env, fast) {
   // reported below; snapshot and restore the primary entry.
   const primaryAqiTier = { age: tierAgeMin.aqi,
     status: tierStatus.aqi, error: tierErrors.aqi };
-  const secKeys = fast ? []
+  const secKeys = fast || !optionalBudgetOk(8) ? []
     : await secondaryPlaceChecks(env, sync, token, now, sources,
         locKey).catch(() => []);
+  if (!fast && !optionalBudgetOk(8))
+    sources.secondary = "skipped-budget";
   if (!fast) {
     if (primaryAqiTier.age === undefined) delete tierAgeMin.aqi;
     else tierAgeMin.aqi = primaryAqiTier.age;
@@ -2591,12 +2844,16 @@ async function runCheck(env, fast) {
     else tierStatus.aqi = primaryAqiTier.status;
     if (primaryAqiTier.error === undefined) delete tierErrors.aqi;
     else tierErrors.aqi = primaryAqiTier.error;
-    const wn = await weatherNextShadow(lat, lon, locKey, sources)
-      .catch(() => null);
-    await calibrationLog(now, { temp, code, precip, rainProbNext,
-      rainProb1h, tempIn3h, fogNow, fogTaf, blend, wn,
-      freshKeys: fresh.map(a => a.key),
-      sources }).catch(() => {});
+    // Logging-only tail (shadow + calibration): budget-gated
+    // so it can never compete with lastrun/next-minute work.
+    if (optionalBudgetOk(4)) {
+      const wn = await weatherNextShadow(lat, lon, locKey, sources)
+        .catch(() => null);
+      await calibrationLog(now, { temp, code, precip, rainProbNext,
+        rainProb1h, tempIn3h, fogNow, fogTaf, blend, wn,
+        freshKeys: fresh.map(a => a.key),
+        sources }).catch(() => {});
+    } else sources.calibration = "skipped-budget";
     sources.sourceAgesMin = { ...tierAgeMin };
   }
   sources.subreqUsed = subreqUsedInRun();
@@ -2749,12 +3006,13 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
         sentAt: Date.now(), fcmOk: delivered }).catch(() => {});
     } else {
+      delivered = false; // burn needs keptPending (as primary)
       await recordDelivery(alertId, { eventId, keys, place: p.name,
         placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
         sentAt: null, fcmOk: false, noToken: true }).catch(() => {});
     }
   }
-  if (delivered && keptPending) {
+  if (delivered || keptPending) {
     const writes = [["baseline/" + loc, {
       temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
       departAlertFor: prevRaw ? prevRaw.departAlertFor || 0 : 0,
@@ -2788,13 +3046,18 @@ async function noteMainSource(env, ok, token, place, now) {
         `Server weather checks are normal.\n${place}`;
       const eventId = makeEventId("source@" + slugId(place, "primary"),
         ["source_ok"], 1, now);
-      await pendingStore({ alertId, eventId, key: "source_ok",
-        keys: ["source_ok"], place, placeId: slugId(place, "primary"),
+      const storedOk = await pendingStore({ alertId, eventId,
+        key: "source_ok", keys: ["source_ok"], place,
+        placeId: slugId(place, "primary"),
         title, body, sev: 1, createdAt: now, lastPushAt: now })
-        .catch(() => {});
-      if (st.alertId) await pendingAck(st.alertId).catch(() => {});
-      await cachePut("source-down", { fails: 0, at: now },
-        7 * 24 * 3600).catch(() => {});
+        .catch(() => false);
+      // v4.94: clear episode only when recovery alert stored;
+      // else next ok check retries instead of losing it
+      if (storedOk) {
+        if (st.alertId) await pendingAck(st.alertId).catch(() => {});
+        await cachePut("source-down", { fails: 0, at: now },
+          7 * 24 * 3600).catch(() => {});
+      }
       if (token) await sendPush(env, token, {
         title, body, ttlSec: 3600,
         data: { type: "alert", alertId,
@@ -2824,14 +3087,24 @@ async function noteMainSource(env, ok, token, place, now) {
     next.alertedAt = now;
     next.alertId = alertId;
   }
-  await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
-  if (!alertNow) return;
+  if (!alertNow) {
+    await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
+    return;
+  }
   const eventId = makeEventId("source@" + slugId(place, "primary"),
     ["source_down"], 2, now);
-  await pendingStore({ alertId, eventId, key: "source_down",
-    keys: ["source_down"], place, placeId: slugId(place, "primary"),
+  const storedDown = await pendingStore({ alertId, eventId,
+    key: "source_down", keys: ["source_down"], place,
+    placeId: slugId(place, "primary"),
     title, body, sev: 2, createdAt: now, lastPushAt: now })
-    .catch(() => {});
+    .catch(() => false);
+  // v4.94: burn alertedAt only after pending store success;
+  // failure retries next check instead of silencing episode
+  if (storedDown)
+    await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
+  else
+    await cachePut("source-down",
+      { ...st, fails, at: now }, 7 * 24 * 3600).catch(() => {});
   if (token) await sendPush(env, token, {
     title, body, ttlSec: pendingExpiryMs(2) / 1000,
     data: { type: "alert", alertId,
@@ -2858,7 +3131,8 @@ function routeExpired(sync, now) {
 async function routeAlerts(sync, now, prev) {
   const out = [];
   const rLat = sync.route.lat, rLon = sync.route.lon, rName = sync.route.name;
-  const homeLat = sync.lat, homeLon = sync.lon;
+  const _hll = syncLatLonPure(sync, null, null);
+  const homeLat = _hll.lat, homeLon = _hll.lon;
   const pts = [[rLat, rLon]];
   if (distKm(homeLat, homeLon, rLat, rLon) > 15)
     pts.push([(homeLat + rLat) / 2, (homeLon + rLon) / 2]);
@@ -3124,7 +3398,13 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
   const nowMs = Date.now();
 
   const jobs = [];
-  jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon))
+  // Parallel-slot reserve: all jobs pass tiered()'s budget
+  // gate at nearly the same count, so each charges the
+  // other jobs' expected spend (reserve) at its gate.
+  // Fresh-cache hits return before the gate, unaffected.
+  const skyReserve = 8;
+  jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon),
+      { reserve: skyReserve })
     .then(r => { if (r) { src[0] = r.row;
         // Recompute at use time: a cached row must not keep a
         // fetch-time freshNear as it ages inside the tier cache.
@@ -3133,15 +3413,15 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
           : false; }
       sources.bmd = tierSourceStatus("bmd", r); }).catch(() => { sources.bmd = tierSourceStatus("bmd", null); }));
   if (env.WEATHERAPI_KEY) jobs.push(
-    tiered("weatherapi", locKey, (night ? 30 : 10) * 60, () => fetchWeatherApi(env, lat, lon), "weatherapi")
+    tiered("weatherapi", locKey, (night ? 30 : 10) * 60, () => fetchWeatherApi(env, lat, lon), { quotaName: "weatherapi", reserve: skyReserve })
       .then(r => { if (r) src[1] = r; sources.weatherapi = tierSourceStatus("weatherapi", r); })
       .catch(() => { sources.weatherapi = tierSourceStatus("weatherapi", null); }));
   if (env.OPENWEATHER_KEY) jobs.push(
-    tiered("openweather", locKey, (night ? 30 : 10) * 60, () => fetchOpenWeather(env, lat, lon), "openweather")
+    tiered("openweather", locKey, (night ? 30 : 10) * 60, () => fetchOpenWeather(env, lat, lon), { quotaName: "openweather", reserve: skyReserve })
       .then(r => { if (r) src[2] = r; sources.openweather = tierSourceStatus("openweather", r); })
       .catch(() => { sources.openweather = tierSourceStatus("openweather", null); }));
   if (env.GOOGLE_WEATHER_KEY) jobs.push(
-    tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), "google")
+    tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), { quotaName: "google", reserve: skyReserve })
       .then(r => { if (r) src[3] = r; sources.google = tierSourceStatus("google", r); })
       .catch(() => { sources.google = tierSourceStatus("google", null); }));
   await Promise.all(jobs);
@@ -3595,7 +3875,8 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
   // Failure backoff window: do not hammer, serve stale-or-null.
   if (!legacy && hit && hit.retryAt && now < hit.retryAt)
     return serveStale("backoff");
-  if (!optionalBudgetOk()) return serveStale("budget");
+  if (!optionalBudgetOk((quotaOpts && quotaOpts.reserve) || 0))
+    return serveStale("budget");
   if (quotaName && !(await ledgerAllow(quotaName, emergency)))
     return serveStale("quota");
   try {
@@ -4057,9 +4338,9 @@ async function pollBmdCapLocked(env, maxItems) {
   const pollDue = !st.nextPollAt || now >= st.nextPollAt;
   if (!pollDue && !st.queue.length) return { skipped: true };
   const sync = await cacheGet("sync").catch(() => null);
-  const lat = sync ? sync.lat : (num(env.LAT) ?? DEFAULT_LAT);
-  const lon = sync ? sync.lon : (num(env.LON) ?? DEFAULT_LON);
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const _bll = syncLatLonPure(sync, env.LAT, env.LON);
+  const lat = _bll.lat, lon = _bll.lon;
+  const token = syncToken(env, sync);
   const save = () => cachePut("bmdcap",
     { ...st, seen: [...seen].slice(-BMD_SEEN_CAP),
       queue: st.queue.slice(0, BMD_QUEUE_CAP) }, 30 * 24 * 3600, true);
@@ -4162,17 +4443,21 @@ async function pollBmdCapLocked(env, maxItems) {
       // repushed/flushed after BMD withdrew it. Mapping was
       // stored at alert time (CAP identifier -> alertId/eventId);
       // the GUID-derived ids are tried too.
+      // Ack FAILURE (throw) is not "no row matched" (false/0):
+      // dropping terminal here left the cancelled warning
+      // pending for repush/flush. Retry the cancel instead.
+      let ackFailed = false;
       for (const ref of v.references) {
-        const map = await cacheGet("bmd-id/" + hashStr(ref))
-          .catch(() => null);
-        if (map && map.alertId)
-          await pendingAck(map.alertId).catch(() => false);
-        if (map && map.eventId)
-          await pendingAckByEvent(map.eventId).catch(() => 0);
-        await pendingAck("bmd-" + hashStr(ref)).catch(() => false);
-        await pendingAckByEvent("ev-bmd-" + hashStr(ref))
-          .catch(() => 0);
+        try {
+          const map = await cacheGet("bmd-id/" + hashStr(ref));
+          if (map && map.alertId) await pendingAck(map.alertId);
+          if (map && map.eventId)
+            await pendingAckByEvent(map.eventId);
+          await pendingAck("bmd-" + hashStr(ref));
+          await pendingAckByEvent("ev-bmd-" + hashStr(ref));
+        } catch { ackFailed = true; }
       }
+      if (ackFailed) { await retryLater(); continue; }
       cancelled++;
       await dropTerminal();
       continue;
@@ -4209,14 +4494,20 @@ async function pollBmdCapLocked(env, maxItems) {
     // An Update supersedes the referenced earlier warning:
     // ack its pending row so the stale version is not also
     // repushed/flushed beside the new one.
+    let updateAckFailed = false;
     for (const ref of v.references || []) {
-      const map = await cacheGet("bmd-id/" + hashStr(ref))
-        .catch(() => null);
-      if (map && map.alertId && map.alertId !== alertId)
-        await pendingAck(map.alertId).catch(() => false);
-      if (map && map.eventId && map.eventId !== eventId)
-        await pendingAckByEvent(map.eventId).catch(() => 0);
+      try {
+        const map = await cacheGet("bmd-id/" + hashStr(ref));
+        if (map && map.alertId && map.alertId !== alertId)
+          await pendingAck(map.alertId);
+        if (map && map.eventId && map.eventId !== eventId)
+          await pendingAckByEvent(map.eventId);
+      } catch { updateAckFailed = true; }
     }
+    // Same rule as Cancel: an ack throw retries the update
+    // (pending event dedupe makes reprocessing safe) instead
+    // of marking seen with the stale warning still pending.
+    if (updateAckFailed) { await retryLater(); continue; }
     seen.add(item.guid);
     st.queue = st.queue.filter(q => q.guid !== item.guid);
     st.lastAlertAt = now;
@@ -4457,6 +4748,12 @@ async function calendarSync(req, env) {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
+  // Over-cap input is rejected, never silently truncated by
+  // cleanCalendarEvents' slice(0,1000): truncation stored a
+  // partial set and the client believed the rest synced.
+  if (Array.isArray(body.events) && body.events.length > 1000)
+    return json({ ok: false, accepted: false,
+      error: "too many events (max 1000)" }, 413);
   const events = cleanCalendarEvents(body.events);
   if (!events)
     return json({ ok: false, accepted: false,
@@ -4516,6 +4813,10 @@ async function calendarSync(req, env) {
           clientUpdatedAt, [], [], 0);
         merged.updatedAt = clientUpdatedAt;
       }
+      if (merged.events.length > 1000 ||
+          merged.tombstones.length > 1000)
+        return { abort: true, result: { accepted: false,
+          tooMany: true, rec: stored } };
       const rec = { events: merged.events,
         tombstones: merged.tombstones,
         updatedAt: merged.updatedAt,
@@ -4530,7 +4831,10 @@ async function calendarSync(req, env) {
   if (saved.conflict)
     return json({ ok: false, accepted: false,
       error: "calendar conflict, retry" }, 409);
-  const { accepted, stale, conflict, rec } = saved.result;
+  const { accepted, stale, conflict, tooMany, rec } = saved.result;
+  if (tooMany)
+    return json({ ok: false, accepted: false,
+      error: "too many events (max 1000)" }, 413);
   if (accepted) calNextCheckAt = 0;
   const extra = (await cacheGet("calendar-holidays-extra")
     .catch(() => null)) || {};
@@ -4586,6 +4890,11 @@ function calDhakaDate(ms) {
 async function calendarTick(env) {
   const now = Date.now();
   if (now < calNextCheckAt) return;
+  // v4.94: cross-isolate tick lock; overlapping crons read the
+  // same sentKeys snapshot and double-sent reminders/holidays.
+  const lock = await claimLock("calendar-tick-lock", 120 * 1000)
+    .catch(() => null);
+  if (!lock) { calNextCheckAt = now + 60000; return; }
   try {
     return await calendarTickInner(env, now);
   } catch (e) {
@@ -4593,14 +4902,14 @@ async function calendarTick(env) {
     // tick must not park the skip hint an hour ahead.
     calNextCheckAt = Date.now() + 60000;
     throw e;
-  }
+  } finally { await releaseLock(lock).catch(() => {}); }
 }
 // v4.92 tick persist merges ONLY sentKeys/holidaySentDay into
 // the CURRENT record via CAS: a sync landing during the tick
 // (new event/tombstone) is never overwritten by the tick's
 // stale snapshot (that resurrected deleted events).
 async function calendarPersistSent(sent, holidaySentDay) {
-  await casKv("calendar", cur => {
+  const r = await casKv("calendar", cur => {
     if (!cur || !Array.isArray(cur.events))
       return { abort: true, result: false };
     const mergedSent = { ...(cur.sentKeys || {}) };
@@ -4612,6 +4921,11 @@ async function calendarPersistSent(sent, holidaySentDay) {
         ? holidaySentDay : (cur.holidaySentDay || "") },
       result: true };
   }, 365 * 24 * 3600);
+  // A lost CAS race means sentKeys were NOT persisted:
+  // throw so the cron records calendar-error and retries
+  // soon, instead of reading as a successful tick.
+  if (r && r.conflict)
+    throw new Error("calendar sentKeys persist conflict");
 }
 async function calendarTickInner(env, now) {
   const rec = await cacheGet("calendar").catch(() => null);
@@ -4625,24 +4939,32 @@ async function calendarTickInner(env, now) {
   const sent = rec.sentKeys || {};
   let dirty = false, nextDue = Infinity, retrySoon = false;
   const due = [];
-  for (const e of rec.events) {
+  // Stored events are untrusted shape (corrupt/legacy rows):
+  // clean before use so one bad row cannot crash every tick.
+  const tickEvents = cleanCalendarEvents(rec.events) || [];
+  for (const e of tickEvents) {
     if (e.reminderMin == null || e.reminderMin < 0) continue;
     // Reminder catch-up until the event STARTS: if the cron /
     // server was down past the reminder time, the reminder is
     // still sent while the event is upcoming (the old fixed
     // 10-min window silently dropped it). 60s grace past start
     // for a tick landing exactly on the start minute.
-    const start = calOccurrence(e, now - 10 * 60000); // v4.92 grace
-    if (!start) continue;
-    const at = start - e.reminderMin * 60000;
-    const key = e.id + ":" + start;
-    if (at <= now + 30000 && start >= now - 10 * 60000 && !sent[key])
-      due.push({ e, start, key });
-    else if (at > now) nextDue = Math.min(nextDue, at);
-    const nx = calOccurrence(e, start + 1);
-    if (nx) {
-      const nat = nx - e.reminderMin * 60000;
-      if (nat > now) nextDue = Math.min(nextDue, nat);
+    // v4.94: choose occurrence by REMINDER time. Daily event
+    // + 1-day reminder: at today's start the due reminder is
+    // for TOMORROW's occurrence; checking only the next start
+    // missed it until event start. Walk occurrences while
+    // their reminder time is already due (cap 40).
+    let occ = calOccurrence(e, now - 10 * 60000); // v4.92 grace
+    for (let iter = 0; occ && iter < 40; iter++) {
+      const at = occ - e.reminderMin * 60000;
+      const key = e.id + ":" + occ;
+      if (at > now + 30000) {
+        if (at > now) nextDue = Math.min(nextDue, at);
+        break;
+      }
+      if (occ >= now - 10 * 60000 && !sent[key])
+        due.push({ e, start: occ, key });
+      occ = calOccurrence(e, occ + 1);
     }
   }
   due.sort((a, b) => a.start - b.start);
@@ -4661,10 +4983,12 @@ async function calendarTickInner(env, now) {
     const all = { ...CAL_HOLIDAYS, ...extra };
     const tomorrowKey = calDhakaDate(now + 86400000);
     const candidates = [];
+    // Extra-holiday values come from kv: coerce to String so
+    // a non-string name cannot crash name.replace below.
     if (all[todayKey]) candidates.push({ date: todayKey,
-      name: all[todayKey], when: "Today" });
+      name: String(all[todayKey]), when: "Today" });
     if (all[tomorrowKey]) candidates.push({ date: tomorrowKey,
-      name: all[tomorrowKey], when: "Tomorrow" });
+      name: String(all[tomorrowKey]), when: "Tomorrow" });
     holidayDue = candidates.filter(h =>
       !sent["holiday:" + h.date + ":" + h.when]);
     if (!holidayDue.length) {
@@ -4690,34 +5014,59 @@ async function calendarTickInner(env, now) {
     return { due: 0, holidayDue: 0 };
   }
   const sync = await cacheGet("sync").catch(() => null);
-  const token = (sync && sync.token) || env.DEVICE_TOKEN;
+  const token = syncToken(env, sync);
   if (!token) {
-    retrySoon = true; armNext();
+    // v4.93: park 5 min instead of retrying every minute
+    // (dead token cleared / no token yet); phone alarm is
+    // primary and catch-up still covers the backup copy.
+    retrySoon = false; armNext();
+    calNextCheckAt = Math.max(calNextCheckAt, now + 5 * 60000);
     return { due: due.length, holidayDue: holidayDue.length,
       error: "no device token" };
   }
+  // v4.93 per-invocation cap + subrequest gate: the old
+  // slice(0,20) dual-track sends were 40 FCM subrequests
+  // ungated, before the weather check in the same cron.
+  // Max 4 sends (8 FCM) and only while this run is under
+  // the reserve line; the rest defer to the next minute
+  // (catch-up window covers it, sorted by start).
+  let tickSends = 0, tickDead = false;
+  // v4.94: reserve 1 of 4 slots for holiday notice so a due
+  // reminder backlog cannot starve it past 20:00.
+  const dueCap = holidayDue.length ? 3 : 4;
+  const tickAllowed = () => tickSends < 4 &&
+    subreqUsedInRun() < 24;
+  const dueAllowed = () => tickSends < dueCap &&
+    subreqUsedInRun() < 24;
   let sentCount = 0;
-  for (const d of due.slice(0, 20)) { // v4.92 was 5: 6th+ dropped
+  for (const d of due) {
+    if (!dueAllowed()) { retrySoon = true; break; }
     const when = new Date(d.start + 6 * 3600000).toISOString()
       .slice(0, 16).replace("T", " ");
     const alertId = "cal-" + d.key.replace(":", "-");
     const title = d.e.title, body = when +
       (d.e.location ? "  ·  " + d.e.location : "") +
       (d.e.note ? "  ·  " + d.e.note : "");
+    tickSends++;
     const r = await sendPush(env, token, { title, body,
       data: { type: "calendar_reminder", alertId, eventKey: d.key,
         sev: "2", important: d.e.important ? "1" : "0",
         title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
     if (r && r.ok) { sent[d.key] = now; dirty = true; sentCount++; }
+    else if (r && r.deadToken) { tickDead = true; break; }
     else retrySoon = true;
   }
-  if (due.length > 20) retrySoon = true;
+  if (!tickDead && due.length > sentCount &&
+      due.some(d => !sent[d.key])) retrySoon = true;
   let holidaySent = 0;
   for (const hday of holidayDue) {
+    if (tickDead) break;
+    if (!tickAllowed()) { retrySoon = true; break; }
     const alertId = "calh-" + hday.date + "-" + hday.when.toLowerCase();
     const title = "Govt holiday " + hday.when.toLowerCase();
     const body = hday.name.replace(/ \*$/, "") + " · " + hday.date;
+    tickSends++;
     const r = await sendPush(env, token, { title, body,
       data: { type: "calendar_holiday", alertId,
         eventKey: "holiday:" + hday.date + ":" + hday.when,
@@ -4726,7 +5075,8 @@ async function calendarTickInner(env, now) {
     if (r && r.ok) {
       sent["holiday:" + hday.date + ":" + hday.when] = now;
       dirty = true; holidaySent++;
-    } else retrySoon = true;
+    } else if (r && r.deadToken) { tickDead = true; break; }
+    else retrySoon = true;
   }
   if (holidayDue.length && holidaySent === holidayDue.length) {
     rec.holidaySentDay = todayKey; dirty = true;
@@ -4746,9 +5096,13 @@ async function calendarTickInner(env, now) {
   // tick (app dedupes by eventKey) and the error is recorded
   // by the cron instead of reading as success.
   if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
+  if (tickDead) retrySoon = false;
   armNext();
+  if (tickDead)
+    calNextCheckAt = Math.max(calNextCheckAt, now + 5 * 60000);
   return { due: due.length, sent: sentCount,
-    holidayDue: holidayDue.length, holidaySent, retrySoon };
+    holidayDue: holidayDue.length, holidaySent, retrySoon,
+    deadToken: tickDead, tickSends };
 }
 
 async function deliveryStats(req, env) {
@@ -4820,7 +5174,10 @@ async function sendPush(env, token, msg) {
       access = await getAccessToken(env).catch(() => access);
       return sendOne(m, true);
     }
-    return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+    return { ok: res.ok, status: res.status,
+      deadToken: !res.ok &&
+        fcmDeadTokenPure(res.status, text),
+      body: text.slice(0, 300) };
   };
   // v3.83 dual-track sev3, v4.16 dual-track sev2 too:
   // notification track (system tray even if guest frozen) +
@@ -4854,11 +5211,16 @@ async function sendPush(env, token, msg) {
     const pick = r => r.status === "fulfilled" ? r.value
       : { ok: false, status: 0, body: "" };
     const a = pick(settled[0]), b = pick(settled[1]);
+    const dead = !(a.ok || b.ok) && (a.deadToken || b.deadToken);
+    if (dead) await clearDeadSyncToken(env, token);
     return { ok: a.ok || b.ok, status: a.status, dual: true,
+      deadToken: dead,
       notifOk: a.ok, dataOk: b.ok, body: (a.body||"").slice(0,150) };
   }
-  return sendOne(message).catch(() =>
+  const single = await sendOne(message).catch(() =>
     ({ ok: false, status: 0, error: "fcm fetch failed" }));
+  if (single.deadToken) await clearDeadSyncToken(env, token);
+  return single;
 }
 
 // Cached FCM OAuth token (isolate global, shared on purpose).
@@ -5154,4 +5516,5 @@ async function ensureHeartbeat(env) {
 // Pure helpers exported for node regression checks (no effect
 // on the Worker runtime).
 export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
-  parseLightning, calOccurrence, validateBmdCap };
+  parseLightning, calOccurrence, validateBmdCap,
+  fcmDeadTokenPure, tokenHashPure, syncToken, syncLatLonPure };
