@@ -115,6 +115,35 @@ public class EmergencyCoordinator {
     static long soundUntil(Context ctx) {
         return prefs(ctx).getLong("emergSoundUntil", 0);
     }
+    // Dismiss display only: red ring/sound off, monitoring window stays.
+    public static synchronized void dismissCurrent(Context ctx) {
+        try {
+            SharedPreferences pr = prefs(ctx);
+            String id = pr.getString("emergAlertId", "");
+            long until = pr.getLong("emergWindowUntil", 0);
+            long now = System.currentTimeMillis();
+            long expiry = Math.min(until, now + 2 * 60 * 60 * 1000L);
+            if (id.length() > 0 && expiry > now)
+                pr.edit().putLong("emergDismissed_" + id + "_3", expiry).apply();
+            ack(ctx, "dismiss");
+        } catch (Exception ignored) {}
+    }
+    public static boolean isDismissed(Context ctx) {
+        try {
+            SharedPreferences pr = prefs(ctx);
+            String id = pr.getString("emergAlertId", "");
+            long expiry = pr.getLong("emergDismissed_" + id + "_3", 0);
+            long now = System.currentTimeMillis();
+            if (expiry <= now || expiry - now > 2 * 60 * 60 * 1000L) {
+                if (expiry != 0) pr.edit().remove("emergDismissed_" + id + "_3").apply();
+                return false;
+            }
+            return true;
+        } catch (Exception e) { return false; }
+    }
+    public static String currentSource(Context ctx) {
+        return prefs(ctx).getString("emergSource", "emergency");
+    }
 
     // Stop action / tap: sound thame, ack hoy, kintu 60 minute
     // monitoring window chole.

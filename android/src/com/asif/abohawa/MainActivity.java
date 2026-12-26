@@ -1354,11 +1354,13 @@ public class MainActivity extends Activity{
             }}).start();
         }
         boolean ge=emergBase||EmergencyTest.graphEmergency(this);
+        boolean muted=!ge&&EmergencyCoordinator.isWindowOpen(MainActivity.this)
+            &&EmergencyCoordinator.isDismissed(this);
         if(ringView!=null) ringView.setEmergency(ge);
-        // v3.78 EMERGENCY pill instant update, refresh chara.
+        // EMERGENCY pill instant update, refresh chara.
         if(emergPillTv!=null){
-            emergPillTv.setText(ge?"EMERGENCY":emergPillNormal);
-            emergPillTv.setTextColor(ge?0xFFFF453A:Color.WHITE);
+            emergPillTv.setText(ge?"EMERGENCY":muted?"MUTED":emergPillNormal);
+            emergPillTv.setTextColor(ge?0xFFFF453A:muted?0xFF949494:Color.WHITE);
             emergPillTv.setBackground(pillGlassBg(ge));
         }
     }
@@ -6130,7 +6132,17 @@ public class MainActivity extends Activity{
         emergPillTv=pill;
         pill.setLetterSpacing(0.08f);
         pill.setBackground(pillGlassBg(emerg));
-        pill.setPadding(dp(12),dp(5),dp(12),dp(5));
+        pill.setPadding(dp(16),dp(10),dp(16),dp(10));
+        pill.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+            if(!EmergencyCoordinator.isWindowOpen(MainActivity.this)
+                ||EmergencyCoordinator.isDismissed(MainActivity.this)) return;
+            new android.app.AlertDialog.Builder(MainActivity.this,android.R.style.Theme_Material_Dialog_NoActionBar)
+                .setTitle("Dismiss emergency?")
+                .setMessage(EmergencyCoordinator.currentSource(MainActivity.this)
+                    +"\nRed ring and sound will stop. Monitoring will continue.")
+                .setPositiveButton("Yes",new android.content.DialogInterface.OnClickListener(){public void onClick(android.content.DialogInterface d,int w){EmergencyCoordinator.dismissCurrent(MainActivity.this);refreshEmergTest();}})
+                .setNegativeButton("No",null).show();
+        }});
         legend.addView(pill);
         // Pill legend shades = ring tick colours (below):
         // dim, grey, light grey, premium red heavy.

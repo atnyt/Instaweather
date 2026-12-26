@@ -166,7 +166,8 @@ public class EmergencyTest {
     // Graph emergency dekhabe test ON thakle ba asol emergency
     // window khola thakle.
     static boolean graphEmergency(Context ctx) {
-        return isOn(ctx) || EmergencyCoordinator.isWindowOpen(ctx);
+        return isOn(ctx) || (EmergencyCoordinator.isWindowOpen(ctx)
+            && !EmergencyCoordinator.isDismissed(ctx));
     }
     static String newId(long now) { return "emerg-test-" + now; }
 
