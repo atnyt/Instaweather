@@ -3416,7 +3416,8 @@ public class WeatherEngine {
             if(joinUntil(tafThread,deadline)&&tafBox[0])
                 alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
 
-            if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",3,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
+            if(aqi>300 && lastAqi<=300) alerts.add(new Alert("aqi",3,"Air is hazardous. AQI "+aqi+". Stay indoors if you can."));
+            else if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",2,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
             else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
             // No known previous AQI -> no crossing alert (avoid false alert).
 

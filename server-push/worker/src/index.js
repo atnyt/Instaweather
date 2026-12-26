@@ -2897,8 +2897,10 @@ async function runCheck(env, fast) {
     alerts.push({ key: "fog_taf", sev: 2, text: "Dense fog is forecast in the coming hours. Be careful on the road." });
 
   const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
-    alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
+  if (aqiVal > 300 && (!hasPrev || prev.aqi <= 300))
+    alerts.push({ key: "aqi", sev: 3, text: `Air is hazardous. AQI ${aqiVal}. Stay indoors if you can.` });
+  else if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
+    alerts.push({ key: "aqi", sev: 2, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
   else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
 
@@ -3166,8 +3168,10 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   else if (gustNext >= 40 && lastGustNext < 40)
     alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
   const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
-    alerts.push({ key: "aqi", sev: 3, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
+  if (aqiVal > 300 && (!hasPrev || prev.aqi <= 300))
+    alerts.push({ key: "aqi", sev: 3, text: `Air is hazardous. AQI ${aqiVal}. Stay indoors if you can.` });
+  else if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
+    alerts.push({ key: "aqi", sev: 2, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
   else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
 

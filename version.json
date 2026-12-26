@@ -1,1 +1,1 @@
-{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v5.03: AlarmTest stale blocking check expires after 5m grace so Background test cannot lock out forever; approved design preserved.","versionCode":223,"versionName":"5.03"}
+{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v5.04: AQI above 200 is sev2, emergency only above 300.","versionCode":224,"versionName":"5.04"}
