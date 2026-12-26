@@ -6170,13 +6170,13 @@ public class MainActivity extends Activity{
         // Legend = MinuteRingView.tickColor scale exactly:
         // <0.05 dim, <0.30 grey, <1.00 light, >=1.00 heavy red.
         int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:3;
-        String[] barCols={"#3A3A3A","#8A8A8A","#C4C4C4","#FF453A"};
-        String[] barDim={"#3A3A3A","#3A3A3A","#3A3A3A","#3A3A3A"};
+        String[] barCols={"#3A3A3A","#5A5A5A","#828282","#B03A2E"};
+        String[] barDim={"#3A3A3A","#4A4A4A","#6A6A6A","#A5AAAF"};
         boolean firstBar=true;
         for(int bi=0;bi<4;bi++){
             View p=new View(this);
             GradientDrawable bgd=solid(bi==activeBar?barCols[bi]:barDim[bi],5);
-            if(bi==activeBar) bgd.setStroke(Math.max(1,dp(1)),0xFFEDEDED);
+            bgd.setStroke(Math.max(1,dp(1)),bi==activeBar?0xFFEDEDED:0xFF5A5A5A);
             p.setBackground(bgd);
             LinearLayout.LayoutParams plp=new LinearLayout.LayoutParams(dp(20),dp(bi==activeBar?11:9));
             plp.setMargins(dp(firstBar?12:5),0,0,0); firstBar=false;

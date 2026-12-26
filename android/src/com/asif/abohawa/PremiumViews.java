@@ -616,11 +616,11 @@ public class PremiumViews {
         static int tickColor(double mm15){
             // Monochrome intensity scale (v19): brighter white = heavier rain.
             if(mm15<0.05) return 0xFF3A3A3A; // dim grey: no rain
-            if(mm15<0.30) return 0xFF8A8A8A; // grey: light
-            if(mm15<1.00) return 0xFFC4C4C4; // light grey: moderate
+            if(mm15<0.30) return 0xFF5A5A5A; // grey: light
+            if(mm15<1.00) return 0xFF828282; // light grey: moderate
             // v4.90 restored: heavy rain (>=1.0mm/15min) ticks are
             // premium red even without an emergency.
-            return 0xFFFF453A;               // premium red: heavy
+            return 0xFFB03A2E;               // soft red: heavy
         }
 
         protected void onDraw(Canvas cv){
@@ -660,7 +660,7 @@ public class PremiumViews {
                 // Heavy rain minutes, or (storm/wind/sudden temp now) the
                 // rain minutes; if none, the current 15-min bucket.
                 if(emergencyNow && (mm>=0.05 || (!anyRain && i<15))) // emergency widens red to all rain ticks
-                    col=0xFFFF453A; // premium red
+                    col=0xFFFF453A; // premium red emergency
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
                 // NOW marker = longer tick only; colour stays the TRUE rain
                 // intensity (white would falsely mean heaviest rain).

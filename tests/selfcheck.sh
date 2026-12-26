@@ -1358,7 +1358,7 @@ if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif
 echo "PASS v4.81 calendar master pass present"
 
 # v4.83 grey-white legend shades + exact 13sp/6dp subtitle, no Updated label
-for pat in 'Pill legend shades = ring tick colours' '"#3A3A3A","#8A8A8A","#C4C4C4","#FF453A"' 'exact 13sp subtitle' 'exact 6dp each side, degree full visible' 'setAutoSizeTextTypeUniformWithConfiguration(10,13,1'; do
+for pat in 'Pill legend shades = ring tick colours' '"#3A3A3A","#5A5A5A","#828282","#B03A2E"' 'exact 13sp subtitle' 'exact 6dp each side, degree full visible' 'setAutoSizeTextTypeUniformWithConfiguration(10,13,1'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.83 home: $pat"; exit 1; }
 done
 echo "PASS v4.83 home grey-white legend + 13sp subtitle present"
@@ -1517,7 +1517,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=227'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=228'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
