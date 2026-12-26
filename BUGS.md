@@ -3,7 +3,9 @@
 Status values: OPEN / VERIFIED / DEFERRED. One approved item per turn (see PROJECT_RULES.md).
 
 ## P0 — Critical: Alert Reliability
-- OPEN: Safe screen showing `Background test FAIL`, `Alarm test FAIL`, and `Server push test LATE / FAIL`. Needs diagnosis before any fix. Do not assume code bug vs container freeze vs stale test state; check current code and Asif's phone screenshot first.
+- VERIFIED (26 Dec 2026): `BgTest` / `AlarmTest` stale lockout fixed in `12d0730`, published in `v5.03` / `ad9cb06`. Old 10:37 PM / 01:08 PM timestamps replaced in live runs on Asif's phone.
+- KNOWN OS LIMIT: `remove + screen off` failures (process kill / 129s heartbeat gap, dropped alarm, 75s wake-delayed push) and companion-tray `push_test` silence/invisibility are HarmonyOS 7 Chinese-ROM container limits. Won't fix in Android code; revisit only with native HarmonyOS Push.
+- SKIPPED / NOT NEEDED: `alerts_v2` channel. Real server alerts route via `PushReceiver.java:1756-1758` -> `PendingAlerts` -> `WeatherEngine.notifyAlertSev` with `DirectSound`, while `push_test` (`PushReceiver.java:1470-1482`) only records delay and relies on the server companion tray track.
 
 ## P1 — Functional Bugs
 - OPEN: Calendar `::` overflow dropdown turning the screen behind it pure black when opened. Verify current code first.
