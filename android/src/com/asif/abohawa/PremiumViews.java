@@ -521,12 +521,19 @@ public class PremiumViews {
         double[] buckets=new double[4];
         boolean emergencyNow=false; // storm / heavy wind / sudden temp: changed ticks premium red
         float progress=1f;
-        float sheenDeg=0f; // rotating 3D light layer
-        float ringDeg=0f; // ticks NEVER rotate: NOW stays at top (sheen only)
+        float sheenDeg=0f; // rotating 3D light layer (60s per turn)
+        float ringDeg=0f; // whole graph rotates very slowly (180s per
+        // turn), ticks + NOW Rain tick + drop + data rotate together,
+        // exactly as approved in v3.1. Colours/alphas are the original
+        // pre-v4.98 values; only the rotation was restored.
+        static float lastRingDeg=0f; // survive refreshUi rebuilds: the
+        // new ring resumes at the same angle instead of jumping to top
+        boolean rotationWanted=false;
         ValueAnimator anim, rotAnim;
         long lastRotDraw=0;
         final Paint p=paint();
-        public MinuteRingView(Context c){ super(c); }
+        public MinuteRingView(Context c){ super(c);
+            ringDeg=lastRingDeg; sheenDeg=(ringDeg*3f)%360f; }
         public void setEmergency(boolean e){ emergencyNow=e; invalidate(); }
         public void setBuckets(double[] b){
             buckets=new double[4];
@@ -547,27 +554,44 @@ public class PremiumViews {
             anim.start();
         }
         public void cancelAnim(){ if(anim!=null){ anim.cancel(); anim=null; } progress=1f; stopRotation(); }
-        // Very slow premium rotation of the light/shading layer (60s per
-        // turn). Ticks never move: NOW stays at top, minute mapping true.
+        // Whole graph rotates very slowly: 180s per full turn, light
+        // layer 60s per turn (sheen = 3x ring angle, continuous, no
+        // jump back at 60s). Clockwise order of the minutes stays true
+        // because every tick rotates by the same ringDeg.
         public void startRotation(){
+            rotationWanted=true;
             if(rotAnim!=null) return;
             rotAnim=ValueAnimator.ofFloat(0f,360f);
-            rotAnim.setDuration(60000);
+            rotAnim.setDuration(180000);
             rotAnim.setRepeatCount(ValueAnimator.INFINITE);
             rotAnim.setInterpolator(new android.view.animation.LinearInterpolator());
             rotAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener(){
                 public void onAnimationUpdate(ValueAnimator a){
-                    sheenDeg=(Float)a.getAnimatedValue(); ringDeg=0f; // sheen rotates, ticks/NOW fixed at top
+                    ringDeg=(Float)a.getAnimatedValue();
+                    sheenDeg=(ringDeg*3f)%360f;
+                    lastRingDeg=ringDeg;
                     long now=System.currentTimeMillis();
                     if(now-lastRotDraw>=50){ lastRotDraw=now; invalidate(); } // ~20fps, no lag/battery drain
                 }
             });
             rotAnim.start();
+            // Resume at the preserved angle, not back at the top.
+            rotAnim.setCurrentPlayTime((long)(ringDeg/360f*180000f));
         }
-        public void stopRotation(){ if(rotAnim!=null){ rotAnim.cancel(); rotAnim=null; } }
+        public void stopRotation(){
+            rotationWanted=false;
+            if(rotAnim!=null){ rotAnim.cancel(); rotAnim=null; }
+        }
+        protected void onAttachedToWindow(){
+            super.onAttachedToWindow();
+            if(rotationWanted) startRotation(); // reattach must not kill it
+        }
         protected void onDetachedFromWindow(){
             if(anim!=null){ anim.cancel(); anim=null; }
-            stopRotation(); super.onDetachedFromWindow();
+            // Cancel the animator but keep rotationWanted + lastRingDeg,
+            // so a reattach/rebuild resumes instead of staying stopped.
+            if(rotAnim!=null){ rotAnim.cancel(); rotAnim=null; }
+            super.onDetachedFromWindow();
         }
         double intensityAt(int minute){ // mm per 15 min, interpolated between bucket centres
             double pos=(minute+0.5)/15.0-0.5; // bucket index space, centres at 0,1,2,3
@@ -606,13 +630,13 @@ public class PremiumViews {
                 p.setAlpha(80);
                 cv.drawArc(oval,sheenDeg-90f,110f,false,p);
             }
-            p.setColor(Color.WHITE); p.setAlpha(32);
+            p.setColor(Color.WHITE); p.setAlpha(14);
             cv.drawArc(oval,sheenDeg-90f,110f,false,p);
-            p.setAlpha(55);
+            p.setAlpha(26);
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             for(int i=0;i<60;i++){
-                double a=Math.toRadians(-90+i*6.0); // NOW tick fixed at top, clockwise minute order true
+                double a=Math.toRadians(-90+ringDeg+i*6.0); // NOW tick + data rotate together, clockwise order true
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
                 double mm=intensityAt(i);
                 int col=tickColor(mm);
@@ -640,12 +664,12 @@ public class PremiumViews {
             // text height fits within the tick width, written along the
             // tick length. No rain icon inside the tick.
             {
-                double a0=Math.toRadians(-90);
+                double a0=Math.toRadians(-90+ringDeg);
                 float cos0=(float)Math.cos(a0), sin0=(float)Math.sin(a0);
                 float len0=tickLen*1.45f;
                 float mx=cx+cos0*(rOut-len0/2f), my=cy+sin0*(rOut-len0/2f);
                 float tw=Math.max(3f,rOut*0.034f); // tick stroke width
-                cv.save(); // NOW tick fixed: no rotation
+                cv.save(); cv.rotate(ringDeg,mx,my);
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 p.setTextAlign(Paint.Align.CENTER);
                 p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
@@ -662,11 +686,11 @@ public class PremiumViews {
             // white water-drop (panir fota) icon, same place, same size,
             // tip pointing outward along the tick.
             {
-                double na=Math.toRadians(-90);
+                double na=Math.toRadians(-90+ringDeg);
                 float dx=cx+(float)Math.cos(na)*(rOut+6f);
                 float dy=cy+(float)Math.sin(na)*(rOut+6f);
                 float dr=Math.max(4.5f,rOut*0.032f); // bigger, like the old dot
-                cv.save(); // NOW drop fixed at top
+                cv.save(); cv.rotate(ringDeg,dx,dy);
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 Path drop=new Path();
                 drop.moveTo(dx,dy-dr); // tip outward (up at ringDeg=0)

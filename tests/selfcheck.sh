@@ -1509,7 +1509,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=218'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=219'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1538,5 +1538,16 @@ for pat in 'mergedHolidays' 'holidayDeleted' 'zonedToUtc' 'dateKeyInTz'; do
 done
 node tests/phase7-pure-test.mjs || { echo "FAIL v4.97 phase7 pure"; exit 1; }
 echo PASS-v497-deferred
+
+# v4.99 rain ring: whole graph rotates 180s, original alpha 14/26,
+# no v4.98 brightening, no ringDeg=0 freeze, angle survives rebuild
+for pat in 'setDuration(180000)' 'sheenDeg=(ringDeg*3f)%360f' \
+           '-90+ringDeg+i*6.0' 'cv.rotate(ringDeg,mx,my)' \
+           'cv.rotate(ringDeg,dx,dy)' 'lastRingDeg' 'rotationWanted'; do
+  grep -qF -- "$pat" android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.99 ring: $pat"; exit 1; }
+done
+grep -qF 'p.setColor(Color.WHITE); p.setAlpha(14);' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.99 ring alpha14"; exit 1; }
+if grep -qF 'ringDeg=0f; // sheen rotates' android/src/com/asif/abohawa/PremiumViews.java; then echo "FAIL v4.99 ring frozen"; exit 1; fi
+echo PASS-v499-ring-rotation
 
 echo ALL_SELFCHECKS_OK
