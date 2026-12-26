@@ -6136,12 +6136,32 @@ public class MainActivity extends Activity{
         pill.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
             if(!EmergencyCoordinator.isWindowOpen(MainActivity.this)
                 ||EmergencyCoordinator.isDismissed(MainActivity.this)) return;
-            new android.app.AlertDialog.Builder(MainActivity.this,android.R.style.Theme_Material_Dialog_NoActionBar)
-                .setTitle("Dismiss emergency?")
-                .setMessage(EmergencyCoordinator.currentSource(MainActivity.this)
-                    +"\nRed ring and sound will stop. Monitoring will continue.")
-                .setPositiveButton("Yes",new android.content.DialogInterface.OnClickListener(){public void onClick(android.content.DialogInterface d,int w){EmergencyCoordinator.dismissCurrent(MainActivity.this);refreshEmergTest();}})
-                .setNegativeButton("No",null).show();
+            LinearLayout box=new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackgroundColor(0xFF000000);
+            box.setPadding(dp(24),dp(24),dp(24),dp(16));
+            TextView t1=tv("Dismiss emergency?",20,0xFFFFFFFF,3);
+            String src=EmergencyCoordinator.currentSource(MainActivity.this);
+            if(src==null||src.equals("notify")||src.equals("local")
+                ||src.equals("blocked-notif")) src="Active emergency alert";
+            TextView t2=tv(src+"\nRed ring and sound will stop. Monitoring will continue.",15,0xFFCCCCCC,1);
+            t2.setPadding(0,dp(12),0,dp(20));
+            LinearLayout row=new LinearLayout(MainActivity.this);
+            row.setGravity(Gravity.END);
+            final android.app.AlertDialog[] dlg=new android.app.AlertDialog[1];
+            TextView no=tv("NO",15,0xFFFFFFFF,3); no.setPadding(dp(20),dp(12),dp(20),dp(12));
+            TextView yes=tv("YES",15,0xFFFFFFFF,3); yes.setPadding(dp(20),dp(12),dp(8),dp(12));
+            no.setOnClickListener(new View.OnClickListener(){public void onClick(View v){dlg[0].dismiss();}});
+            yes.setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+                EmergencyCoordinator.dismissCurrent(MainActivity.this);
+                refreshEmergTest(); dlg[0].dismiss();}});
+            row.addView(no); row.addView(yes);
+            box.addView(t1); box.addView(t2); box.addView(row);
+            dlg[0]=new android.app.AlertDialog.Builder(MainActivity.this)
+                .setView(box).create();
+            dlg[0].show();
+            dlg[0].getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(0xFF000000));
         }});
         legend.addView(pill);
         // Pill legend shades = ring tick colours (below):
