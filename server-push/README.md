@@ -61,10 +61,15 @@ limit, so app + server stay inside it):
   use <70%), server cap 900 polls/mo; Google Weather hourly if
   key set (server 45/day + app guard 45/day).
 - Quota burn-rate guard: >=70% non-essential tiers slow x2;
-  non-emergency calls pause when pace projects over the cap
-  (>=50% spent at >105% pace, protecting the emergency reserve);
+  non-emergency calls pause when >=70% spent at >120% of
+  period pace (protecting the emergency reserve);
   >=90% essential only; last 20% (>=80%) essential emergency
-  only, emergency itself pace-capped. Optional sources fail
+  only, emergency itself pace-capped (~3% of cap at period
+  start, growing with pace — no day-1 spend). Provider
+  quota ledgers reset on UTC day/month boundaries (the
+  providers' own periods); self-imposed daily caps
+  (risk mode, Xweather/day, push/pending tests) follow
+  the Asia/Dhaka day. Optional sources fail
   closed when the ledger cannot count them. Ledger check-and-
   increment is atomic (D1 conditional update + retry, in-isolate
   mutex), so concurrent invocations cannot lose counts or
@@ -117,8 +122,16 @@ Main worker:
   processing replies `accepted:false, ack:false` (503) for
   retry; only successfully suppressed keys are listed.
 - `POST /calendar-sync` — per-event merge with deletion
-  tombstones (v4.92), APP_SECRET auth, CAS write; legacy
-  clients without tombstones keep whole-set last-write-wins.
+  tombstones (v4.92), APP_SECRET auth; storage is a small
+  manifest + content-addressed chunk rows (each <~900KB)
+  so 5000 large events never hit D1's ~2MB row limit
+  (legacy single-row records migrate on next sync;
+  protocol unchanged). Legacy clients without tombstones
+  keep whole-set last-write-wins, except an empty legacy
+  pull never wipes the stored set. Calendar reminder /
+  holiday backup pushes are pending-stored + repushed
+  like weather alerts (offline past FCM TTL still
+  delivers on app open).
 
 Watchdog:
 - `GET /status` — public `{ok, down}` with `ok = !down`; detail

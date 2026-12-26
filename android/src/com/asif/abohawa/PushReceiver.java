@@ -207,6 +207,37 @@ public class PushReceiver extends BroadcastReceiver {
             pr.getString("controlBuzzType", ""),
             pr.getLong("controlBuzzAt", 0), type, controlId, now);
     }
+    // Stale companion: a delayed down- companion arriving
+    // after a newer ok- control (or vice versa) must be
+    // dropped, never buzz/recorded as the current state.
+    // Server-ts comparison when known; otherwise device
+    // order: opposite type buzzed after this companion
+    // was first received (entryAt). Sim tests exempt.
+    static boolean companionStalePure(String controlId,
+            String type,long serverTs,long entryAt,
+            long latestControlAt,String buzzType,long buzzAt){
+        if(isSimControl(controlId)) return false;
+        if(serverTs>0&&latestControlAt>serverTs) return true;
+        if(type!=null&&buzzType!=null&&buzzType.length()>0
+                &&!type.equals(buzzType)
+                &&entryAt>0&&buzzAt>entryAt) return true;
+        return false;
+    }
+    static boolean companionStale(SharedPreferences pr,
+            String controlId,String type,String[] entry){
+        long serverTs=0,entryAt=0;
+        if(entry!=null){
+            try{ serverTs=Long.parseLong(entry[1]); }
+            catch(Exception ignored){}
+            try{ entryAt=Long.parseLong(entry[2]); }
+            catch(Exception ignored){}
+            if(type==null||type.length()==0) type=entry[0];
+        }
+        return companionStalePure(controlId,type,serverTs,
+            entryAt,pr.getLong("serverControlAt",0),
+            pr.getString("controlBuzzType",""),
+            pr.getLong("controlBuzzAt",0));
+    }
     // Record a confirmed control buzz (rendered by the app or
     // companion display confirmed by the listener).
     static synchronized void recordControlBuzz(Context ctx,
@@ -225,8 +256,14 @@ public class PushReceiver extends BroadcastReceiver {
                 stamp, CONTROL_DEDUPE_MS, 32))
             .putString("lastControlId", controlId)
             .putLong("lastControlAt", stamp);
+        // A stale opposite-type record (delayed companion
+        // confirmed late) must not overwrite the newer
+        // buzz state; the seen-id above still dedupes it.
+        String[] pendEntry=pendingCompanionEntry(pr,controlId);
+        boolean staleType=companionStale(pr,controlId,type,
+            pendEntry);
         if (!isSimControl(controlId) && type != null
-                && type.length() > 0)
+                && type.length() > 0 && !staleType)
             ed.putString("controlBuzzType", type)
               .putLong("controlBuzzAt", stamp);
         ed.commit();
@@ -412,7 +449,8 @@ public class PushReceiver extends BroadcastReceiver {
             final String title, final String body) {
         final Context app = ctx.getApplicationContext();
         try { Scheduler.scheduleCompanionCheck(app,
-            System.currentTimeMillis() + COMPANION_FALLBACK_MS); }
+            System.currentTimeMillis() + COMPANION_FALLBACK_MS,
+            controlId); }
         catch (Exception ignored) {}
         Thread t = new Thread(new Runnable() { public void run() {
             // Early tray confirm at 5s: if the companion is
@@ -438,6 +476,10 @@ public class PushReceiver extends BroadcastReceiver {
             SharedPreferences pr = prefs(app);
             String[] entry = pendingCompanionEntry(pr, controlId);
             if (entry == null) return true; // already settled
+            if (companionStale(pr,controlId,entry[0],entry)) {
+                removePendingCompanion(app,controlId);
+                return true; // stale: drop, never record
+            }
             try {
                 android.app.NotificationManager nm =
                     (android.app.NotificationManager)
@@ -448,8 +490,15 @@ public class PushReceiver extends BroadcastReceiver {
                     for (android.service.notification
                             .StatusBarNotification sbn
                             : nm.getActiveNotifications()) {
+                        // Tag alone is not proof: our own
+                        // alert notification can carry the
+                        // same tag. Only a non-own posting
+                        // confirms the system companion.
                         if (sbn != null && controlId.equals(
-                                canonicalControlId(sbn.getTag()))) {
+                                canonicalControlId(sbn.getTag()))
+                                && !isOwnNotif(pr,sbn.getTag(),
+                                    sbn.getId(),
+                                    System.currentTimeMillis())) {
                             recordControlBuzz(app, controlId,
                                 entry[0],
                                 System.currentTimeMillis());
@@ -466,6 +515,7 @@ public class PushReceiver extends BroadcastReceiver {
             final String controlId) {
         String type, title, body;
         long serverTs = 0;
+        long claimEntryAt = 0;
         int attempts = 0;
         synchronized (PushReceiver.class) {
             SharedPreferences pr = prefs(app);
@@ -478,11 +528,12 @@ public class PushReceiver extends BroadcastReceiver {
             catch (Exception ignored) {}
             try { attempts = Integer.parseInt(entry[5]); }
             catch (Exception ignored) {}
+            try { claimEntryAt = Long.parseLong(entry[2]); }
+            catch (Exception ignored) {}
             long now = System.currentTimeMillis();
             // Stale control (a newer opposite control already
             // landed): never buzz the old episode late.
-            long latest = pr.getLong("serverControlAt", 0);
-            if ((serverTs > 0 && latest > serverTs)
+            if (companionStale(pr,controlId,type,entry)
                     || controlSuppress(pr, type, controlId, now)) {
                 removePendingCompanion(app, controlId);
                 return;
@@ -497,6 +548,9 @@ public class PushReceiver extends BroadcastReceiver {
         final String fTitle = title;
         final String fBody = body;
         final long fServerTs = serverTs;
+        // Receipt time as eventTs: a companion received
+        // before an Emergency Stop must not buzz after it.
+        final long fEntryAt = claimEntryAt;
         final int fAttempts = attempts;
         int nid = 300000
             + (controlId.hashCode() & Integer.MAX_VALUE) % 90000;
@@ -524,15 +578,43 @@ public class PushReceiver extends BroadcastReceiver {
                             - COMPANION_FALLBACK_MS + 60000,
                         fTitle, fBody, fAttempts + 1);
                     try { Scheduler.scheduleCompanionCheck(app,
-                        System.currentTimeMillis() + 60000); }
+                        System.currentTimeMillis() + 60000,
+                        controlId); }
                     catch (Exception ignored) {}
                 }
-            }}, 0);
+            }}, fEntryAt>0?fEntryAt
+                :System.currentTimeMillis());
         if (!ok && !WeatherEngine.wasLastNotifyDeferred()) {
             // Main-thread async path reports through the
             // callbacks above; off-main failure already ran
             // onFailed. Nothing extra to clear here.
         }
+    }
+    // Re-arm a per-control fallback alarm for every
+    // persisted companion (boot/update/clock change loses
+    // alarms; a single shared PendingIntent used to let
+    // one control overwrite another's deadline).
+    static void rearmCompanionAlarms(Context app){
+        try{
+            SharedPreferences pr=prefs(app);
+            for(String e:pr.getString("pendingCompanions","")
+                    .split(";")){
+                String[] p=e.split("\\|",-1);
+                if(p.length<4) continue;
+                try{
+                    long at=Long.parseLong(p[3]);
+                    Scheduler.scheduleCompanionCheck(app,
+                        at+COMPANION_FALLBACK_MS,decId(p[0]));
+                }catch(Exception ignored){}
+            }
+            String legacy=canonicalControlId(
+                pr.getString("pendingCompanionId",""));
+            if(legacy!=null&&legacy.length()>0
+                    &&pendingCompanionEntry(pr,legacy)!=null)
+                Scheduler.scheduleCompanionCheck(app,
+                    pr.getLong("pendingCompanionAt",0)
+                        +COMPANION_FALLBACK_MS,legacy);
+        }catch(Exception ignored){}
     }
     // Recheck every persisted companion past its deadline.
     static void checkPendingCompanions(Context app) {
@@ -1434,7 +1516,7 @@ public class PushReceiver extends BroadcastReceiver {
                             .confirmRunnable(ctx, eventKey),
                     eventKey == null || eventKey.length() == 0
                         ? null : CalendarReminderReceiver
-                            .releaseRunnable(ctx, eventKey), 0);
+                            .releaseRunnable(ctx, eventKey), now);
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too

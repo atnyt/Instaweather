@@ -105,6 +105,24 @@ const CONTROL_TTL = "900s";
 const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
 const CONTROL_MAX_RESENDS = 3;
 const CONTROL_REUSE_MS = 30 * 60 * 1000;
+// Failed sends back off + cap (attempts = accepted
+// only; without this a dead FCM path retried every 60s
+// forever). Keep in sync with worker/src/index.js.
+const CONTROL_MAX_FAILED = 12;
+const CONTROL_MAX_AGE_MS = 2 * 3600 * 1000;
+function controlFailBackoffMs(failedAttempts) {
+  return Math.min(15 * 60000,
+    60000 * Math.pow(2, Math.min(Math.max(0,
+      (failedAttempts || 1) - 1), 4)));
+}
+function controlRetryDue(cur, now) {
+  if (!cur || cur.ackedAt) return false;
+  if ((cur.failedAttempts || 0) >= CONTROL_MAX_FAILED)
+    return false;
+  if (cur.ts && now - cur.ts > CONTROL_MAX_AGE_MS &&
+      (cur.attempts || 0) > 0) return false;
+  return !(cur.nextRetryAt && now < cur.nextRetryAt);
+}
 
 async function kvGet(env, k) {
   try {
@@ -296,6 +314,7 @@ function controlSummary(c) {
     controlId: c.controlId, type: c.type, ts: c.ts,
     acked: !!c.ackedAt, ackedAt: c.ackedAt || null,
     attempts: c.attempts || 0,
+    failedAttempts: c.failedAttempts || 0,
     resends: Math.max(0, (c.attempts || 0) - 1),
     lastSentAt: c.lastSentAt || null,
     pendingAck: !c.ackedAt && (c.attempts || 0) > 0,
@@ -311,7 +330,8 @@ function newControl(down, simulate) {
     body: down
       ? "Weather server check stopped. Backup check started on your phone."
       : "Weather server is working again. Backup check off.",
-    ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
+    ackedAt: null, attempts: 0, failedAttempts: 0,
+    nextRetryAt: 0, lastSentAt: null, lastAttemptAt: null,
   };
 }
 // Reuse the stored control for a pending transition retry (same
@@ -328,18 +348,21 @@ async function getOrCreateControl(env, down) {
     reused = false; ackedExisting = false; capped = false;
     intendedWrite = false;
     if (cur && cur.type === type && cur.ackedAt &&
-        cur.ts && now - cur.ts <= CONTROL_REUSE_MS) {
+        cur.ts && now - cur.ts <= 10 * 60 * 1000) {
       // The phone already acked this transition (e.g. our state
       // persist failed after the ack): that IS delivery. Never
       // mint and send a second control for the same episode.
       ackedExisting = true;
       return null;
     }
-    if (cur && cur.type === type && !cur.ackedAt) {
-      // Reuse the unacked control however old the retry is:
-      // minting a fresh controlId after the reuse window reset
-      // the attempt count and bypassed the resend cap.
-      if ((cur.attempts || 0) > CONTROL_MAX_RESENDS) {
+    if (cur && cur.type === type && !cur.ackedAt &&
+        cur.ts && now - cur.ts <= CONTROL_REUSE_MS) {
+      // Reuse only inside the reuse window: an old unacked
+      // control (state loss / new episode) reused forever
+      // was deduped by the phone as already-seen and
+      // never buzzed. Creation cap below bounds minting.
+      if ((cur.attempts || 0) > CONTROL_MAX_RESENDS ||
+          !controlRetryDue(cur, now)) {
         capped = true;
         return null;
       }
@@ -376,8 +399,21 @@ async function recordControlSent(env, controlId) {
   const r = await updateControl(env, cur =>
     cur && cur.controlId === controlId
       ? { ...cur, attempts: (cur.attempts || 0) + 1,
+          failedAttempts: 0, nextRetryAt: 0,
           lastSentAt: now, lastAttemptAt: now }
       : null);
+  return !!r.changed;
+}
+async function recordControlFailed(env, controlId) {
+  const now = Date.now();
+  const r = await updateControl(env, cur => {
+    if (!cur || cur.controlId !== controlId || cur.ackedAt)
+      return null;
+    const failed = (cur.failedAttempts || 0) + 1;
+    return { ...cur, failedAttempts: failed,
+      lastAttemptAt: now,
+      nextRetryAt: now + controlFailBackoffMs(failed) };
+  });
   return !!r.changed;
 }
 
@@ -533,6 +569,11 @@ async function sendControl(env, control, reason, simulate) {
     // too): report dead-token so callers park retries
     // instead of storming every minute. If main delivered
     // via a different live token, verified wins above.
+    // Main records its own failed send (502); recording
+    // here too would double-count one attempt.
+    if (!verified && !simulate && r.status !== 502)
+      await recordControlFailed(env, control.controlId)
+        .catch(() => {});
     if (!verified && directDead)
       return { alerted: false, via: "dead-token",
         deadToken: true, fallbackStatus: r.status };
@@ -540,6 +581,9 @@ async function sendControl(env, control, reason, simulate) {
       ...(verified ? {} : { fallbackRejected: true,
         fallbackStatus: r.status }) };
   } catch {
+    if (!simulate)
+      await recordControlFailed(env, control.controlId)
+        .catch(() => {});
     return directDead
       ? { alerted: false, via: "dead-token", deadToken: true }
       : { alerted: false, via: "none" };
@@ -582,6 +626,7 @@ async function maybeResendControl(env, down, st) {
     if (!matches) return null;
     if ((cur.attempts || 0) < 1 ||
         (cur.attempts || 0) > CONTROL_MAX_RESENDS) return null;
+    if (!controlRetryDue(cur, now)) return null;
     if (now - (cur.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS) return null;
     if (now - (cur.lastAttemptAt || 0) < 60000) return null;
     claimed = { ...cur, lastAttemptAt: now };
@@ -862,4 +907,5 @@ export class WatchdogDO {
 // on the Worker runtime).
 export { validateSuspect, nextHealthyCount, recoveryReady,
   healthDownReason, cleanEpoch, fcmDeadTokenPure,
-  tokenHashPure, syncToken, tokenDeadActive };
+  tokenHashPure, syncToken, tokenDeadActive,
+  controlRetryDue, controlFailBackoffMs };

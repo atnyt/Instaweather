@@ -1200,6 +1200,30 @@ public class SelfCheck{
         ok("holiday:2026-12-16:today".equals(
             csk.invoke(null,"Holiday:2026-12-16:TODAY")),
            "canonical holiday key v4.95");
+        // v5.02 glue: renamed holiday = new key (name hash
+        // kept), same name = same key (one-sound dedupe);
+        // negative event id canonicalises, zero does not.
+        ok("holiday:2026-12-16:today:abc123".equals(
+            csk.invoke(null,"Holiday:2026-12-16:TODAY:ABC123")),
+           "canonical holiday hash key v5.02");
+        ok(!csk.invoke(null,"holiday:2026-12-16:today:aaa")
+            .equals(csk.invoke(null,
+                "holiday:2026-12-16:today:bbb")),
+           "renamed holiday new key v5.02");
+        ok("holiday-new:2026-12-16:abc123".equals(
+            csk.invoke(null,"holiday-new:2026-12-16:ABC123")),
+           "canonical holiday-new hash key v5.02");
+        ok("-5:456".equals(csk.invoke(null," -5 : +456 ")),
+           "canonical negative id key v5.02");
+        Method hnh=bdc.getDeclaredMethod("holidayNameHash",
+            String.class);
+        hnh.setAccessible(true);
+        ok("3f147a4890972eb9".equals(
+            hnh.invoke(null,"Eid-ul-Fitr *")),
+           "holiday name hash matches server v5.02");
+        ok("796e92bb8cbea95d".equals(
+            hnh.invoke(null,"Victory Day")),
+           "holiday name hash 2 matches server v5.02");
         Method sem=bdc.getDeclaredMethod("shownEntryMatches",
             String.class,String.class);
         sem.setAccessible(true);

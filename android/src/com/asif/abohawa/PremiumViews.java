@@ -163,6 +163,7 @@ public class PremiumViews {
         final RectF horseDst=new RectF();
         float[][] grassParams=null;
         int glowA0=-1, glowA1=-1, glowSize=0;
+        float glowCx=-1, glowCy=-1;
         RadialGradient glowShader=null;
         double cacheIllum=-1; boolean cacheWaxing=true;
         final Paint p=paint();
@@ -262,12 +263,19 @@ public class PremiumViews {
         // approved preview: no grass, no extra decoration. 12-frame
         // sprite cycle, only while the Salat panel is open
         // (start/stopBreathing), so it never runs in the background.
+        static Bitmap horseSheetCache=null;
         Bitmap horseSheet=null;
         void drawHorse(Canvas cv,float cx,float cy,float r){
             if(horseSheet==null){
-                byte[] raw=android.util.Base64.decode(
-                    HorseSprite.b64(),android.util.Base64.DEFAULT);
-                horseSheet=BitmapFactory.decodeByteArray(raw,0,raw.length);
+                synchronized(MoonView.class){
+                    if(horseSheetCache==null){
+                        byte[] raw=android.util.Base64.decode(
+                            HorseSprite.b64(),android.util.Base64.DEFAULT);
+                        horseSheetCache=BitmapFactory
+                            .decodeByteArray(raw,0,raw.length);
+                    }
+                    horseSheet=horseSheetCache;
+                }
                 if(horseSheet==null) return;
             }
             // Realistic grass clusters, swaying left, slow.
@@ -332,13 +340,14 @@ public class PremiumViews {
             int a0=(int)(58*strength), a1=(int)(20*strength); // v3.33 slight lift
             p.setStyle(Paint.Style.FILL);
             if(glowShader==null||glowA0!=a0||glowA1!=a1
-                    ||glowSize!=size){
+                    ||glowSize!=size||glowCx!=cx||glowCy!=cy){
                 glowShader=new RadialGradient(cx,cy,size*0.5f,
                     new int[]{Color.argb(a0,255,255,255),
                               Color.argb(a1,255,255,255),
                               Color.argb(0,255,255,255)},
                     new float[]{0f,0.62f,1f},Shader.TileMode.CLAMP);
                 glowA0=a0; glowA1=a1; glowSize=size;
+                glowCx=cx; glowCy=cy;
             }
             p.setShader(glowShader);
             cv.drawCircle(cx,cy,size*0.5f,p);
@@ -529,6 +538,10 @@ public class PremiumViews {
         static float lastRingDeg=0f; // survive refreshUi rebuilds: the
         // new ring resumes at the same angle instead of jumping to top
         boolean rotationWanted=false;
+        final RectF ringOval=new RectF();
+        final Path dropPath=new Path();
+        static final Typeface RAIN_TF=
+            Typeface.create("sans-serif-medium",Typeface.NORMAL);
         ValueAnimator anim, rotAnim;
         long lastRotDraw=0;
         final Paint p=paint();
@@ -619,9 +632,11 @@ public class PremiumViews {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(Math.max(3f, rOut*0.034f));
             int shown=(int)Math.ceil(progress*60);
+            boolean anyRain=false;
+            for(double v:buckets) if(v>=0.05) anyRain=true;
             // 3D light layer behind ticks: soft rotating sheen arc.
             float ringR=rOut-tickLen/2f;
-            android.graphics.RectF oval=new android.graphics.RectF(cx-ringR,cy-ringR,cx+ringR,cy+ringR);
+            RectF oval=ringOval; oval.set(cx-ringR,cy-ringR,cx+ringR,cy+ringR);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(tickLen*1.5f);
             // v3.77 emergency ring red glow behind ticks.
@@ -644,8 +659,6 @@ public class PremiumViews {
                 // Emergency: ONLY the changed ticks turn premium red.
                 // Heavy rain minutes, or (storm/wind/sudden temp now) the
                 // rain minutes; if none, the current 15-min bucket.
-                boolean anyRain=false;
-                for(double v:buckets) if(v>=0.05) anyRain=true;
                 if(emergencyNow && (mm>=0.05 || (!anyRain && i<15))) // emergency widens red to all rain ticks
                     col=0xFFFF453A; // premium red
                 float len=tickLen*(mm>=0.05?1.15f:1.0f);
@@ -673,7 +686,7 @@ public class PremiumViews {
                 cv.save(); cv.rotate(ringDeg,mx,my);
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
                 p.setTextAlign(Paint.Align.CENTER);
-                p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                p.setTypeface(RAIN_TF);
                 p.setTextSize(tw*0.98f); // fits inside tick width
                 // Rotate so letters run along the tick (radial direction),
                 // centred on the tick: nothing spills outside the tick.
@@ -693,7 +706,7 @@ public class PremiumViews {
                 float dr=Math.max(4.5f,rOut*0.032f); // bigger, like the old dot
                 cv.save(); cv.rotate(ringDeg,dx,dy);
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.WHITE); p.setAlpha(255);
-                Path drop=new Path();
+                Path drop=dropPath; drop.reset();
                 drop.moveTo(dx,dy-dr); // tip outward (up at ringDeg=0)
                 drop.cubicTo(dx+dr*0.85f,dy-dr*0.1f,dx+dr*0.75f,dy+dr*0.75f,dx,dy+dr*0.85f);
                 drop.cubicTo(dx-dr*0.75f,dy+dr*0.75f,dx-dr*0.85f,dy-dr*0.1f,dx,dy-dr);
@@ -765,21 +778,24 @@ public class PremiumViews {
     public static class SunArcView extends View {
         float frac=0.5f; boolean day=true;
         final Paint p=paint();
+        final Path arcPath=new Path(), segPath=new Path();
+        final float[] posTan=new float[2];
         public SunArcView(Context c){ super(c); }
         public void set(float f,boolean d){ frac=Math.max(0,Math.min(1,f)); day=d; invalidate(); }
 
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0) return;
             float pad=w*0.08f, base=h*0.82f, top=h*0.16f;
-            Path path=new Path();
+            Path path=arcPath; path.reset();
             path.moveTo(pad,base);
             path.quadTo(w/2f,top-(base-top)*0.55f,w-pad,base);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3f); p.setStrokeCap(Paint.Cap.ROUND);
             p.setColor(Color.argb(70,255,255,255)); cv.drawPath(path,p);
             PathMeasure pm=new PathMeasure(path,false);
-            Path seg=new Path(); pm.getSegment(0,pm.getLength()*frac,seg,true);
+            Path seg=segPath; seg.reset();
+            pm.getSegment(0,pm.getLength()*frac,seg,true);
             p.setColor(0xFFFFFFFF); cv.drawPath(seg,p);
-            float[] pos=new float[2]; pm.getPosTan(pm.getLength()*frac,pos,null);
+            float[] pos=posTan; pm.getPosTan(pm.getLength()*frac,pos,null);
             if(day) sun3D(cv,p,pos[0],pos[1],Math.min(w,h)*0.09f,false);
             else moon3D(cv,p,pos[0],pos[1],Math.min(w,h)*0.09f);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2f);
@@ -805,7 +821,10 @@ public class PremiumViews {
             cv.drawRoundRect(new RectF(0,cy-th/2,w,cy+th/2),th/2,th/2,p);
             double span=Math.max(1.0,wMax-wMin);
             float x0=(float)((lo-wMin)/span)*w, x1=(float)((hi-wMin)/span)*w;
-            if(x1-x0<th) x1=x0+th;
+            x0=Math.max(0,Math.min(w,x0));
+            x1=Math.max(0,Math.min(w,x1));
+            if(x1<x0){ float t=x0; x0=x1; x1=t; }
+            if(x1-x0<th){ x1=Math.min(w,x0+th); x0=Math.max(0,x1-th); }
             p.setColor(0xFFEDEDED); // v4.75 solid range segment
             cv.drawRoundRect(new RectF(x0,cy-th/2,x1,cy+th/2),th/2,th/2,p);
         }
@@ -815,6 +834,8 @@ public class PremiumViews {
     public static class GaugeView extends View {
         float frac=0.5f;
         final Paint p=paint();
+        final RectF oval=new RectF();
+        LinearGradient grad=null; int gradW=0;
         public GaugeView(Context c){ super(c); }
         public void setPressure(double hpa){
             frac=(float)Math.max(0,Math.min(1,(hpa-980.0)/60.0)); invalidate();
@@ -823,24 +844,30 @@ public class PremiumViews {
         protected void onDraw(Canvas cv){
             int w=getWidth(), h=getHeight(); if(w==0||h==0) return;
             float sw=Math.max(3f,w*0.055f);
-            RectF oval=new RectF(sw,sw,w-sw,(h-sw)*2f);
+            oval.set(sw,sw,w-sw,(h-sw)*2f);
             p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeWidth(sw);
             p.setColor(0xFF222222);
             cv.drawArc(oval,180,180,false,p);
-            p.setShader(new LinearGradient(0,0,w,0,
-                new int[]{0xFF949494,0xFFEDEDED},null,Shader.TileMode.CLAMP));
+            if(grad==null||gradW!=w){ gradW=w;
+                grad=new LinearGradient(0,0,w,0,
+                    new int[]{0xFF949494,0xFFEDEDED},null,
+                    Shader.TileMode.CLAMP); }
+            p.setShader(grad);
             cv.drawArc(oval,180,180*frac,false,p);
             p.setShader(null);
             // v4.74 crisp pin dot at exact current hPa position
             double ang=Math.toRadians(180+180*frac);
+            float pinR=Math.max(3f,w*0.045f);
             float px=oval.centerX()+(float)Math.cos(ang)*oval.width()/2f;
             float py=oval.centerY()+(float)Math.sin(ang)*oval.height()/2f;
+            px=Math.max(pinR,Math.min(w-pinR,px)); // pin never clipped
+            py=Math.max(pinR,Math.min(h-pinR,py));
             p.setStyle(Paint.Style.FILL); p.setColor(0xFFEDEDED);
-            cv.drawCircle(px,py,Math.max(3f,w*0.045f),p);
+            cv.drawCircle(px,py,pinR,p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(Math.max(1f,w*0.014f)); p.setColor(0xFF0A0A0A);
-            cv.drawCircle(px,py,Math.max(3f,w*0.045f),p);
+            cv.drawCircle(px,py,pinR,p);
         }
     }
 

@@ -136,8 +136,10 @@ public class EmergencyCoordinator {
         // alerts after it still buzz.
         final Context app=ctx.getApplicationContext();
         final long stopAt=System.currentTimeMillis();
+        boolean commitOk=false;
         try {
-            prefs(app).edit().putLong("emergStopAt", stopAt)
+            commitOk=prefs(app).edit()
+                .putLong("emergStopAt", stopAt)
                 .putBoolean("emergAcked", true)
                 .putLong("emergAckedAt", stopAt)
                 .putString("emergAckHow", how)
@@ -154,12 +156,19 @@ public class EmergencyCoordinator {
         Thread t=new Thread(new Runnable(){public void run(){
             try { PendingAlerts.purgePreStop(app,stopAt); }
             catch (Exception ignored) {}
-            try { CalendarReminderReceiver.onEmergencyStop(app); }
+            try { CalendarReminderReceiver
+                .onEmergencyStop(app,stopAt); }
             catch (Exception ignored) {}
         }});
         t.setDaemon(true);
         try { t.start(); } catch (Throwable ignored) {}
-        return true;
+        // Real result, never unconditional true: committed
+        // AND no sev3 loop still sounding afterwards.
+        boolean stillPlaying=false;
+        try { stillPlaying=DirectSound.playerState()
+            .startsWith("playing sev3"); }
+        catch (Exception ignored) {}
+        return commitOk&&!stillPlaying;
     }
     static long stopAt(Context ctx){
         try { return prefs(ctx).getLong("emergStopAt",0); }
@@ -233,6 +242,23 @@ public class EmergencyCoordinator {
                 catch (Exception ignored) {}
                 try { DirectSound.restoreRaisedIfIdle(ctx); }
                 catch (Exception ignored) {}
+                // Test OFF also cancels the tagged test
+                // notification itself, not only its sound.
+                try {
+                    NotificationManager nm=(NotificationManager)
+                        ctx.getSystemService(
+                            Context.NOTIFICATION_SERVICE);
+                    if (nm!=null
+                            &&Build.VERSION.SDK_INT>=23) {
+                        for (android.service.notification
+                                .StatusBarNotification sbn
+                                : nm.getActiveNotifications())
+                            if (sbn!=null&&testId.equals(
+                                    sbn.getTag()))
+                                nm.cancel(sbn.getTag(),
+                                    sbn.getId());
+                    }
+                } catch (Exception ignored) {}
             }
             if (testId != null && testId.length() > 0
                     && testId.equals(pr.getString("emergAlertId",""))) {

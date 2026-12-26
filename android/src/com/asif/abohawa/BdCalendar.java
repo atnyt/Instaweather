@@ -31,6 +31,21 @@ public class BdCalendar{
     // Falgun 29d (30d in Gregorian leap year), Chaitra 30d.
     // Nothing hardcoded per-date.
     // Returns {banglaDay, banglaMonthIndex, banglaYear}
+    // Days-from-civil (Howard Hinnant): pure calendar math, so a
+    // DST 23/25-hour day can never shift a date difference.
+    static long civilDays(int y,int m,int d){
+        int yy=m<=2?y-1:y;
+        int era=(yy>=0?yy:yy-399)/400;
+        int yoe=yy-era*400;
+        int mp=(m+9)%12;
+        int doy=(153*mp+2)/5+d-1;
+        int doe=yoe*365+yoe/4-yoe/100+doy;
+        return era*146097L+doe-719468L;
+    }
+    static long civilDays(Calendar c){
+        return civilDays(c.get(Calendar.YEAR),
+            c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH));
+    }
     public static int[] banglaDate(Calendar c){
         int y=c.get(Calendar.YEAR);
         Calendar start=Calendar.getInstance();
@@ -42,7 +57,7 @@ public class BdCalendar{
         int by;
         if(day.before(start)){ by=y-594; start.set(y-1,Calendar.APRIL,14,0,0,0); }
         else by=y-593;
-        long diff=(day.getTimeInMillis()-start.getTimeInMillis())/86400000L;
+        long diff=civilDays(day)-civilDays(start); // DST-safe
         int[] len=BANGA_LEN.clone();
         int febYear=start.get(Calendar.YEAR)+1;
         if((febYear%4==0&&febYear%100!=0)||febYear%400==0) len[10]=30;
@@ -153,28 +168,51 @@ public class BdCalendar{
     // v4.97 deletion protocol: a server holidayDeleted tombstone
     // removes even a built-in holiday (moon-shift: the old date
     // must disappear, not just be overridden).
+    // Parsed-holiday cache: holiday() is called per calendar
+    // cell (365x in Year); re-parsing both JSON blobs per cell
+    // was the Year/Month scroll jank. Keyed by the raw stored
+    // strings, so any sync write invalidates it automatically.
+    static String cachedDeletedRaw=null;
+    static java.util.HashSet<String> cachedDeleted=null;
+    static String cachedServerHolRaw=null;
+    static JSONObject cachedServerHol=null;
     static java.util.HashSet<String> deletedHolidayKeys(Context ctx){
-        java.util.HashSet<String> out=new java.util.HashSet<>();
-        try{
-            JSONArray a=new JSONArray(ctx.getSharedPreferences(PREFS,
-                Context.MODE_PRIVATE).getString("serverHolidayDeleted","[]"));
-            for(int i=0;i<a.length();i++){
-                String k=a.optString(i,"");
-                if(validDateKey(k)) out.add(k);
-            }
-        }catch(Exception ignored){}
-        return out;
+        String raw=ctx.getSharedPreferences(PREFS,
+            Context.MODE_PRIVATE).getString("serverHolidayDeleted","[]");
+        synchronized(LOCK){
+            if(cachedDeleted!=null&&raw.equals(cachedDeletedRaw))
+                return cachedDeleted;
+            java.util.HashSet<String> out=new java.util.HashSet<>();
+            try{
+                JSONArray a=new JSONArray(raw);
+                for(int i=0;i<a.length();i++){
+                    String k=a.optString(i,"");
+                    if(validDateKey(k)) out.add(k);
+                }
+            }catch(Exception ignored){}
+            cachedDeletedRaw=raw; cachedDeleted=out;
+            return out;
+        }
+    }
+    static JSONObject serverHolidaysParsed(Context ctx){
+        String raw=ctx.getSharedPreferences(PREFS,
+            Context.MODE_PRIVATE).getString("serverHolidays","{}");
+        synchronized(LOCK){
+            if(cachedServerHol!=null&&raw.equals(cachedServerHolRaw))
+                return cachedServerHol;
+            JSONObject out;
+            try{ out=new JSONObject(raw); }
+            catch(Exception e){ out=new JSONObject(); }
+            cachedServerHolRaw=raw; cachedServerHol=out;
+            return out;
+        }
     }
     public static String holiday(Context ctx,Calendar c){
         String key=String.format(Locale.ENGLISH,"%04d-%02d-%02d",
             c.get(Calendar.YEAR),c.get(Calendar.MONTH)+1,c.get(Calendar.DAY_OF_MONTH));
         if(deletedHolidayKeys(ctx).contains(key)) return null;
-        try{
-            JSONObject srv=new JSONObject(ctx.getSharedPreferences(PREFS,
-                Context.MODE_PRIVATE).getString("serverHolidays","{}"));
-            String v=srv.optString(key,"");
-            if(v.length()>0) return v;
-        }catch(Exception ignored){}
+        String v=serverHolidaysParsed(ctx).optString(key,"");
+        if(v.length()>0) return v;
         return HOLIDAYS.get(key);
     }
     // Built-in + server holidays minus server deletions, sorted.
@@ -182,14 +220,11 @@ public class BdCalendar{
     // can never reappear in a list while hidden in the grid.
     public static java.util.TreeMap<String,String> allHolidays(Context ctx){
         java.util.TreeMap<String,String> all=new java.util.TreeMap<>(HOLIDAYS);
-        try{
-            JSONObject srv=new JSONObject(ctx.getSharedPreferences(PREFS,
-                Context.MODE_PRIVATE).getString("serverHolidays","{}"));
-            java.util.Iterator<String> it=srv.keys();
-            while(it.hasNext()){ String k=it.next();
-                if(validDateKey(k)&&srv.optString(k,"").length()>0)
-                    all.put(k,srv.optString(k)); }
-        }catch(Exception ignored){}
+        JSONObject srv=serverHolidaysParsed(ctx);
+        java.util.Iterator<String> it=srv.keys();
+        while(it.hasNext()){ String k=it.next();
+            if(validDateKey(k)&&srv.optString(k,"").length()>0)
+                all.put(k,srv.optString(k)); }
         for(String k:deletedHolidayKeys(ctx)) all.remove(k);
         return all;
     }
@@ -512,7 +547,7 @@ public class BdCalendar{
         for(int i=0;i<a.length();i++){
             JSONObject t=a.optJSONObject(i); if(t==null) continue;
             long id=t.optLong("id",0), at=t.optLong("deletedAt",0);
-            if(id<=0||at<=0) continue;
+            if(id==0||at<=0) continue; // negative ids are real
             if(at>now) at=now; // future clock skew clamps to now
             if(at<now-365L*86400000L) continue; // 1y retention
             Long old=m.get(id);
@@ -565,7 +600,7 @@ public class BdCalendar{
             JSONArray set=sets[si]; if(set==null) continue;
             for(int i=0;i<set.length();i++){
                 JSONObject e=set.optJSONObject(i); if(e==null) continue;
-                long id=e.optLong("id",0); if(id<=0) continue;
+                long id=e.optLong("id",0); if(id==0) continue;
                 long mod=e.optLong("modifiedAt",0);
                 // Future modifiedAt clamps to now (clock skew
                 // must not break sync or win merges forever).
@@ -709,7 +744,8 @@ public class BdCalendar{
     static boolean syncEventCountOk(int count){
         return count>=0&&count<=5000; }
     // A save/restore set is validated only when every event
-    // is a well-formed object with a unique positive id, a
+    // is a well-formed object with a unique non-zero id
+    // (negative ids exist on the server and are valid), a
     // non-empty title and a sane date/repeat/reminder.
     static boolean validatedEvents(JSONArray a){
         if(a==null||!syncEventCountOk(a.length())) return false;
@@ -718,7 +754,7 @@ public class BdCalendar{
             JSONObject e=a.optJSONObject(i);
             if(e==null) return false;
             long id=e.optLong("id",0);
-            if(id<=0||ids.contains(id)) return false;
+            if(id==0||ids.contains(id)) return false;
             ids.add(id);
             if(!(e.opt("title") instanceof String)
                     ||e.optString("title").trim().length()==0
@@ -843,7 +879,7 @@ public class BdCalendar{
             if(e==null) return false;
             if(!(e.opt("id") instanceof Number)) return false;
             long id=e.optLong("id",0);
-            if(id<=0||ids.contains(id)) return false;
+            if(id==0||ids.contains(id)) return false;
             ids.add(id);
             if(!(e.opt("title") instanceof String)
                     ||e.optString("title").trim().length()==0
@@ -925,15 +961,45 @@ public class BdCalendar{
             try{
                 long id=Long.parseLong(parts[0].trim());
                 long start=Long.parseLong(parts[1].trim());
-                if(id>0&&start>0) return id+":"+start;
+                if(id!=0&&start>0) return id+":"+start;
             }catch(Exception ignored){}
         }
+        // Holiday keys carry the name hash as a 4th part
+        // (server sentKey/eventKey): a renamed holiday is a
+        // NEW key and re-announces once, the same name keeps
+        // the same key so one-sound dedupe still holds. The
+        // legacy 3-part spelling stays recognised.
+        if(parts.length==4&&"holiday".equalsIgnoreCase(parts[0].trim()))
+            return "holiday:"+parts[1].trim()+":"
+                +parts[2].trim().toLowerCase(Locale.US)+":"
+                +parts[3].trim().toLowerCase(Locale.US);
         if(parts.length==3&&"holiday".equalsIgnoreCase(parts[0].trim()))
             return "holiday:"+parts[1].trim()+":"
+                +parts[2].trim().toLowerCase(Locale.US);
+        if(parts.length==3&&"holiday-new".equalsIgnoreCase(parts[0].trim()))
+            return "holiday-new:"+parts[1].trim()+":"
                 +parts[2].trim().toLowerCase(Locale.US);
         if(parts.length==2&&"holiday-new".equalsIgnoreCase(parts[0].trim()))
             return "holiday-new:"+parts[1].trim();
         return k;
+    }
+    // Same hash as the server's hashStr (UTF-16 code units,
+    // 32-bit imul arithmetic): phone and server derive the
+    // identical holiday name hash for dedupe keys.
+    static String holidayNameHash(String name){
+        String s=name==null?"":name;
+        int h1=0xdeadbeef,h2=0x41c6ce57;
+        for(int i=0;i<s.length();i++){
+            int ch=s.charAt(i);
+            h1=(h1^ch)*0x9e3779b1;
+            h2=(h2^ch)*0x5f356495;
+        }
+        h1=(h1^(h1>>>16))*0x85ebca6b
+            ^((h2^(h2>>>13))*0xc2b2ae35);
+        h2=(h2^(h2>>>16))*0x85ebca6b
+            ^((h1^(h1>>>13))*0xc2b2ae35);
+        return String.format(Locale.US,"%08x%08x",
+            Integer.valueOf(h2),Integer.valueOf(h1));
     }
     static String encShownKey(String canonical){
         try{ return java.net.URLEncoder.encode(canonical,"UTF-8"); }
@@ -1168,13 +1234,20 @@ public class BdCalendar{
                     long total=r.optLong("eventsTotal",-1);
                     JSONObject cur=r; boolean changed=false;
                     int pages=0;
+                    long prevAfter=0; boolean havePrev=false;
                     while(cur.has("eventsNextAfterId")
                             &&!cur.isNull("eventsNextAfterId")){
                         if(++pages>64) return false; // page bound
                         long after=cur.optLong(
                             "eventsNextAfterId",0);
-                        if(after<=0||page.length()==0)
+                        // Negative cursors are real (negative
+                        // event ids page first); 0/null means
+                        // first page and is never a cursor.
+                        // Cursors must strictly increase.
+                        if(after==0||page.length()==0
+                                ||(havePrev&&after<=prevAfter))
                             return false;
+                        prevAfter=after; havePrev=true;
                         JSONObject pull=new JSONObject();
                         pull.put("events",new JSONArray());
                         pull.put("tombstones",new JSONArray());
@@ -1228,7 +1301,7 @@ public class BdCalendar{
                                 ||!(t.opt("id") instanceof Number)
                                 ||!(t.opt("deletedAt")
                                     instanceof Number)
-                                ||t.optLong("id",0)<=0
+                                ||t.optLong("id",0)==0
                                 ||t.optLong("deletedAt",0)<=0)
                             return false;
                     }
@@ -1330,7 +1403,10 @@ public class BdCalendar{
             for(String date:new ArrayList<>(pending.keySet())){
                 String name=pending.get(date);
                 long at=parseHolidayDate(date);
-                String key="holiday-new:"+date;
+                // Name hash in the key: a renamed holiday
+                // re-announces once; same name dedupes.
+                String key="holiday-new:"+date+":"
+                    +holidayNameHash(name);
                 if(at<=0||date.compareTo(todayKey)<0
                         ||at>now+60*86400000L||wasShown(ctx,key)){
                     pending.remove(date); changed=true; continue;
@@ -1433,9 +1509,46 @@ public class BdCalendar{
             attemptPendingHolidayNotifies(ctx);
         }catch(Exception ignored){}
     }
+    // Read-only parsed-events cache for per-cell rendering
+    // (Year calls eventsOn ~365x; events() re-parsed the whole
+    // store per cell). Callers must NOT mutate the result;
+    // events() stays the fresh-copy path for edit/save.
+    static String cachedEventsRaw=null;
+    static JSONArray cachedEvents=null;
+    static JSONArray eventsReadOnly(Context ctx){
+        SharedPreferences pr=ctx.getSharedPreferences(PREFS,
+            Context.MODE_PRIVATE);
+        String raw=pr.getString("events","[]");
+        synchronized(LOCK){
+            if(cachedEvents!=null&&raw.equals(cachedEventsRaw))
+                return cachedEvents;
+            JSONArray out;
+            try{
+                JSONArray a=new JSONArray(raw); out=new JSONArray();
+                boolean bad=false;
+                for(int i=0;i<a.length();i++){
+                    JSONObject e=a.optJSONObject(i);
+                    if(e==null) bad=true; else out.put(e);
+                }
+                if(bad) quarantine(ctx,raw);
+                else if(migrateEvents(out)){
+                    String migrated=out.toString();
+                    pr.edit().putString("events",migrated).commit();
+                    raw=migrated;
+                }
+            }catch(Exception e){
+                quarantine(ctx,raw);
+                pr.edit().putString("events","[]")
+                    .putBoolean("eventsQuarantined",true).apply();
+                out=new JSONArray(); raw="[]";
+            }
+            cachedEventsRaw=raw; cachedEvents=out;
+            return out;
+        }
+    }
     public static List<JSONObject> eventsOn(Context ctx,Calendar day){
         List<JSONObject> out=new ArrayList<>();
-        JSONArray a=events(ctx);
+        JSONArray a=eventsReadOnly(ctx);
         for(int i=0;i<a.length();i++){
             JSONObject e=a.optJSONObject(i); if(e==null) continue;
             if(occursOn(e,day)) out.add(e);
@@ -1518,8 +1631,7 @@ public class BdCalendar{
         Calendar afterCal=civilCalendar(dateKeyOfMillis(after,tz));
         if(rep==1||rep==2){
             long stepDays=rep==1?1:7;
-            long diffDays=(afterCal.getTimeInMillis()
-                -base.getTimeInMillis())/86400000L;
+            long diffDays=civilDays(afterCal)-civilDays(base); // DST-safe
             long k=Math.max(0,diffDays/stepDays-1);
             for(int i=0;i<4;i++,k++){
                 Calendar c=(Calendar)base.clone();

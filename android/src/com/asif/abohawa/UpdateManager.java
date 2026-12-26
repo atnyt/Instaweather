@@ -33,8 +33,8 @@ public class UpdateManager {
     // while this (new) code is already running, which kept the
     // "Update available" banner on screen forever. The embedded code is
     // ground truth for what is running, so never report less than it.
-    static final int SELF_CODE=221;
-    static final String SELF_NAME="5.01";
+    static final int SELF_CODE=222;
+    static final String SELF_NAME="5.02";
     static final String RELEASE_PAGE="https://github.com/atnyt/Instaweather";
     static final long CHECK_INTERVAL=6*60*60*1000L;
 
@@ -86,10 +86,20 @@ public class UpdateManager {
     // removed once the update is installed/cleared or a
     // download fails, never left in cache/files forever.
     static void cleanupUpdateFiles(Context ctx){
+        cleanupUpdateFiles(ctx,true);
+    }
+    // includeApk=false on a failed download: the APK file
+    // may be the one the installer is currently reading
+    // from a previous launch; deleting it mid-install
+    // breaks that install. Only temp/validate files go.
+    static void cleanupUpdateFiles(Context ctx,
+            boolean includeApk){
         try{
             File cache=ctx.getCacheDir();
             if(cache!=null){
-                new File(cache,"instaweather-update.apk").delete();
+                if(includeApk)
+                    new File(cache,"instaweather-update.apk")
+                        .delete();
                 File[] files=cache.listFiles();
                 if(files!=null) for(File f:files)
                     if(f.getName().startsWith("validate-update-"))
@@ -111,11 +121,33 @@ public class UpdateManager {
     }
     static byte[] httpGetBytes(String url,long maxBytes)throws Exception{
         String u=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
-        HttpURLConnection con=(HttpURLConnection)new URL(u).openConnection();
-        con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
-        con.setConnectTimeout(5000); con.setReadTimeout(6000);
-        con.setRequestProperty("User-Agent","Instaweather/2.9 (personal weather app)");
-        con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
+        // Redirects are followed MANUALLY and every hop
+        // (including the final URL) must pass the same
+        // allowlist as the initial URL: auto-follow let a
+        // mirror redirect the download anywhere.
+        HttpURLConnection con=null;
+        for(int hop=0;hop<=5;hop++){
+            if(!allowedApkUrl(u))
+                throw new Exception("update URL not allowed");
+            con=(HttpURLConnection)new URL(u).openConnection();
+            con.setInstanceFollowRedirects(false);
+            con.setUseCaches(false); con.setRequestProperty("Cache-Control","no-cache");
+            con.setConnectTimeout(5000); con.setReadTimeout(6000);
+            con.setRequestProperty("User-Agent","Instaweather/2.9 (personal weather app)");
+            con.setRequestProperty("Accept","application/vnd.github.raw+json, application/json");
+            int rc0=con.getResponseCode();
+            if(rc0>=300&&rc0<400){
+                String loc=con.getHeaderField("Location");
+                con.disconnect();
+                if(loc==null||loc.length()==0)
+                    throw new Exception("redirect without location");
+                u=new URL(new URL(u),loc).toString();
+                continue;
+            }
+            break;
+        }
+        if(con==null||!allowedApkUrl(con.getURL().toString()))
+            throw new Exception("final update URL not allowed");
         InputStream in=null;
         try{
             int rc=con.getResponseCode();
@@ -358,7 +390,7 @@ public class UpdateManager {
                             pr.edit().putInt("notifiedUpdateCode",fCode)
                                 .putString("notifiedUpdateName",fName)
                                 .apply();
-                        }});
+                        }},null,System.currentTimeMillis());
                 }
                 lastError="";
                 return "new";
@@ -410,16 +442,22 @@ public class UpdateManager {
         return f>0 && f==p(ctx).getInt("pendingCode",0);
     }
     public interface Status{ void show(String msg); }
-    static volatile boolean downloading=false;
+    static final java.util.concurrent.atomic.AtomicBoolean
+        downloading=new java.util.concurrent.atomic
+            .AtomicBoolean(false);
     // Download APK (direct .apk or base64 .b64) and launch installer.
     public static void downloadAndInstall(final Activity act,final Status status){
-        if(downloading){ status.show("Update is already downloading. Please wait."); return; }
+        // Atomic claim first: check-then-set let two fast
+        // taps both download/write the same APK file.
+        if(!downloading.compareAndSet(false,true)){
+            status.show("Update is already downloading. Please wait."); return; }
         clearStalePending(act);
         final SharedPreferences pr=p(act);
-        if(!hasPending(act)){ status.show("You already have the newest version ("+installedName(act)+")."); return; }
+        if(!hasPending(act)){ downloading.set(false); status.show("You already have the newest version ("+installedName(act)+")."); return; }
         final String url=pr.getString("pendingApkUrl","");
-        if(url==null||url.length()==0){ status.show("Update link not found. Check for updates again."); return; }
+        if(url==null||url.length()==0){ downloading.set(false); status.show("Update link not found. Check for updates again."); return; }
         if(Build.VERSION.SDK_INT>=26 && !act.getPackageManager().canRequestPackageInstalls()){
+            downloading.set(false);
             status.show("Allow installing from this app first. Opening settings - turn Allow ON, come back and tap Update again.");
             try{
                 Intent i=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+act.getPackageName()));
@@ -429,7 +467,6 @@ public class UpdateManager {
             }
             return;
         }
-        downloading=true;
         status.show("Downloading update...");
         final int pendingCode=pr.getInt("pendingCode",0);
         final String pendingName=pr.getString("pendingName","");
@@ -473,7 +510,7 @@ public class UpdateManager {
                 act.runOnUiThread(new Runnable(){public void run(){
                     // v4.94 clear only after launch attempt below
                     if(act.isFinishing()||act.isDestroyed()){
-                        downloading=false; return; }
+                        downloading.set(false); return; }
                     try{
                         Intent i=new Intent(Intent.ACTION_VIEW);
                         i.setDataAndType(uri,"application/vnd.android.package-archive");
@@ -488,11 +525,11 @@ public class UpdateManager {
                         status.show("Could not open installer. Opening the GitHub page in your browser.");
                         try{ act.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(RELEASE_PAGE))); }catch(Exception e2){}
                     }
-                    downloading=false;
+                    downloading.set(false);
                 }});
             }catch(final Throwable e){
-                downloading=false;
-                cleanupUpdateFiles(act);
+                downloading.set(false);
+                cleanupUpdateFiles(act,false);
                 act.runOnUiThread(new Runnable(){public void run(){
                     if(act.isFinishing()||act.isDestroyed()) return;
                     status.show("Download failed ("+e.getMessage()+"). Check your internet and tap Update again.");

@@ -1,7 +1,7 @@
 # Instaweather
 
 Asif's personal weather-alert app for Huawei Mate 60 Pro Plus, HarmonyOS 7, Bangladesh.
-Current version: 3.85 (see `version.json` for the live published version)
+Current version: see `version.json` for the live published version
 
 ## What it does
 

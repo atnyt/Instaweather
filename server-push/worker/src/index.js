@@ -159,7 +159,11 @@ const QUOTA_RESERVE = 0.8; // last 20%: essential emergency only
 function emergencyPaceOk(used, cap, elapsedFrac) {
   if (!cap || cap <= 0) return true;
   const frac = Math.max(0, Math.min(1, elapsedFrac || 0));
-  return used < Math.floor(cap * Math.min(1, frac + 0.15));
+  // Day-1 spend guard: the old flat +15% let 15% of a monthly
+  // cap burn on day 1. Allowance grows with pace: ~3% at
+  // period start, ~63% mid-period, 100% only at period end.
+  return used < Math.floor(cap *
+    Math.min(1, frac * 1.2 + 0.03));
 }
 // v4.19 blend staleness for thunder (pure): age unknown or
 // >10 min counts stale; a just-fetched blend (age 0) is fresh.
@@ -176,6 +180,25 @@ function calibrationAgeOk(ageMs) {
 const CONTROL_TTL_SEC = 900;
 const CONTROL_RESEND_AFTER_MS = 3 * 60 * 1000;
 const CONTROL_MAX_RESENDS = 3;
+// Failed (not FCM-accepted) control sends back off
+// exponentially and stop after this many: attempts counts
+// accepted sends only, so without a failure budget a dead
+// FCM path was retried every ~60s indefinitely.
+const CONTROL_MAX_FAILED = 12;
+const CONTROL_MAX_AGE_MS = 2 * 3600 * 1000;
+function controlFailBackoffMs(failedAttempts) {
+  return Math.min(15 * 60000,
+    60000 * Math.pow(2, Math.min(Math.max(0,
+      (failedAttempts || 1) - 1), 4)));
+}
+function controlRetryDue(cur, now) {
+  if (!cur || cur.ackedAt) return false;
+  if ((cur.failedAttempts || 0) >= CONTROL_MAX_FAILED)
+    return false;
+  if (cur.ts && now - cur.ts > CONTROL_MAX_AGE_MS &&
+      (cur.attempts || 0) > 0) return false;
+  return !(cur.nextRetryAt && now < cur.nextRetryAt);
+}
 
 // ---------------- v3.87 event identity + places ----------------
 // cyrb53: small deterministic string hash (no async crypto, same
@@ -196,6 +219,12 @@ function hashStr(s) {
 }
 // Dedupe window per key (seconds); mirrors the app windows used
 // for the alert/<locKey>/<key> records.
+// Self-imposed daily caps follow the user's Dhaka day, not
+// UTC (provider quota ledgers stay UTC — see quotaPeriod).
+function dhakaDayKey(nowMs) {
+  return new Date((nowMs || Date.now()) + 6 * 3600000)
+    .toISOString().slice(0, 10);
+}
 function dedupeWindowSec(key) {
   return (key === "rain_start" || key === "temp_swing") ? 6 * 3600
     : key === "lightning" ? 20 * 60 : 2 * 3600;
@@ -254,8 +283,12 @@ async function resolveEventId(scope, keys, sev, now) {
       const led = await cacheGet("ackledger/" + prev.eventId);
       // v4.94: only shown/stopped counts as acked; a mere
       // "received" must not mint a fresh eventId (double buzz)
+      // "sound" also acks (pending row is dropped on it):
+      // reusing that eventId would make the app dedupe a
+      // genuinely new bundle it already heard once.
       acked = !!(led && (led.stage === "shown" ||
-        led.stage === "stopped" || !led.stage));
+        led.stage === "stopped" || led.stage === "sound" ||
+        !led.stage));
       if (!acked && await pendingInit().catch(() => false)) {
         bumpSubreq();
         const row = await ENV.DB.prepare(
@@ -395,7 +428,12 @@ export default {
     // (quota unchanged). Self-heal: if the last weather run is
     // >12 min old (missed cron), run it now regardless of minute.
     ctx.waitUntil((async () => {
-      await cachePut("heartbeat", { at: Date.now() }, 3600).catch(() => {});
+      // Heartbeat DO alarm (20s) is the writer; the cron
+      // writes directly only when no DO is bound, so the
+      // same D1 row is not written twice per minute.
+      if (!env.HEARTBEAT)
+        await cachePut("heartbeat", { at: Date.now() }, 3600)
+          .catch(() => {});
       await ensureHeartbeat(env).catch(() => {}); // DO alarm 20s chain
       // Backup ack-resender (watchdog is primary, every 10s): if a
       // control push got no ack in ~3 min, resend same controlId.
@@ -419,7 +457,7 @@ export default {
         // (6h) so quota can never run away.
         const rm = await cacheGet("riskmode").catch(() => null);
         if (rm && rm.until > Date.now()) {
-          const dayKey = "riskday/" + new Date().toISOString().slice(0, 10);
+          const dayKey = "riskday/" + dhakaDayKey(Date.now());
           // Atomic claim (casKv): overlapping crons cannot both
           // read n=359 and both run fast past the daily cap.
           const claim = await casKv(dayKey, cur => {
@@ -612,6 +650,20 @@ async function cacheGetManyRO(names) {
   }
   for (const n of names) out[n] = await cacheGetRO(n).catch(() => null);
   return out;
+}
+// Strict kv read: D1/corrupt errors throw instead of
+// reading as "absent" (BMD cancel map: absent vs unreadable
+// decides whether a cancelled warning stays pending).
+async function cacheGetStrict(name) {
+  if (ENV && ENV.DB) {
+    await dbInit();
+    bumpSubreq();
+    const row = await ENV.DB.prepare(
+      "SELECT v, exp FROM kv WHERE k = ?").bind(name).first();
+    if (!row || row.exp <= Date.now()) return null;
+    return JSON.parse(row.v);
+  }
+  return cacheGet(name);
 }
 async function health(req, env) {
   // Auth first (secret compare, no I/O): the public shape is
@@ -948,33 +1000,41 @@ function tokenDeadActive(sync, nowMs) {
   if (!Number.isFinite(at) || at <= 0 || at > now) return false;
   return now - at < TOKEN_DEAD_TTL_MS;
 }
+// Tokens proven dead in THIS isolate: a snapshot taken
+// before the clear must not reuse the dead token later in
+// the same run (runCheck/calendar/BMD capture token once).
+const deadTokenHashes = new Set();
 function syncToken(env, sync) {
-  if (sync && sync.token) return sync.token;
+  if (sync && sync.token &&
+      !deadTokenHashes.has(tokenHashPure(sync.token)))
+    return sync.token;
+  // Dead this run: fall through — a different live
+  // DEVICE_TOKEN fallback may still deliver.
   const fb = env && env.DEVICE_TOKEN;
-  if (!fb) return null;
+  if (!fb || deadTokenHashes.has(tokenHashPure(fb)))
+    return null;
   if (tokenDeadActive(sync) &&
       tokenHashPure(fb) === sync.tokenDeadHash) return null;
   return fb;
 }
 async function clearDeadSyncToken(env, deadToken) {
   if (!deadToken) return false;
+  deadTokenHashes.add(tokenHashPure(deadToken));
+  if (deadTokenHashes.size > 8)
+    deadTokenHashes.delete(deadTokenHashes.values().next().value);
   if (env) ENV = env;
   const hash = tokenHashPure(deadToken);
   const now = Date.now();
   try {
     const r = await casKv("sync", cur => {
       if (!cur) {
-        // DEVICE_TOKEN-only deployment: create the marker
-        // record with the same defaults a missing sync
-        // would have used, so readers never see a
-        // half-shaped sync.
-        return { value: {
-          lat: num(env && env.LAT) ?? DEFAULT_LAT,
-          lon: num(env && env.LON) ?? DEFAULT_LON,
-          name: (env && env.PLACE_NAME) || DEFAULT_NAME,
-          token: null, tokenDeadAt: now, tokenDeadHash: hash,
-          route: null, departure: 0, places: [],
-          locationOff: false, syncVersion: null, at: now },
+        // Marker only (same as watchdog): never fabricate a
+        // place — a made-up Dhaka/env record would override
+        // the real saved place for every reader. Readers
+        // treat no-coordinate sync as "no synced place"
+        // (syncLatLonPure).
+        return { value: { token: null, tokenDeadAt: now,
+          tokenDeadHash: hash, tokenDeadOnly: true, at: now },
           result: true };
       }
       // Sync token already null (cleared/tokenless sync) but
@@ -1008,7 +1068,8 @@ function newControl(down, simulate) {
     body: down
       ? "Weather server check stopped. Backup check started on your phone."
       : "Weather server is working again. Backup check off.",
-    ackedAt: null, attempts: 0, lastSentAt: null, lastAttemptAt: null,
+    ackedAt: null, attempts: 0, failedAttempts: 0,
+    nextRetryAt: 0, lastSentAt: null, lastAttemptAt: null,
   };
 }
 function controlSummary(c) {
@@ -1017,6 +1078,7 @@ function controlSummary(c) {
     controlId: c.controlId, type: c.type, ts: c.ts,
     acked: !!c.ackedAt, ackedAt: c.ackedAt || null,
     attempts: c.attempts || 0,
+    failedAttempts: c.failedAttempts || 0,
     resends: Math.max(0, (c.attempts || 0) - 1),
     lastSentAt: c.lastSentAt || null,
     pendingAck: !c.ackedAt && (c.attempts || 0) > 0,
@@ -1074,8 +1136,24 @@ async function recordControlSent(controlId) {
   const r = await updateControl(cur =>
     cur && cur.controlId === controlId
       ? { ...cur, attempts: (cur.attempts || 0) + 1,
+          failedAttempts: 0, nextRetryAt: 0,
           lastSentAt: now, lastAttemptAt: now }
       : null);
+  return !!r.changed;
+}
+// A failed control send counts toward the failure budget
+// and arms the exponential backoff (attempts stays
+// FCM-accepted only, as documented).
+async function recordControlFailed(controlId) {
+  const now = Date.now();
+  const r = await updateControl(cur => {
+    if (!cur || cur.controlId !== controlId || cur.ackedAt)
+      return null;
+    const failed = (cur.failedAttempts || 0) + 1;
+    return { ...cur, failedAttempts: failed,
+      lastAttemptAt: now,
+      nextRetryAt: now + controlFailBackoffMs(failed) };
+  });
   return !!r.changed;
 }
 function sendControlPush(env, token, control) {
@@ -1158,7 +1236,8 @@ async function alertControl(req, env, down) {
       }
       // Resend cap is a hard cap on every road: initial send +
       // CONTROL_MAX_RESENDS, then no more, whoever asks.
-      if ((cur.attempts || 0) > CONTROL_MAX_RESENDS) {
+      if ((cur.attempts || 0) > CONTROL_MAX_RESENDS ||
+          !controlRetryDue(cur, now)) {
         cappedControl = true; return null;
       }
       control = { ...cur, lastAttemptAt: now };
@@ -1207,6 +1286,8 @@ async function alertControl(req, env, down) {
   if (intendedWrite && !ctlWrite.changed)
     return json({ ok: false, error: "control state persist failed" }, 503);
   const r = await sendControlPush(env, token, control);
+  if (!r.ok) await recordControlFailed(control.controlId)
+    .catch(() => {});
   if (r.ok && !(await recordControlSent(control.controlId)))
     return json({ ok: false, sent: true, persistFailed: true,
       controlId: control.controlId, type, ts: control.ts,
@@ -1253,7 +1334,10 @@ async function pendingInitOnce() {
   // v3.87: eventId + ALL bundle keys + place travel with the row,
   // so a pending flush dedupes exactly like the original push.
   for (const col of ["repushCount INTEGER", "lastPushAt INTEGER",
-      "eventId TEXT", "keys TEXT", "place TEXT", "placeId TEXT"]) {
+      "eventId TEXT", "keys TEXT", "place TEXT", "placeId TEXT",
+      // Calendar backup rows repush as their own type with
+      // the eventKey the phone dedupes by (claimShown).
+      "type TEXT", "eventKey TEXT", "important INTEGER"]) {
     try {
       bumpSubreq();
       await ENV.DB.prepare(
@@ -1286,7 +1370,9 @@ function normalizePendingRow(x) {
   return { ...x, key: x.key || keys[0] || "",
     eventId: x.eventId || x.alertId || "",
     keys: keys.join(","), dedupeKeys: keys,
-    place: x.place || "", placeId: x.placeId || "" };
+    place: x.place || "", placeId: x.placeId || "",
+    type: x.type || "alert", eventKey: x.eventKey || "",
+    important: x.important ? 1 : 0 };
 }
 async function pendingStore(a) {
   const now = Date.now();
@@ -1294,11 +1380,22 @@ async function pendingStore(a) {
   const row = { ...a, createdAt: a.createdAt || now,
     // Caller expiry (BMD CAP <expires>) can only shorten the
     // severity window, never extend it.
-    expiresAt: Math.min((a.createdAt || now) + pendingExpiryMs(a.sev || 1),
-      Number.isFinite(a.expiresAt) ? a.expiresAt : Infinity),
+    // Calendar rows may carry a longer explicit expiry
+    // (reminder due days before the event; holiday notice
+    // until the day ends) capped at 7 days; every other
+    // caller expiry can only shorten, as before.
+    expiresAt: a.allowLongExpiry &&
+        Number.isFinite(a.expiresAt)
+      ? Math.min(a.expiresAt, (a.createdAt || now) +
+          7 * 24 * 3600 * 1000)
+      : Math.min((a.createdAt || now) +
+          pendingExpiryMs(a.sev || 1),
+          Number.isFinite(a.expiresAt) ? a.expiresAt : Infinity),
     repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null,
     eventId: a.eventId || a.alertId || "", keys: keys.join(","),
-    place: a.place || "", placeId: a.placeId || "" };
+    place: a.place || "", placeId: a.placeId || "",
+    type: a.type || "alert", eventKey: a.eventKey || "",
+    important: a.important ? 1 : 0 };
   if (await pendingInit().catch(() => false)) {
     // Atomic dedupe: the old SELECT-then-INSERT let two
     // concurrent stores of the same event (different alertIds)
@@ -1310,14 +1407,15 @@ async function pendingStore(a) {
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
         .bind(now),
       ENV.DB.prepare(
-        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId)" +
-        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?" +
+        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important)" +
+        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?" +
         " WHERE NOT EXISTS (SELECT 1 FROM pending_alerts" +
         " WHERE eventId = ? AND ackedAt IS NULL AND expiresAt > ?)")
         .bind(row.alertId, row.key || "", row.title || "", row.body || "",
           row.sev || 1, row.createdAt, row.expiresAt,
           row.repushCount, row.lastPushAt, row.eventId, row.keys,
-          row.place, row.placeId, row.eventId, now),
+          row.place, row.placeId, row.type, row.eventKey,
+          row.important, row.eventId, now),
     ]);
     bumpSubreq();
     const r = await ENV.DB.prepare(
@@ -1365,7 +1463,7 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
     return ((r && r.results) || []).map(normalizePendingRow);
@@ -1490,16 +1588,27 @@ async function maybeRepushPending(env, maxSends) {
     if (!(await pendingClaimRepush(row.alertId, done, stage, now)
         .catch(() => false))) continue;
     n++; // attempt counts toward the per-invocation cap
+    const isCal = row.type === "calendar_reminder" ||
+      row.type === "calendar_holiday";
     const r = await sendPush(env, token, {
       title: row.title, body: row.body,
       ttlSec: Math.max(60, Math.floor((row.expiresAt - now) / 1000)),
-      data: { type: "alert", alertId: row.alertId,
-        ...eventData(row.eventId || row.alertId,
-          row.keys || row.key, row.place, row.placeId),
-        sev: String(row.sev), title: row.title,
-        body: row.body, ts: String(row.createdAt),
-        repush: String(stage) },
-      tag: row.key || "instaweather",
+      data: isCal
+        ? { type: row.type, alertId: row.alertId,
+            eventId: row.eventId || row.alertId,
+            eventKey: row.eventKey || "",
+            sev: String(row.sev),
+            important: row.important ? "1" : "0",
+            title: row.title, body: row.body,
+            ts: String(row.createdAt),
+            repush: String(stage) }
+        : { type: "alert", alertId: row.alertId,
+            ...eventData(row.eventId || row.alertId,
+              row.keys || row.key, row.place, row.placeId),
+            sev: String(row.sev), title: row.title,
+            body: row.body, ts: String(row.createdAt),
+            repush: String(stage) },
+      tag: isCal ? row.alertId : (row.key || "instaweather"),
     }).catch(() => ({ ok: false }));
     await recordDelivery(row.alertId, { key: row.key, sev: row.sev,
       createdAt: row.createdAt, sentAt: now, fcmOk: !!r.ok,
@@ -1694,7 +1803,7 @@ async function pushTestDelayed(req, env) {
     if (active.length + delays.length > 3)
       return json({ ok: false,
         error: "max 3 tests scheduled, cancel first" }, 409);
-    const dayKey = "push-test-day/" + new Date().toISOString().slice(0, 10);
+    const dayKey = "push-test-day/" + dhakaDayKey(now);
     const dayClaim = await casKv(dayKey, cur => {
       const n = cur && Number.isFinite(cur.n) ? cur.n : 0;
       return n + delays.length <= 30
@@ -1852,9 +1961,18 @@ async function ack(req, env) {
       }, 7 * 24 * 3600).catch(() => null);
       if (!lr || lr.conflict) ackError = true;
     }
-    const dAck = await deliveryAck(ackId, stage,
-      typeof body.ts === "number" ? body.ts : null)
-      .then(() => true).catch(() => false);
+    // Delivery ledger under BOTH ids (sender records by
+    // alertId, repush/ack may name the eventId): updating
+    // only one left the other record looking unacked.
+    let dAck = true;
+    for (const did of new Set([body.alertId, body.eventId]
+        .filter(x => typeof x === "string" && x &&
+          x.length <= 200))) {
+      const okOne = await deliveryAck(did, stage,
+        typeof body.ts === "number" ? body.ts : null)
+        .then(() => true).catch(() => false);
+      if (!okOne) dAck = false;
+    }
     if (!dAck) ackError = true;
     let removed = false;
     if (stage !== "received") {
@@ -1936,6 +2054,7 @@ async function maybeResendControl(env) {
     if (!c || c.controlId !== cur.controlId || c.ackedAt) return null;
     if ((c.attempts || 0) < 1 || (c.attempts || 0) > CONTROL_MAX_RESENDS)
       return null;
+    if (!controlRetryDue(c, now)) return null;
     if (now - (c.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS) return null;
     if (now - (c.lastAttemptAt || 0) < 60000) return null;
     claimed = { ...c, lastAttemptAt: now };
@@ -1945,6 +2064,8 @@ async function maybeResendControl(env) {
   const token = syncToken(env, syncPre);
   if (!token) return { resent: false };
   const r = await sendControlPush(env, token, claimed);
+  if (!r.ok) await recordControlFailed(claimed.controlId)
+    .catch(() => {});
   const recorded = r.ok
     ? await recordControlSent(claimed.controlId) : false;
   return { resent: !!r.ok && recorded, sent: !!r.ok,
@@ -2066,8 +2187,11 @@ async function sync(req, env) {
       if (!validLatLon(lat, lon))
         return { abort: true, result: { ok: false,
           error: "bad lat/lon" } };
+      // Never bake the DEVICE_TOKEN env fallback into the
+      // sync record: a later env rotation would lose to the
+      // stale baked copy forever. Fallback stays env-only.
       let token = typeof body.token === "string" && body.token
-        ? body.token : (prev.token || syncToken(env, prev));
+        ? body.token : (prev.token || null);
       // v4.93 stale sync token: the known-dead token is
       // never resurrected by /sync; the response tells the
       // app to re-register. A different token clears this.
@@ -2382,6 +2506,9 @@ async function handover(req, env) {
     journal.push({ eventId, alertId, key: keys[0], keys, sev,
       place: placeName, placeId, firedAt });
   }
+  if (droppedInvalid > 0 &&
+      !partialReasons.includes("invalid-entries"))
+    partialReasons.push("invalid-entries");
   if (partialReasons.length) {
     // Do not advance/store the epoch record on a partial
     // handover: the retry (same epoch) must reprocess fully.
@@ -2490,14 +2617,25 @@ async function runCheck(env, fast) {
   // 10,000/day: blend lightens 9 -> 3 models; >=100%: blend
   // skips. The main call is NEVER stopped by the guard. AQI and
   // route calls count themselves in fetchAqi/routeAlerts.
-  const omUsed = await ledgerUsed("openmeteo").catch(() => 0);
-  const blendModels = fast || omUsed >= QUOTA.openmeteo.cap ? null
+  // Ledger unreadable = quota unknown: optional Open-Meteo
+  // work (blend/AQI/route/secondary) fails closed/degraded
+  // instead of fetching uncounted; the main call still runs
+  // (never quota-stopped) but is marked degraded.
+  const omUsed = await ledgerUsed("openmeteo")
+    .catch(() => null);
+  if (omUsed == null) sources.openMeteoQuota =
+    "degraded:ledger-unreadable";
+  const blendModels = fast || omUsed == null ||
+      omUsed >= QUOTA.openmeteo.cap ? null
     : omUsed >= QUOTA.openmeteo.cap * QUOTA_GUARD ||
         !optionalBudgetOk(9)
       ? MODELS.slice(0, 3) : MODELS;
   if (blendModels && blendModels.length < MODELS.length)
     sources.blendLightened = blendModels.length;
-  await ledgerCount("openmeteo", 1).catch(() => 0);
+  const omCounted = await ledgerCount("openmeteo", 1)
+    .then(() => true).catch(() => false);
+  if (!omCounted) sources.openMeteoQuota =
+    "degraded:ledger-unwritable";
   const [main, aqi] = await Promise.all([
     fetchMain(lat, lon).catch(() => null),
     tiered("aqi", locKey, (night ? 60 : 15) * 60, () => fetchAqi(lat, lon)).catch(() => null),
@@ -2514,7 +2652,12 @@ async function runCheck(env, fast) {
     // cached blend must not suppress/downgrade fresh thunder.
     const blendForce = isThunder(main.code)
       || isRainCode(main.code) || main.precip > 0;
-    blend = await tiered("blend", locKey, (blendHint ? 30 : 60) * 60,
+    // Cache key carries the model tier: a lightened
+    // 3-model blend must never serve as the full 9-model
+    // blend (or vice versa) from the same tier row.
+    blend = await tiered("blend",
+      locKey + "#m" + blendModels.length,
+      (blendHint ? 30 : 60) * 60,
       async () => {
         // Optional source: if the ledger cannot count it, do
         // not fetch uncounted (fail closed, serve stale blend).
@@ -2532,7 +2675,8 @@ async function runCheck(env, fast) {
   sources.aqi = tierSourceStatus("aqi", aqi);
   // v4.19 truthful: stale-served blend says degraded:..., not ok.
   sources.blend = fast ? "skipped-fast"
-    : !blendModels ? "skipped-quota"
+    : !blendModels ? (omUsed == null
+        ? "degraded:quota-ledger" : "skipped-quota")
     : !main ? "skipped-no-main"
     : tierSourceStatus("blend", blend);
   // Source-down episode: 2 consecutive main failures -> one sev2
@@ -2599,6 +2743,11 @@ async function runCheck(env, fast) {
       now - metar.obsMs <= 60 * 60 * 1000);
     if (metar && metar.fog && !metarFog)
       sources.metarFogStale = true;
+    // Stale-served METAR must not vote sky either.
+    if (metar && tierStatus.metar !== "ok" &&
+        (tierAgeMin.metar == null || tierAgeMin.metar > 30)) {
+      metar = null; sources.metar = "degraded:sky-stale";
+    }
     if (metarFog || (extra && extra.fog)) { code = 45; fogNow = true; }
     else {
       if (metar && metar.sky >= 2 && metar.sky > code) code = metar.sky;
@@ -2951,7 +3100,12 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   const loc = locKeyOf(p.lat, p.lon);
   const night = ((new Date(now).getUTCHours() + 6) % 24) >= 2 &&
     ((new Date(now).getUTCHours() + 6) % 24) < 4;
-  await ledgerCount("openmeteo", 1).catch(() => 0);
+  const counted = await ledgerCount("openmeteo", 1)
+    .then(() => true).catch(() => false);
+  if (!counted) {
+    sources["place_" + p.id] = "degraded:quota-ledger";
+    return [];
+  }
   const [main, aqi] = await Promise.all([
     fetchMain(p.lat, p.lon).catch(() => null),
     tiered("aqi", loc, (night ? 60 : 15) * 60,
@@ -3085,61 +3239,91 @@ async function lightPlaceCheck(env, p, token, now, sources) {
 // are 1 min apart, main fetch times out at 9s, so overlap is not
 // expected in practice).
 async function noteMainSource(env, ok, token, place, now) {
-  const st = (await cacheGet("source-down").catch(() => null)) ||
-    { fails: 0 };
+  // CAS claim on the episode record: the old plain
+  // read-modify-write let overlapping runs both count the
+  // same failure / both alert the same episode, and a
+  // swallowed state write re-alerted next check. Only the
+  // CAS winner alerts; a lost/failed claim retries next
+  // check instead of duplicating.
   if (ok) {
-    if (st.alertedAt) {
-      const alertId = "source-ok-" + now.toString(36);
-      const title = "Weather source back";
-      const body = "Open-Meteo is answering again. " +
-        `Server weather checks are normal.\n${place}`;
-      const eventId = makeEventId("source@" + slugId(place, "primary"),
-        ["source_ok"], 1, now);
-      const storedOk = await pendingStore({ alertId, eventId,
-        key: "source_ok", keys: ["source_ok"], place,
-        placeId: slugId(place, "primary"),
-        title, body, sev: 1, createdAt: now, lastPushAt: now })
-        .catch(() => false);
-      // v4.94: clear episode only when recovery alert stored;
-      // else next ok check retries instead of losing it
-      if (storedOk) {
-        if (st.alertId) await pendingAck(st.alertId).catch(() => {});
-        await cachePut("source-down", { fails: 0, at: now },
-          7 * 24 * 3600).catch(() => {});
+    let claim = null;
+    const r = await casKv("source-down", cur0 => {
+      claim = null;
+      const cur = cur0 || { fails: 0 };
+      if (cur.alertedAt && (!cur.recoveryClaimAt ||
+          now - cur.recoveryClaimAt > 10 * 60000)) {
+        claim = { alertId: cur.alertId };
+        return { value: { ...cur, fails: 0, at: now,
+          recoveryClaimAt: now }, result: "recover" };
       }
-      if (token) await sendPush(env, token, {
-        title, body, ttlSec: 3600,
-        data: { type: "alert", alertId,
-          ...eventData(eventId, ["source_ok"], place,
-            slugId(place, "primary")),
-          sev: "1", title, body, ts: String(now) },
-        tag: "source_ok",
-      }).then(r => recordDelivery(alertId, { key: "source_ok", sev: 1,
-        createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
-        .catch(() => {});
-    } else if (st.fails) {
-      await cachePut("source-down", { fails: 0, at: now },
-        7 * 24 * 3600).catch(() => {});
+      if (cur.fails || cur.alertedAt)
+        return { value: { fails: 0, at: now },
+          result: "clear" };
+      return { abort: true, result: "none" };
+    }, 7 * 24 * 3600).catch(() => null);
+    if (!r || r.result !== "recover" || !claim) return;
+    const alertId = "source-ok-" + now.toString(36);
+    const title = "Weather source back";
+    const body = "Open-Meteo is answering again. " +
+      `Server weather checks are normal.\n${place}`;
+    const eventId = makeEventId("source@" + slugId(place, "primary"),
+      ["source_ok"], 1, now);
+    const storedOk = await pendingStore({ alertId, eventId,
+      key: "source_ok", keys: ["source_ok"], place,
+      placeId: slugId(place, "primary"),
+      title, body, sev: 1, createdAt: now, lastPushAt: now })
+      .catch(() => false);
+    if (!storedOk) {
+      // Release the claim so the next ok check retries the
+      // recovery notice instead of losing it.
+      await casKv("source-down", cur =>
+        cur && cur.recoveryClaimAt === now
+          ? { value: { ...cur, recoveryClaimAt: 0 },
+              result: true }
+          : { abort: true, result: false },
+        7 * 24 * 3600).catch(() => null);
+      return;
     }
+    if (claim.alertId)
+      await pendingAck(claim.alertId).catch(() => {});
+    await casKv("source-down", cur =>
+      cur && cur.recoveryClaimAt === now
+        ? { value: { fails: 0, at: now }, result: true }
+        : { abort: true, result: false },
+      7 * 24 * 3600).catch(() => null);
+    if (token) await sendPush(env, token, {
+      title, body, ttlSec: 3600,
+      data: { type: "alert", alertId,
+        ...eventData(eventId, ["source_ok"], place,
+          slugId(place, "primary")),
+        sev: "1", title, body, ts: String(now) },
+      tag: "source_ok",
+    }).then(r2 => recordDelivery(alertId,
+      { key: "source_ok", sev: 1, createdAt: now,
+        sentAt: Date.now(), fcmOk: !!(r2 && r2.ok) }))
+      .catch(() => {});
     return;
   }
-  const fails = (st.fails || 0) + 1;
-  const next = { ...st, fails, at: now };
-  const alertNow = fails >= 2 && !st.alertedAt;
-  let alertId = null, title = null, body = null;
-  if (alertNow) {
-    alertId = "source-down-" + now.toString(36);
-    title = "Weather source problem";
-    body = `Main weather source (Open-Meteo) failed ${fails} ` +
-      "checks in a row. Server alerts may be delayed until it " +
-      `recovers.\n${place}`;
-    next.alertedAt = now;
-    next.alertId = alertId;
-  }
-  if (!alertNow) {
-    await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
-    return;
-  }
+  let claim = null;
+  const r = await casKv("source-down", cur0 => {
+    claim = null;
+    const cur = cur0 || { fails: 0 };
+    const fails = (cur.fails || 0) + 1;
+    if (fails >= 2 && !cur.alertedAt) {
+      const alertId = "source-down-" + now.toString(36);
+      claim = { alertId, fails };
+      return { value: { ...cur, fails, at: now,
+        alertedAt: now, alertId }, result: "alert" };
+    }
+    return { value: { ...cur, fails, at: now },
+      result: "count" };
+  }, 7 * 24 * 3600).catch(() => null);
+  if (!r || r.result !== "alert" || !claim) return;
+  const { alertId, fails } = claim;
+  const title = "Weather source problem";
+  const body = `Main weather source (Open-Meteo) failed ${fails} ` +
+    "checks in a row. Server alerts may be delayed until it " +
+    `recovers.\n${place}`;
   const eventId = makeEventId("source@" + slugId(place, "primary"),
     ["source_down"], 2, now);
   const storedDown = await pendingStore({ alertId, eventId,
@@ -3147,13 +3331,17 @@ async function noteMainSource(env, ok, token, place, now) {
     placeId: slugId(place, "primary"),
     title, body, sev: 2, createdAt: now, lastPushAt: now })
     .catch(() => false);
-  // v4.94: burn alertedAt only after pending store success;
-  // failure retries next check instead of silencing episode
-  if (storedDown)
-    await cachePut("source-down", next, 7 * 24 * 3600).catch(() => {});
-  else
-    await cachePut("source-down",
-      { ...st, fails, at: now }, 7 * 24 * 3600).catch(() => {});
+  if (!storedDown) {
+    // Release alertedAt (keep the fail count) so the next
+    // failed check retries instead of silencing the episode.
+    await casKv("source-down", cur =>
+      cur && cur.alertId === alertId
+        ? { value: { fails: cur.fails || fails, at: now },
+            result: true }
+        : { abort: true, result: false },
+      7 * 24 * 3600).catch(() => null);
+    return;
+  }
   if (token) await sendPush(env, token, {
     title, body, ttlSec: pendingExpiryMs(2) / 1000,
     data: { type: "alert", alertId,
@@ -3161,15 +3349,21 @@ async function noteMainSource(env, ok, token, place, now) {
         slugId(place, "primary")),
       sev: "2", title, body, ts: String(now) },
     tag: "source_down",
-  }).then(r => recordDelivery(alertId, { key: "source_down", sev: 2,
-      createdAt: now, sentAt: Date.now(), fcmOk: !!(r && r.ok) }))
-      .catch(() => {});
+  }).then(r2 => recordDelivery(alertId,
+    { key: "source_down", sev: 2, createdAt: now,
+      sentAt: Date.now(), fcmOk: !!(r2 && r2.ok) }))
+    .catch(() => {});
   await pingHealthFail(env).catch(() => {});
 }
 
 async function saveLastRun(now, sources, alertKeys, extra) {
-  await cachePut("lastrun", { at: new Date(now).toISOString(), sources,
-    alerts: alertKeys, ...(extra || {}) }, 7 * 24 * 3600).catch(() => {});
+  // Strict: a swallowed lastrun write read as a healthy
+  // run (healthcheck pinged) while health/watchdog saw a
+  // stale run and declared the server down. Throwing
+  // records lastrun-error and skips the ping instead.
+  await cachePut("lastrun", { at: new Date(now).toISOString(),
+    sources, alerts: alertKeys, ...(extra || {}) },
+    7 * 24 * 3600, true);
 }
 
 function routeExpired(sync, now) {
@@ -3195,7 +3389,9 @@ async function routeAlerts(sync, now, prev) {
       "&current=temperature_2m,weather_code,precipitation,wind_gusts_10m" +
       "&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m" +
       "&timezone=Asia%2FDhaka&forecast_days=2";
-    await ledgerCount("openmeteo", 1).catch(() => 0);
+    const counted = await ledgerCount("openmeteo", 1)
+      .then(() => true).catch(() => false);
+    if (!counted) break; // optional: fail closed, degraded
     const root = await fetchJson(u).catch(() => null);
     if (!root || !root.current) continue;
     okPoints++;
@@ -3502,8 +3698,12 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
     v.fog === 1 && fogFresh[i]).length;
   const fog = (fogVotes >= 2 ||
     (src[0].fog === 1 && bmdFreshNear && fogFresh[0])) ? 1 : 0;
-  let sky = src[0].sky >= 0 ? src[0].sky : -1;
-  const agreed = agreedSky([src[1].sky, src[2].sky, src[3].sky]);
+  // Sky votes need the same freshness as fog: a stale-tier
+  // or old-observation sky must not paint the current sky.
+  const skyFresh = fogFresh;
+  let sky = src[0].sky >= 0 && skyFresh[0] ? src[0].sky : -1;
+  const agreed = agreedSky([1, 2, 3].map(i =>
+    skyFresh[i] ? src[i].sky : -1));
   if (agreed >= 0) sky = Math.max(sky, agreed);
   return { sky, fog };
 }
@@ -3553,9 +3753,12 @@ async function fetchBmd(lat, lon) {
   const descFog = !!best.fogDesc &&
     Date.now() - best.fogRep <= 2 * 3600 * 1000;
   return {
-    row: { sky: best.cloud >= 0 ? cloudCode(0, best.cloud) : -1,
+    row: { sky: best.cloud >= 0 &&
+        Date.now() - best.cloudRep <= 2 * 3600 * 1000
+        ? cloudCode(0, best.cloud) : -1,
       visM: best.visM, fog: visFog || descFog ? 1 : 0,
-      fogAt: visFog ? best.visRep : descFog ? best.fogRep : 0 },
+      fogAt: visFog ? best.visRep : descFog ? best.fogRep : 0,
+      obsMs: best.cloudRep || best.rep },
     freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
     rep: best.rep, distKm: best.d,
   };
@@ -3641,8 +3844,10 @@ async function lightningAlert(env, lat, lon, risk, now) {
   if (risk <= 0) return none("gated");
   const month = new Date(now).toISOString().slice(0, 7);
   const status = await cacheGet("xwstatus/" + month);
-  if (status && (status.kind === "401" || status.kind === "429") &&
-      now - (status.at || 0) < 24 * 3600 * 1000)
+  // 401/429 blocks for the whole ledger month (the key is
+  // month-scoped), not 24h: retrying daily burned polls
+  // against a dead key / exhausted monthly quota.
+  if (status && (status.kind === "401" || status.kind === "429"))
     return none("degraded:blocked-" + status.kind);
   const last = await cacheGet("xwlast");
   const interval = risk >= 2 ? 3 * 60 * 1000 : 5 * 60 * 1000;
@@ -3650,7 +3855,7 @@ async function lightningAlert(env, lat, lon, risk, now) {
     return none("throttled:recent-poll");
   // Daily cap: 30/day; emergency (risk 2) may use 60/day only
   // while monthly use is below 70% of the 900 cap.
-  const dayKey = "xwday/" + new Date(now).toISOString().slice(0, 10);
+  const dayKey = "xwday/" + dhakaDayKey(now);
   const dayRec = await cacheGet(dayKey);
   const dayUsed = dayRec ? dayRec.n || 0 : 0;
   // Ledger unreadable: assume the reserve is gone (30/day cap),
@@ -3892,6 +4097,11 @@ function calibrationSummary(rec) {
 const tierErrors = {};
 const tierStatus = {};
 const tierAgeMin = {};
+// In-isolate tier memory: if the D1/Cache write after a
+// quota-counted fetch fails, the fresh data (and failure
+// backoff) still serves from memory for its TTL instead
+// of re-burning quota on the very next run.
+const tierMemCache = new Map();
 function tierSourceStatus(name, data) {
   if (data != null) return tierStatus[name] || "ok";
   return tierStatus[name] || ("err:" + (tierErrors[name] || "?"));
@@ -3903,7 +4113,12 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
   const forceAgeMs = (quotaOpts && quotaOpts.forceAgeMs) || 0;
   const key = "src/" + name + "/" + locKey;
   const now = Date.now();
-  const hit = await cacheGet(key);
+  let hit = await cacheGet(key);
+  const mem = tierMemCache.get(key);
+  if (mem && (!hit || hit.v !== 2 ||
+      (mem.at || 0) > (hit.at || 0) ||
+      (mem.retryAt || 0) > (hit.retryAt || 0)))
+    hit = mem;
   const legacy = !!(hit && hit.v !== 2);
   const baseTtlSec = ttlSec;
   // A future fetchedAt is corruption: it would read as fresh
@@ -3951,8 +4166,14 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
     // A cache-write failure must not discard fresh data or be
     // misreported as a fetch failure (backoff + stale serve):
     // the data is in hand, use it; next run simply refetches.
-    await cachePut(key, { v: 2, at: Date.now(), data, retryAt: 0, fails: 0 },
-      ttlSec + 2 * 24 * 3600).catch(() => {});
+    const rec = { v: 2, at: Date.now(), data,
+      retryAt: 0, fails: 0 };
+    tierMemCache.set(key, rec);
+    if (tierMemCache.size > 64)
+      tierMemCache.delete(tierMemCache.keys().next().value);
+    await cachePut(key, rec, ttlSec + 2 * 24 * 3600)
+      .catch(() => cachePut(key, rec,
+        ttlSec + 2 * 24 * 3600).catch(() => {}));
     tierStatus[name] = "ok";
     tierAgeMin[name] = 0;
     delete tierErrors[name];
@@ -3966,9 +4187,11 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
                              : 5 * 60 * 1000;
     const retryMs = Math.min(60 * 60 * 1000,
       baseMs * Math.pow(2, Math.min(fails - 1, 3)));
-    await cachePut(key, { v: 2, at: fetchedAt || 0,
+    const failRec = { v: 2, at: fetchedAt || 0,
       data: hit && !legacy ? hit.data : null,
-      retryAt: now + retryMs, fails }, ttlSec + 2 * 24 * 3600)
+      retryAt: now + retryMs, fails };
+    tierMemCache.set(key, failRec);
+    await cachePut(key, failRec, ttlSec + 2 * 24 * 3600)
       .catch(() => {});
     return serveStale("fetch-failed");
   }
@@ -4104,6 +4327,7 @@ async function quotaReport() {
     out[name] = {
       used, cap: q.cap, pct, projected,
       essential: q.essential, period: q.period,
+      periodTimezone: "UTC", // provider ledger boundary
       elapsedDays: Math.round(elapsedDays * 10) / 10,
       status: used >= q.cap ? "exhausted"
         : pct >= 90 ? "guard90-essential-only"
@@ -4328,14 +4552,16 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
       const inGeom = (la, lo) =>
         polys.some(p => pointInPolygon(la, lo, p)) ||
         circles.some(c => pointInCircle(la, lo, c));
-      const matched = (places || []).find(pl =>
-        inGeom(pl.lat, pl.lon)) || null;
+      const primaryIn = inGeom(lat, lon);
+      const matched = primaryIn ? null
+        : (places || []).find(pl =>
+            inGeom(pl.lat, pl.lon)) || null;
       // Relevance: when the CAP carries geometry, geometry
       // decides — an areaDesc mentioning Dhaka must not make a
       // warning whose polygon excludes the user relevant. The
       // description is only the fallback for geometry-less
       // areas (Dhaka / Munshiganj by name).
-      const relevant = inGeom(lat, lon) || !!matched ||
+      const relevant = primaryIn || !!matched ||
         (extraLat != null && extraLon != null &&
           inGeom(extraLat, extraLon)) ||
         (!polys.length && !circles.length &&
@@ -4353,9 +4579,13 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
         expires, areas,
         place: matched ? matched.name : "",
         placeId: matched ? matched.id : "",
+        primary: primaryIn ? 1 : 0,
         english: lang.startsWith("en") ? 1 : 0 };
       if (!best || cand.sev > best.sev ||
-          (cand.sev === best.sev && cand.english > best.english))
+          (cand.sev === best.sev &&
+            (cand.primary > best.primary ||
+              (cand.primary === best.primary &&
+                cand.english > best.english))))
         best = cand;
     }
     if (!best) {
@@ -4367,12 +4597,12 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
         return { ok: false, why: "headline" };
       return { ok: false, why: "area" };
     }
-    delete best.english;
+    delete best.english; delete best.primary;
     return best;
   } catch { return { ok: false, why: "parse" }; }
 }
-const BMD_QUEUE_CAP = 50;
-const BMD_SEEN_CAP = 300;
+const BMD_QUEUE_CAP = 200;
+const BMD_SEEN_CAP = 2000;
 const BMD_MAX_ATTEMPTS = 20;
 // BMD CAP poll (Bug4): a GUID is marked seen ONLY after its CAP
 // document validated AND the alert was enqueued in pending (or on
@@ -4435,8 +4665,10 @@ async function pollBmdCapLocked(env, maxItems) {
           if (guid && link && !seen.has(guid) && !queued.has(guid)) {
             queued.add(guid); // same GUID twice in one RSS feed
             // must queue once, not once per <item>
-            items.push({ guid, link, pub: pub || null, attempts: 0,
-              nextTryAt: 0 });
+            // Missing pubDate is not a terminal reject:
+            // queue time stands in and CAP expiry decides.
+            items.push({ guid, link, pub: pub || now,
+              attempts: 0, nextTryAt: 0 });
           }
         }
         items.sort((a, b) => (b.pub || 0) - (a.pub || 0)); // newest first
@@ -4488,8 +4720,11 @@ async function pollBmdCapLocked(env, maxItems) {
       item.nextTryAt = now + waitMin * 60 * 1000;
       await save();
     };
-    // Terminal rejects (never alert, safe to mark seen):
-    if (!item.pub || now - item.pub > 48 * 3600 * 1000) {
+    // No pubDate age reject: a long-duration warning
+    // published >48h ago is still valid until its CAP
+    // <expires>; validateBmdCap enforces that. Only a
+    // future-dated item beyond skew is terminal.
+    if (item.pub && item.pub > now + 24 * 3600 * 1000) {
       await dropTerminal(); continue;
     }
     let u; try { u = new URL(item.link); } catch { await dropTerminal(); continue; }
@@ -4516,7 +4751,7 @@ async function pollBmdCapLocked(env, maxItems) {
       let ackFailed = false;
       for (const ref of v.references) {
         try {
-          const map = await cacheGet("bmd-id/" + hashStr(ref));
+          const map = await cacheGetStrict("bmd-id/" + hashStr(ref));
           if (map && map.alertId) await pendingAck(map.alertId);
           if (map && map.eventId)
             await pendingAckByEvent(map.eventId);
@@ -4536,11 +4771,15 @@ async function pollBmdCapLocked(env, maxItems) {
     // Deterministic from the CAP GUID: same warning, same event.
     const eventId = "ev-bmd-" + hashStr(item.guid);
     const title = v.sev >= 3 ? "Emergency" : "BMD warning";
-    const body = (v.headline +
+    // Byte cap, not chars: 900 Bangla chars is ~2700
+    // bytes and title+body travel twice (data+notif),
+    // crossing FCM's 4KB limit. 1200 body bytes keeps
+    // the whole payload safely under it.
+    const body = truncateUtf8(v.headline +
       (v.instruction ? "\n" + v.instruction : "") +
       (v.place ? "\n" + v.place : "") +
-      "\nSource: Bangladesh Meteorological Department (BMD)")
-      .slice(0, 900);
+      "\nSource: Bangladesh Meteorological Department (BMD)",
+      1200);
     // Enqueue first; only a successful enqueue earns seen+push.
     const enqueued = await pendingStore({ alertId, eventId,
       key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
@@ -4564,7 +4803,7 @@ async function pollBmdCapLocked(env, maxItems) {
     let updateAckFailed = false;
     for (const ref of v.references || []) {
       try {
-        const map = await cacheGet("bmd-id/" + hashStr(ref));
+        const map = await cacheGetStrict("bmd-id/" + hashStr(ref));
         if (map && map.alertId && map.alertId !== alertId)
           await pendingAck(map.alertId);
         if (map && map.eventId && map.eventId !== eventId)
@@ -4802,6 +5041,10 @@ function addDaysKey(dateKey, days) {
 // = 5000, title 300, location/note 2000): a smaller server
 // cap made every sync 413 forever once the phone passed it.
 const CAL_MAX_EVENTS = 5000;
+// Stored tombstones may exceed the phone's 5000 download
+// cap (response returns the newest 5000); trimming the
+// stored set at 5000 resurrected older deletions.
+const CAL_MAX_TOMBSTONES = 20000;
 const CAL_MAX_BODY = 2 * 1024 * 1024;
 // Canonical event for merge compare: volatile/derived fields
 // (createdAt, modifiedAt, alarmCode, derived date) excluded,
@@ -4886,18 +5129,20 @@ function cleanTombstones(raw) {
   if (raw == null) return null; // legacy client: no tombstone field
   if (!Array.isArray(raw)) return null;
   const now = Date.now(), byId = new Map();
-  for (const t of raw.slice(0, CAL_MAX_EVENTS * 2)) {
+  for (const t of raw.slice(0, CAL_MAX_TOMBSTONES * 2)) {
     if (!t || typeof t !== "object") continue;
     const id = Math.round(num(t.id) || 0);
     let at = Math.round(num(t.deletedAt) || 0);
     if (!id || !at) continue;
     if (at > now) at = now; // future clock skew clamps
-    if (at < now - 365 * 86400000) continue;
+    // 5-year retention: a 365-day tombstone expiry let a
+    // stale copy resurrect a long-deleted event.
+    if (at < now - 1825 * 86400000) continue;
     if (!byId.has(id) || at > byId.get(id)) byId.set(id, at);
   }
   return [...byId.entries()]
     .sort((a, b) => b[1] - a[1] || a[0] - b[0])
-    .slice(0, CAL_MAX_EVENTS)
+    .slice(0, CAL_MAX_TOMBSTONES)
     .map(([id, deletedAt]) => ({ id, deletedAt }))
     .sort((a, b) => a.id - b.id);
 }
@@ -4948,7 +5193,7 @@ function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
   const tombstones = [...tombs.entries()]
     .map(([id, deletedAt]) => ({ id, deletedAt }))
     .sort((a, b) => b.deletedAt - a.deletedAt || a.id - b.id)
-    .slice(0, CAL_MAX_EVENTS)
+    .slice(0, CAL_MAX_TOMBSTONES)
     .sort((a, b) => a.id - b.id);
   return { events: keptEvents, tombstones,
     updatedAt: Math.max(aAt || 0, bAt || 0) };
@@ -4960,30 +5205,44 @@ function mergeCalendarSets(aEv, aTomb, aAt, bEv, bTomb, bAt) {
 // pages under the phone's 10MB read cap instead of failing
 // every sync. nextAfterId is null on the last page.
 const CAL_DOWNLOAD_MAX_BYTES = 1200000;
-function calendarEventsVersion(events) {
-  // Cheap content version (id+modifiedAt+text length): the
-  // phone restarts paging if the set changes mid-download,
-  // so pages never mix two snapshots.
+function calendarEventsVersion(events, tombstones) {
+  // Content version over the FULL canonical event (the old
+  // id+modifiedAt+text-length hash missed same-length
+  // edits, so paging could mix two snapshots) plus
+  // tombstones. Phone restarts paging on any change.
   let h = 2166136261;
-  for (const e of events || []) {
-    const s = e.id + ":" + (e.modifiedAt || 0) + ":" +
-      calTextLen(e) + ";";
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
+  const fold = str => {
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
+  };
+  for (const e of events || []) {
+    fold(e.id + ":" + (e.modifiedAt || 0) + ":" +
+      (e.createdAt || 0) + ":");
+    fold(canonicalCalendarEvent(e));
+    fold(";");
   }
-  return (h >>> 0).toString(16) + "-" + (events || []).length;
+  for (const t of tombstones || [])
+    fold("t" + t.id + ":" + t.deletedAt + ";");
+  return (h >>> 0).toString(16) + "-" +
+    (events || []).length + "-" +
+    (tombstones || []).length;
 }
-function calendarDownloadPage(events, afterId, limit) {
+function calendarDownloadPage(events, afterId, limit,
+    tombstones, versionOverride) {
   const all = Array.isArray(events) ? events : [];
   const lim = Math.min(1000, Math.max(1,
     Math.round(num(limit) || 500)));
-  const after = Math.max(0, Math.round(num(afterId) || 0));
+  // afterId null/absent = first page (negative ids are
+  // downloadable too; clamping the cursor to 0 skipped
+  // every negative-id event forever).
+  const after = afterId == null ? null
+    : Math.round(num(afterId) || 0);
   const page = [];
   let bytes = 2, nextAfterId = null;
   for (const e of all) {
-    if (!(e.id > after)) continue;
+    if (after != null && !(e.id > after)) continue;
     const len = JSON.stringify(e).length + 1;
     if (page.length && (page.length >= lim ||
         bytes + len > CAL_DOWNLOAD_MAX_BYTES)) {
@@ -4993,7 +5252,8 @@ function calendarDownloadPage(events, afterId, limit) {
     page.push(e); bytes += len;
   }
   return { events: page, nextAfterId, total: all.length,
-    version: calendarEventsVersion(all) };
+    version: versionOverride ||
+      calendarEventsVersion(all, tombstones) };
 }
 // UTF-8 byte-safe truncation with ellipsis (pure): never
 // splits a code point, result is <= maxBytes bytes.
@@ -5054,6 +5314,111 @@ function calParkAt(now, desired, nextDue, nextHolidayAt) {
     t = Math.min(t, nextHolidayAt - 30000);
   return Math.max(now + 30000, t);
 }
+// ---- chunked calendar storage ----
+// The whole calendar in one kv row hit D1's ~2MB row
+// limit at 5000 large events: every sync then 503'd
+// permanently. Storage is now a small manifest row
+// ("calendar": {chunked:2, chunks:[keys], updatedAt,
+// sentKeys, holidaySentDay, counts, version}) plus
+// content-addressed chunk rows ("calendar/chunk/<hash>",
+// each <~900KB JSON) holding events+tombstones slices.
+// Identical chunks dedupe across syncs; orphan chunks
+// expire with their kv TTL. Legacy single-row records
+// load as before and migrate on the next sync; the
+// client protocol/response is unchanged.
+const CAL_CHUNK_MAX_BYTES = 900000;
+function calendarChunks(events, tombstones) {
+  const chunks = [];
+  let cur = { events: [], tombstones: [] }, bytes = 32;
+  const push = () => {
+    if (cur.events.length || cur.tombstones.length)
+      chunks.push(cur);
+    cur = { events: [], tombstones: [] }; bytes = 32;
+  };
+  for (const e of events || []) {
+    const len = JSON.stringify(e).length + 1;
+    if ((cur.events.length || cur.tombstones.length) &&
+        bytes + len > CAL_CHUNK_MAX_BYTES) push();
+    cur.events.push(e); bytes += len;
+  }
+  for (const t of tombstones || []) {
+    const len = JSON.stringify(t).length + 1;
+    if ((cur.events.length || cur.tombstones.length) &&
+        bytes + len > CAL_CHUNK_MAX_BYTES) push();
+    cur.tombstones.push(t); bytes += len;
+  }
+  push();
+  if (!chunks.length) chunks.push({ events: [], tombstones: [] });
+  return chunks;
+}
+function calendarChunkKey(chunk) {
+  const json = JSON.stringify(chunk);
+  return "calendar/chunk/" + hashStr(json) + "-" + json.length;
+}
+// Prune sentKeys (pure): drop keys whose moment is long
+// past, cap the rest keeping upcoming reminders first.
+// Returns {sent, removed:[keys]} so the tick can persist
+// deletions (the old merge-only persist resurrected them
+// and rewrote D1 every tick).
+function pruneSentKeys(sentIn, now) {
+  const sent = { ...(sentIn || {}) };
+  const removed = [];
+  for (const k of Object.keys(sent)) {
+    const at = Number(sent[k]) || 0;
+    let moment = NaN;
+    if (k.startsWith("holiday:")) {
+      const d = k.split(":")[1];
+      moment = validDateKey(d)
+        ? Date.parse(d + "T00:00:00+06:00") : NaN;
+    } else moment = Number(k.split(":")[1]);
+    const past = Number.isFinite(moment)
+      ? moment < now - 86400000
+      : at < now - 14 * 86400000;
+    if (past && now - at > 14 * 86400000) {
+      delete sent[k]; removed.push(k);
+    }
+  }
+  const keys = Object.keys(sent);
+  if (keys.length > 2000) {
+    const upcoming = k => {
+      const m = Number(k.split(":")[1]);
+      return Number.isFinite(m) && m > now ? 1 : 0;
+    };
+    keys.sort((a, b) => upcoming(b) - upcoming(a) ||
+      (sent[b] || 0) - (sent[a] || 0));
+    for (const k of keys.slice(2000)) {
+      delete sent[k]; removed.push(k);
+    }
+  }
+  return { sent, removed };
+}
+async function loadCalendarRecord() {
+  const rec = await cacheGet("calendar").catch(() => null);
+  if (!rec) return null;
+  if (rec.chunked !== 2 || !Array.isArray(rec.chunks)) {
+    // Legacy single-row record.
+    return { ...rec, events: rec.events || [],
+      tombstones: rec.tombstones || [],
+      _snap: "legacy:" + (rec.updatedAt || 0) + ":" +
+        calendarEventsVersion(rec.events || [],
+          rec.tombstones || []) };
+  }
+  const rows = await cacheGetManyRO(rec.chunks);
+  const events = [], tombstones = [];
+  for (const key of rec.chunks) {
+    const chunk = rows[key];
+    if (!chunk || !Array.isArray(chunk.events) ||
+        !Array.isArray(chunk.tombstones))
+      throw new Error("calendar chunk missing: " + key);
+    events.push(...chunk.events);
+    tombstones.push(...chunk.tombstones);
+  }
+  if (rec.eventCount != null && events.length !== rec.eventCount)
+    throw new Error("calendar chunk count mismatch");
+  return { ...rec, events, tombstones,
+    _snap: "chunked:" + rec.chunks.join(",") + ":" +
+      (rec.updatedAt || 0) };
+}
 async function calendarSync(req, env) {
   if (req.method !== "POST") return json({ ok: false, error: "POST only" }, 405);
   if (!(await deviceAuthed(req, env))) // v4.92 auth before body
@@ -5066,10 +5431,6 @@ async function calendarSync(req, env) {
     if (!body || typeof body !== "object" || Array.isArray(body))
       return json({ ok: false, error: "bad json" }, 400);
   } catch { return json({ ok: false, error: "bad json" }, 400); }
-  // Over-cap input is rejected, never silently truncated:
-  // truncation stored a partial set and the client believed
-  // the rest synced. Cap matches the phone (5000); the phone
-  // chunks large sets, so this only fires on real excess.
   if (Array.isArray(body.events) &&
       body.events.length > CAL_MAX_EVENTS)
     return json({ ok: false, accepted: false,
@@ -5082,102 +5443,156 @@ async function calendarSync(req, env) {
   if (body.tombstones != null && !clientTombstones)
     return json({ ok: false, accepted: false,
       error: "bad tombstones" }, 400);
-  // Clock skew: clamp a future updatedAt to server now
-  // instead of rejecting (a phone clock >5min fast broke
-  // every sync); clamped value cannot poison merges.
   const clientUpdatedAt = Math.min(Date.now(),
     Math.max(0, Math.round(num(body.updatedAt) || 0)));
-  // Atomic version guard (casKv): the compare against the
-  // stored updatedAt and the write are one conditional update,
-  // so concurrent syncs cannot both pass the check and let the
-  // older set win. Equal updatedAt with different content is a
-  // conflict, not a silent overwrite; equal + identical is an
-  // idempotent retry. sentKeys/holiday state always carry over
-  // from the CURRENT record inside the CAS.
-  let saved;
-  try {
-    saved = await casKv("calendar", cur => {
-      const stored = cur || {};
-      const storedEvents = cleanCalendarEvents(stored.events || []) || [];
-      const storedTomb = cleanTombstones(stored.tombstones || []) || [];
-      let merged;
-      if (clientTombstones) {
-        // v4.92 merge mode: absence alone is not a deletion
-        // (tombstones are), concurrent adds/edits survive, and
-        // a stale set can no longer resurrect a deleted event.
-        merged = mergeCalendarSets(storedEvents, storedTomb,
-          stored.updatedAt || 0, events, clientTombstones,
-          clientUpdatedAt);
-      } else {
-        // Legacy client (no tombstone field): whole-set
-        // last-write-wins exactly as before.
-        if (clientUpdatedAt < (stored.updatedAt || 0))
-          return { abort: true, result: { accepted: false,
-            stale: true, rec: stored } };
-        if (clientUpdatedAt === (stored.updatedAt || 0) &&
-            stored.events &&
-            storedEvents.map(canonicalCalendarEvent).join("|") !==
-              events.map(canonicalCalendarEvent).join("|"))
-          return { abort: true, result: { accepted: false,
-            stale: true, conflict: true, rec: stored } };
-        // v4.92 legacy set still honours stored tombstones,
-        // and ids it drops become tombstones so a later merge
-        // client cannot resurrect them.
-        const legacyTombs = [...storedTomb];
-        const legacyIds = new Set(events.map(e => e.id));
-        for (const e of storedEvents)
-          if (!legacyIds.has(e.id))
-            legacyTombs.push({ id: e.id,
-              deletedAt: clientUpdatedAt || Date.now() });
-        merged = mergeCalendarSets(events, legacyTombs,
-          clientUpdatedAt, [], [], 0);
-        merged.updatedAt = clientUpdatedAt;
-      }
-      const rec = { events: merged.events,
-        tombstones: merged.tombstones,
-        updatedAt: merged.updatedAt,
-        sentKeys: stored.sentKeys || {},
-        holidaySentDay: stored.holidaySentDay || "" };
-      return { value: rec, result: { accepted: true, rec } };
-    }, 365 * 24 * 3600);
-  } catch {
+  let stored;
+  try { stored = await loadCalendarRecord(); }
+  catch {
     return json({ ok: false, accepted: false,
-      error: "calendar persist failed, retry" }, 503);
+      error: "calendar storage unreadable, retry" }, 503);
   }
-  if (saved.conflict)
-    return json({ ok: false, accepted: false,
-      error: "calendar conflict, retry" }, 409);
-  const { accepted, stale, conflict, rec } = saved.result;
-  if (accepted) calNextCheckAt = 0;
+  const storedRec = stored || {};
+  const storedEvents = cleanCalendarEvents(storedRec.events || []) || [];
+  const storedTomb = cleanTombstones(storedRec.tombstones || []) || [];
+  let merged, accepted = true, stale = false, conflict = false;
+  if (clientTombstones) {
+    merged = mergeCalendarSets(storedEvents, storedTomb,
+      storedRec.updatedAt || 0, events, clientTombstones,
+      clientUpdatedAt);
+  } else if (!events.length && storedEvents.length) {
+    // Legacy empty pull must never wipe the stored set
+    // (delete-all needs tombstones): return stored as-is.
+    accepted = false; stale = true;
+    merged = { events: storedEvents, tombstones: storedTomb,
+      updatedAt: storedRec.updatedAt || 0 };
+  } else {
+    if (clientUpdatedAt < (storedRec.updatedAt || 0)) {
+      accepted = false; stale = true;
+      merged = { events: storedEvents, tombstones: storedTomb,
+        updatedAt: storedRec.updatedAt || 0 };
+    } else if (clientUpdatedAt === (storedRec.updatedAt || 0) &&
+        storedRec.events &&
+        storedEvents.map(canonicalCalendarEvent).join("|") !==
+          events.map(canonicalCalendarEvent).join("|")) {
+      accepted = false; stale = true; conflict = true;
+      merged = { events: storedEvents, tombstones: storedTomb,
+        updatedAt: storedRec.updatedAt || 0 };
+    } else {
+      const legacyTombs = [...storedTomb];
+      const legacyIds = new Set(events.map(e => e.id));
+      for (const e of storedEvents)
+        if (!legacyIds.has(e.id))
+          legacyTombs.push({ id: e.id,
+            deletedAt: clientUpdatedAt || Date.now() });
+      merged = mergeCalendarSets(events, legacyTombs,
+        clientUpdatedAt, [], [], 0);
+      merged.updatedAt = clientUpdatedAt;
+    }
+  }
+  let rec = { events: merged.events,
+    tombstones: merged.tombstones,
+    updatedAt: merged.updatedAt,
+    sentKeys: storedRec.sentKeys || {},
+    holidaySentDay: storedRec.holidaySentDay || "" };
+  const unchanged = stored &&
+    merged.updatedAt === (storedRec.updatedAt || 0) &&
+    calendarEventsVersion(merged.events, merged.tombstones) ===
+      calendarEventsVersion(storedEvents, storedTomb);
+  if (accepted && !unchanged) {
+    // Write chunks first (strict), then CAS the manifest:
+    // a concurrent sync/tick changing the snapshot aborts
+    // this commit (409, client retries) instead of the
+    // older merge overwriting the newer one. sentKeys /
+    // holiday state carry over from the CURRENT manifest
+    // inside the CAS (tick may have updated them).
+    const chunks = calendarChunks(merged.events,
+      merged.tombstones);
+    const chunkKeys = chunks.map(calendarChunkKey);
+    try {
+      await cachePutMany(chunks.map((c, i) =>
+        [chunkKeys[i], c, 365 * 24 * 3600]), true);
+    } catch {
+      return json({ ok: false, accepted: false,
+        error: "calendar persist failed, retry" }, 503);
+    }
+    const snap = stored ? stored._snap : "none";
+    let saved;
+    try {
+      saved = await casKv("calendar", cur => {
+        const curSnap = !cur ? "none"
+          : cur.chunked === 2 && Array.isArray(cur.chunks)
+            ? "chunked:" + cur.chunks.join(",") + ":" +
+              (cur.updatedAt || 0)
+            : "legacy:" + (cur.updatedAt || 0) + ":" +
+              calendarEventsVersion(
+                cleanCalendarEvents(cur.events || []) || [],
+                cleanTombstones(cur.tombstones || []) || []);
+        if (curSnap !== snap)
+          return { abort: true, result: { conflict: true } };
+        const pruned = pruneSentKeys(
+          (cur && cur.sentKeys) || {}, Date.now());
+        return { value: { chunked: 2, chunks: chunkKeys,
+            eventCount: merged.events.length,
+            tombstoneCount: merged.tombstones.length,
+            version: hashStr(chunkKeys.join(",")) + "-" +
+              merged.events.length + "-" +
+              merged.tombstones.length,
+            updatedAt: merged.updatedAt,
+            sentKeys: pruned.sent,
+            holidaySentDay:
+              (cur && cur.holidaySentDay) || "" },
+          result: { conflict: false,
+            sentKeys: pruned.sent,
+            holidaySentDay:
+              (cur && cur.holidaySentDay) || "" } };
+      }, 365 * 24 * 3600);
+    } catch {
+      return json({ ok: false, accepted: false,
+        error: "calendar persist failed, retry" }, 503);
+    }
+    if (!saved || saved.conflict ||
+        (saved.result && saved.result.conflict))
+      return json({ ok: false, accepted: false,
+        error: "calendar conflict, retry" }, 409);
+    rec._version = hashStr(chunkKeys.join(",")) + "-" +
+      merged.events.length + "-" +
+      merged.tombstones.length;
+    rec.sentKeys = saved.result.sentKeys;
+    rec.holidaySentDay = saved.result.holidaySentDay;
+    calNextCheckAt = 0;
+  }
   const extra = (await cacheGet("calendar-holidays-extra")
     .catch(() => null)) || {};
   const hol = mergedHolidays(extra);
-  // Chunked download: a client sending downloadLimit gets
-  // one id-cursor page + eventsNextAfterId/eventsTotal/
-  // eventsVersion and pulls the rest with empty uploads.
-  // Tombstones/holidays ride only the first page
-  // (downloadAfterId absent/0). Old clients (no
-  // downloadLimit) keep the exact full-set response.
+  // Response tombstones capped at the phone's 5000
+  // (newest first); the stored set keeps more.
+  const respTomb = [...(rec.tombstones || [])]
+    .sort((a, b) => b.deletedAt - a.deletedAt || a.id - b.id)
+    .slice(0, CAL_MAX_EVENTS)
+    .sort((a, b) => a.id - b.id);
   if (body.downloadLimit != null) {
-    const afterId = Math.max(0,
-      Math.round(num(body.downloadAfterId) || 0));
+    // 0 is never a real cursor (id 0 is invalid), so it
+    // also means first page for older clients.
+    const afterId = !body.downloadAfterId ? null
+      : Math.round(num(body.downloadAfterId) || 0);
     const page = calendarDownloadPage(rec.events || [],
-      afterId, body.downloadLimit);
-    const first = afterId === 0;
+      afterId, body.downloadLimit, rec.tombstones || [],
+      rec._version || storedRec.version || null);
+    const first = afterId == null;
     return json({ ok: true, accepted, stale: !!stale,
       conflict: !!conflict,
       events: page.events,
       eventsNextAfterId: page.nextAfterId,
       eventsTotal: page.total,
       eventsVersion: page.version,
-      tombstones: first ? (rec.tombstones || []) : [],
+      tombstones: first ? respTomb : [],
       updatedAt: rec.updatedAt || 0,
       holidays: first ? hol.holidays : {},
       holidayDeleted: first ? hol.deleted : [] });
   }
   return json({ ok: true, accepted, stale: !!stale,
     conflict: !!conflict,
-    events: rec.events || [], tombstones: rec.tombstones || [],
+    events: rec.events || [], tombstones: respTomb,
     updatedAt: rec.updatedAt || 0,
     holidays: hol.holidays, holidayDeleted: hol.deleted });
 }
@@ -5256,14 +5671,23 @@ async function calendarTick(env) {
 // the CURRENT record via CAS: a sync landing during the tick
 // (new event/tombstone) is never overwritten by the tick's
 // stale snapshot (that resurrected deleted events).
-async function calendarPersistSent(sent, holidaySentDay) {
+async function calendarPersistSent(sent, holidaySentDay,
+    removedKeys) {
   const r = await casKv("calendar", cur => {
-    if (!cur || !Array.isArray(cur.events))
+    if (!cur || !(Array.isArray(cur.events) ||
+        (cur.chunked === 2 && Array.isArray(cur.chunks))))
       return { abort: true, result: false };
     const mergedSent = { ...(cur.sentKeys || {}) };
     for (const k of Object.keys(sent))
       mergedSent[k] = Math.max(mergedSent[k] || 0, sent[k]);
-    return { value: { ...cur, sentKeys: mergedSent,
+    // Persist pruned deletions too (only when the stored
+    // value is not newer than the tick's snapshot, so a
+    // concurrent resend is never deleted).
+    for (const k of removedKeys || [])
+      if ((mergedSent[k] || 0) <= (sent[k] || 0) ||
+          !(k in sent)) delete mergedSent[k];
+    const pruned = pruneSentKeys(mergedSent, Date.now());
+    return { value: { ...cur, sentKeys: pruned.sent,
       holidaySentDay: holidaySentDay &&
         holidaySentDay > (cur.holidaySentDay || "")
         ? holidaySentDay : (cur.holidaySentDay || "") },
@@ -5276,7 +5700,7 @@ async function calendarPersistSent(sent, holidaySentDay) {
     throw new Error("calendar sentKeys persist conflict");
 }
 async function calendarTickInner(env, now) {
-  const rec = await cacheGet("calendar").catch(() => null);
+  const rec = await loadCalendarRecord();
   if (!rec || !Array.isArray(rec.events)) {
     // Short skip only: a sync landing in another isolate does
     // not clear this isolate's hint, so a long park could
@@ -5284,8 +5708,11 @@ async function calendarTickInner(env, now) {
     calNextCheckAt = now + 60000;
     return { skipped: "no-calendar" };
   }
-  const sent = rec.sentKeys || {};
-  let dirty = false, nextDue = Infinity, retrySoon = false;
+  const pruned0 = pruneSentKeys(rec.sentKeys || {}, now);
+  const sent = pruned0.sent;
+  const removedKeys = pruned0.removed;
+  let dirty = removedKeys.length > 0,
+    nextDue = Infinity, retrySoon = false;
   const due = [];
   // Stored events are untrusted shape (corrupt/legacy rows):
   // clean before use so one bad row cannot crash every tick.
@@ -5306,8 +5733,10 @@ async function calendarTickInner(env, now) {
     for (let iter = 0; occ && iter < 40; iter++) {
       const at = occ - e.reminderMin * 60000;
       const key = e.id + ":" + occ;
-      if (at > now + 30000) {
-        if (at > now) nextDue = Math.min(nextDue, at);
+      if (at > now) {
+        // Never send early (the old +30s window buzzed
+        // before the reminder time); park until due.
+        nextDue = Math.min(nextDue, at);
         break;
       }
       // createdAt guard: never fire a reminder whose time
@@ -5324,15 +5753,14 @@ async function calendarTickInner(env, now) {
   due.sort((a, b) => a.start - b.start);
   const dhaka = new Date(now + 6 * 3600000);
   const todayKey = calDhakaDate(now);
-  // Holiday notice: due at 08:00 Dhaka, catch-up until
-  // 20:00 (no evening spam; a holiday added after 20:00 is
-  // announced next 08:00 as today/tomorrow). The check runs
-  // all window even after today's notice: a holiday ADDED
-  // late the same day (sudden govt holiday) must still be
-  // announced today. Per-holiday sent keys prevent repeats.
+  // Holiday notice: due at 08:00 Dhaka. Tomorrow's notice
+  // catches up until 20:00; TODAY's notice catches up
+  // until midnight (a holiday added after 20:00 was never
+  // announced at all under the old window). Sent keys
+  // carry the name hash, so a renamed holiday re-announces.
   let holidayDue = [];
   const dhakaHour = dhaka.getUTCHours();
-  if (dhakaHour >= 8 && dhakaHour < 20) {
+  if (dhakaHour >= 8) {
     const extra = (await cacheGet("calendar-holidays-extra")
       .catch(() => null)) || {};
     const all = mergedHolidays(extra).holidays;
@@ -5342,10 +5770,13 @@ async function calendarTickInner(env, now) {
     // a non-string name cannot crash name.replace below.
     if (all[todayKey]) candidates.push({ date: todayKey,
       name: String(all[todayKey]), when: "Today" });
-    if (all[tomorrowKey]) candidates.push({ date: tomorrowKey,
-      name: String(all[tomorrowKey]), when: "Tomorrow" });
-    holidayDue = candidates.filter(h =>
-      !sent["holiday:" + h.date + ":" + h.when]);
+    if (dhakaHour < 20 && all[tomorrowKey])
+      candidates.push({ date: tomorrowKey,
+        name: String(all[tomorrowKey]), when: "Tomorrow" });
+    for (const h of candidates)
+      h.sentKey = "holiday:" + h.date + ":" + h.when + ":" +
+        hashStr(h.name);
+    holidayDue = candidates.filter(h => !sent[h.sentKey]);
     if (!holidayDue.length &&
         rec.holidaySentDay !== todayKey) {
       rec.holidaySentDay = todayKey; dirty = true;
@@ -5366,7 +5797,8 @@ async function calendarTickInner(env, now) {
       nextDue, nextHolidayAt);
   };
   if (!due.length && !holidayDue.length) {
-    if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
+    if (dirty) await calendarPersistSent(sent, rec.holidaySentDay,
+      removedKeys);
     armNext();
     return { due: 0, holidayDue: 0 };
   }
@@ -5409,12 +5841,28 @@ async function calendarTickInner(env, now) {
     const { title, body } = calendarFcmText(d.e.title, when,
       d.e.location, d.e.note);
     tickSends++;
+    // Pending first (like weather alerts): offline past
+    // the FCM TTL no longer loses the backup — repush
+    // stages + app-open flush deliver it, phone dedupes
+    // by eventKey. Expiry = event start + 1h.
+    const kept = await pendingStore({ alertId,
+      eventId: alertId, key: "calendar_reminder",
+      keys: ["calendar_reminder"], type: "calendar_reminder",
+      eventKey: d.key, important: d.e.important ? 1 : 0,
+      title, body, sev: 2, createdAt: now,
+      lastPushAt: now, allowLongExpiry: true,
+      expiresAt: d.start + 3600000 }).catch(() => false);
     const r = await sendPush(env, token, { title, body,
-      data: { type: "calendar_reminder", alertId, eventKey: d.key,
+      ttlSec: Math.max(3600, Math.min(7 * 24 * 3600,
+        Math.floor((d.start + 3600000 - now) / 1000))),
+      data: { type: "calendar_reminder", alertId,
+        eventId: alertId, eventKey: d.key,
         sev: "2", important: d.e.important ? "1" : "0",
         title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
-    if (r && r.ok) { sent[d.key] = now; dirty = true; sentCount++; }
+    if (r && r.ok && kept) {
+      sent[d.key] = now; dirty = true; sentCount++;
+    } else if (r && r.ok && !kept) retrySoon = true;
     else if (r && r.deadToken) { tickDead = true; break; }
     else retrySoon = true;
   }
@@ -5424,17 +5872,33 @@ async function calendarTickInner(env, now) {
   for (const hday of holidayDue) {
     if (tickDead) break;
     if (!tickAllowed()) { retrySoon = true; break; }
-    const alertId = "calh-" + hday.date + "-" + hday.when.toLowerCase();
+    const alertId = "calh-" + hday.date + "-" +
+      hday.when.toLowerCase() + "-" + hashStr(hday.name);
     const title = "Govt holiday " + hday.when.toLowerCase();
     const body = hday.name.replace(/ \*$/, "") + " · " + hday.date;
+    // eventKey = sentKey, name hash included: the phone
+    // canonicalises holiday:date:when:hash keeping the
+    // hash, so a renamed holiday re-announces once and
+    // the same name dedupes (one sound) on both sides.
+    const eventKey = hday.sentKey;
     tickSends++;
+    const holExpiry = Date.parse(hday.date +
+      "T23:59:00+06:00");
+    const kept = await pendingStore({ alertId,
+      eventId: alertId, key: "calendar_holiday",
+      keys: ["calendar_holiday"], type: "calendar_holiday",
+      eventKey, title, body, sev: 2, createdAt: now,
+      lastPushAt: now, allowLongExpiry: true,
+      expiresAt: holExpiry }).catch(() => false);
     const r = await sendPush(env, token, { title, body,
+      ttlSec: Math.max(3600, Math.min(7 * 24 * 3600,
+        Math.floor((holExpiry - now) / 1000))),
       data: { type: "calendar_holiday", alertId,
-        eventKey: "holiday:" + hday.date + ":" + hday.when,
+        eventId: alertId, eventKey,
         sev: "2", title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
-    if (r && r.ok) {
-      sent["holiday:" + hday.date + ":" + hday.when] = now;
+    if (r && r.ok && kept) {
+      sent[hday.sentKey] = now;
       dirty = true; holidaySent++;
     } else if (r && r.deadToken) { tickDead = true; break; }
     else retrySoon = true;
@@ -5442,21 +5906,11 @@ async function calendarTickInner(env, now) {
   if (holidayDue.length && holidaySent === holidayDue.length) {
     rec.holidaySentDay = todayKey; dirty = true;
   }
-  for (const k of Object.keys(sent)) {
-    // Keep a sent key while its event is still upcoming (a
-    // 7-day reminder sent key must not be pruned before the
-    // event, or the catch-up would re-send it).
-    const startPart = Number(k.split(":")[1]);
-    const upcoming = Number.isFinite(startPart) &&
-      startPart > now - 7 * 86400000;
-    if (!upcoming && now - sent[k] > 14 * 86400000) {
-      delete sent[k]; dirty = true;
-    }
-  }
   // Strict persist: a lost sentKeys write re-sends on the next
   // tick (app dedupes by eventKey) and the error is recorded
   // by the cron instead of reading as success.
-  if (dirty) await calendarPersistSent(sent, rec.holidaySentDay);
+  if (dirty) await calendarPersistSent(sent, rec.holidaySentDay,
+      removedKeys);
   if (tickDead) retrySoon = false;
   armNext();
   if (tickDead)
@@ -5483,6 +5937,9 @@ async function deliveryStats(req, env) {
 async function sendPush(env, token, msg) {
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "FCM secrets not set" };
+  if (token && deadTokenHashes.has(tokenHashPure(token)))
+    return { ok: false, status: 404, deadToken: true,
+      error: "token dead (this run)" };
   let access;
   try { access = await getAccessToken(env); }
   catch { return { ok: false, status: 0, error: "oauth failed" }; }
@@ -5505,12 +5962,19 @@ async function sendPush(env, token, msg) {
     (data.type === "loc" ? "loc"
       : (data.type === "server_down" || data.type === "server_ok")
         ? "control" : normalWeather ? "weather-normal" : null);
+  // Sev1 normal weather is single-track: give it the
+  // SAME notify collapse key the sev2 dual-track uses,
+  // so sev1/sev2 normal alerts replace each other in
+  // FCM's offline queue instead of stacking.
+  const singleCollapseKey = normalWeather && sev < 2
+    ? "weather-normal-notify" : collapseKey;
   const displayTitle = data.type === "alert"
     ? emergencyDisplayTitle(msg.title, sev) : msg.title;
   const message = { token, data,
     android: { priority: high ? "HIGH" : "NORMAL",
       ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s",
-      ...(collapseKey ? { collapse_key: collapseKey } : {}) } };
+      ...(singleCollapseKey
+        ? { collapse_key: singleCollapseKey } : {}) } };
   if (msg.title) {
     message.notification = { title: displayTitle, body: msg.body };
     message.android.notification = { channel_id: "alerts", sound: "default",
@@ -5673,8 +6137,11 @@ const isRainCode = c => (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95;
 const isThunder = c => c === 95 || c === 96 || c === 99;
 const thunderVote = (votes, answered) =>
   votes >= 3 || (votes >= 2 && answered > 0 && votes * 2 >= answered);
+// Answered<4 (lightened/partial blend) must NOT confirm
+// thunder by itself: 0 thunder votes out of 3 used to
+// confirm main-model thunder into a false emergency.
 const thunderConfirmed = (votes, answered) =>
-  thunderVote(votes, answered) || answered < 4;
+  thunderVote(votes, answered);
 
 function cloudCode(code, cover) {
   if (code > 3 || cover < 0) return code;
@@ -5762,28 +6229,41 @@ function tafDenseFogSoon(rawTaf, nowMs, lat, lon) {
       }
       return null;
     };
+    const groupStart = (a, b) => {
+      const head = tok[a];
+      if (/^FM[0-9]{6}$/.test(head)) {
+        let t = tafDayHourMs(+head.slice(2, 4),
+          +head.slice(4, 6), nowMs) +
+          (+head.slice(6, 8)) * 60000;
+        // Anchor FM inside the validity window (month
+        // boundary: nearest-month guess can land a month
+        // off, making a stale FM group look current).
+        while (t < validFrom - 6 * 3600000) t += 86400000;
+        while (t > validTo + 6 * 3600000) t -= 86400000;
+        return t;
+      }
+      const p = periodOf(a, b);
+      return p ? p[0] : null;
+    };
     for (let g = 0; g < groups.length; g++) {
       const [a, b] = groups[g];
       let gFrom = validFrom, gTo = validTo;
       if (g > 0) {
         const head = tok[a];
         if (/^FM[0-9]{6}$/.test(head)) {
-          gFrom = tafDayHourMs(+head.slice(2, 4), +head.slice(4, 6), nowMs) +
-            (+head.slice(6, 8)) * 60000;
+          gFrom = groupStart(a, b);
         } else {
           const p = periodOf(a, b);
           if (p) [gFrom, gTo] = p;
         }
-      } else if (groups.length > 1) {
-        const [na, nb] = groups[1];
-        const head = tok[na];
-        if (/^FM[0-9]{6}$/.test(head))
-          gTo = tafDayHourMs(+head.slice(2, 4), +head.slice(4, 6), nowMs) +
-            (+head.slice(6, 8)) * 60000;
-        else {
-          const p = periodOf(na, nb);
-          if (p) gTo = p[0];
-        }
+      }
+      // Every group ends where the next group starts:
+      // an FM fog group superseded by a later FM clear
+      // group must not keep voting fog until validTo.
+      if (g + 1 < groups.length) {
+        const ns = groupStart(groups[g + 1][0],
+          groups[g + 1][1]);
+        if (ns != null && ns > gFrom && ns < gTo) gTo = ns;
       }
       if (gTo <= nowMs || gFrom > horizon) continue;
       if (tafGroupDenseFog(tok, a, b)) return true;
@@ -5883,4 +6363,7 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   mergedHolidays, cleanCalendarEvents, zonedToUtc, validDateKey,
   mergeCalendarSets, canonicalCalendarEvent, tokenDeadActive,
   priorityBudgetOk, calendarDownloadPage, calendarEventsVersion,
-  calendarFcmText, truncateUtf8, calParkAt };
+  calendarFcmText, truncateUtf8, calParkAt, thunderConfirmed,
+  thunderVote, tafDenseFogSoon, calendarChunks,
+  calendarChunkKey, pruneSentKeys, controlRetryDue,
+  controlFailBackoffMs, dhakaDayKey, cleanTombstones };

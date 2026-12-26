@@ -86,8 +86,12 @@ public class Scheduler{
         }
         pr.edit().putLong("nextCheckAt",ok?trigger:0).apply();
         schedulePendingPoll(ctx);
-        // v5.01-A durable companion fallback recheck.
+        // Durable companion fallback: recheck due entries
+        // AND re-arm per-control alarms (boot/update/clock
+        // change loses alarms; schedule() runs on all).
         try{ PushReceiver.checkPendingCompanionsAsync(ctx); }
+        catch(Exception ignored){}
+        try{ PushReceiver.rearmCompanionAlarms(ctx); }
         catch(Exception ignored){}
         // Backup repeating watchdog, offset so it does not duplicate the
         // exact alarm: if the one-shot chain is killed, this revives it.
@@ -291,6 +295,9 @@ public class Scheduler{
     // Watchdog repeat phase: next fire on the original
     // phase grid, never pushed out by re-arming.
     static long watchdogPhasePure(long firstAt,long now,long periodMs){
+        // Clock-back: a phase far in the future would
+        // starve the watchdog; pull it to the near grid.
+        if(firstAt>now+periodMs) return now+2*60*1000L;
         if(firstAt>now) return firstAt;
         if(firstAt<=0||periodMs<=0) return now+2*60*1000L;
         long k=(now-firstAt)/periodMs+1;
@@ -304,6 +311,10 @@ public class Scheduler{
     static boolean watchdogRearmPure(long armedAt,long armedMs,
             long watchdogMs,long now){
         if(armedAt<=0||armedMs!=watchdogMs) return true;
+        // Clock moved back: armedAt is in the future and
+        // now-armedAt stays negative for hours, starving
+        // the watchdog. Re-arm on any future arming stamp.
+        if(armedAt>now) return true;
         return now-armedAt>=watchdogMs;
     }
     public static synchronized void schedulePendingPoll(Context ctx){
@@ -360,13 +371,28 @@ public class Scheduler{
     // the fallback deadline even if the process died.
     public static synchronized void scheduleCompanionCheck(
             Context ctx,long at){
+        scheduleCompanionCheck(ctx,at,null);
+    }
+    // Per-control PendingIntent (unique request code +
+    // data URI): several companions in flight must not
+    // overwrite each other's fallback deadline.
+    public static synchronized void scheduleCompanionCheck(
+            Context ctx,long at,String controlId){
         try{
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
         if(am==null) return;
         Intent i=new Intent(ctx,CalendarReminderReceiver.class);
         i.setAction("com.asif.abohawa.COMPANION_CHECK");
         i.putExtra("companion_check",true);
-        PendingIntent pi=PendingIntent.getBroadcast(ctx,2031,i,
+        int req=2031;
+        if(controlId!=null&&controlId.length()>0){
+            i.setData(android.net.Uri.parse(
+                "abohawa://companion/"
+                +android.net.Uri.encode(controlId)));
+            req=2100+((controlId.hashCode()
+                &Integer.MAX_VALUE)%800);
+        }
+        PendingIntent pi=PendingIntent.getBroadcast(ctx,req,i,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         long trigger=Math.max(at,System.currentTimeMillis()+1000);
         try{

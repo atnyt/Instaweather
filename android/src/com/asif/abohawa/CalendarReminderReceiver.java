@@ -110,19 +110,37 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
     // shown, so a deferred-dropped release or a late
     // server backup cannot buzz after Stop.
     static void onEmergencyStop(Context ctx){
+        onEmergencyStop(ctx,EmergencyCoordinator.stopAt(ctx));
+    }
+    // Only claims taken at/before the Stop settle as
+    // shown. A claim taken AFTER Stop (a reminder that
+    // fired post-Stop, racing this async settle) stays
+    // live and delivers normally instead of being
+    // marked shown and lost.
+    static void onEmergencyStop(Context ctx,long stopAt){
         synchronized(BdCalendar.class){
             try{
                 SharedPreferences pr=ctx.getSharedPreferences(
                     BdCalendar.PREFS,Context.MODE_PRIVATE);
+                StringBuilder keep=new StringBuilder();
                 for(String e:pr.getString("calendarClaims","")
                         .split(";")){
                     int at=e.lastIndexOf('@'); if(at<=0) continue;
+                    long ts=0;
+                    try{ ts=Long.parseLong(e.substring(at+1)); }
+                    catch(Exception ignored){}
+                    if(stopAt>0&&ts>stopAt){
+                        if(keep.length()>0) keep.append(';');
+                        keep.append(e);
+                        continue;
+                    }
                     String key=e.substring(0,at);
                     try{ key=java.net.URLDecoder.decode(
                         key,"UTF-8"); }catch(Exception ignored){}
                     BdCalendar.markShown(ctx,key);
                 }
-                pr.edit().remove("calendarClaims").commit();
+                pr.edit().putString("calendarClaims",
+                    keep.toString()).commit();
             }catch(Exception ignored){}
         }
     }
@@ -208,9 +226,18 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
             if(start<=0)
                 start=BdCalendar.nextStart(ev,System.currentTimeMillis()-60000L);
             String eventKey=id+":"+start;
+            long claimAt=System.currentTimeMillis();
             // Atomic claim before buzz (see claimShown).
             if(!claimShown(ctx,eventKey)){
                 BdCalendar.rescheduleAll(ctx,eventKey); return; }
+            // Stop landed between claim and post: settle
+            // as shown, never buzz after Stop. (A reminder
+            // first firing after an old Stop has
+            // claimAt>stopAt and delivers normally.)
+            if(EmergencyCoordinator.stopAt(ctx)>claimAt){
+                confirmShown(ctx,eventKey);
+                BdCalendar.rescheduleAll(ctx,eventKey); return;
+            }
             String when=start>0?new SimpleDateFormat("EEE d MMM, h:mm a",Locale.ENGLISH)
                 .format(new Date(start)):"";
             String body=when+(ev.optString("note","").length()>0
@@ -230,12 +257,12 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                     WeatherEngine.notifyAlertSev(ctx,title,body,
                         notifId,2,"calendar:"+eventKey,
                         confirmRunnable(ctx,eventKey),
-                        releaseRunnable(ctx,eventKey),0);
+                        releaseRunnable(ctx,eventKey),claimAt);
                 }
             } else WeatherEngine.notifyAlertSev(ctx,
                 title,body,notifId,2,"calendar:"+eventKey,
                 confirmRunnable(ctx,eventKey),
-                releaseRunnable(ctx,eventKey),0);
+                releaseRunnable(ctx,eventKey),claimAt);
             // Rearm EXCLUDING this occurrence (next repeat).
             BdCalendar.rescheduleAll(ctx,eventKey);
         }catch(Exception ignored){}

@@ -71,7 +71,8 @@ public class MainActivity extends Activity{
     boolean radarManualZoom=false, radarManualPlay=false;
     boolean radarSatellite=false, radarFullscreen=false, radarAutoZoomDone=false;
     boolean radarSatelliteLayer=false; // actual layer shown (incl. fallback)
-    LinearLayout radarLegendRow, radarZoomRow;
+    LinearLayout radarLegendRow, radarZoomRow, radarTickRow;
+    int radarTickCount=-1;
     TextView radarSatPill, radarFullPill;
     Runnable radarRefresh=null;
     TextView selfTestTv, lastAlertTv, departTv, routeInfoTv;
@@ -156,7 +157,6 @@ public class MainActivity extends Activity{
         g.setStroke(Math.max(1,dp(1)),0xFF242424);
         return g;
     }
-    View mainGlass(View v){ v.setBackground(glassCardBg()); return v; }
     // v4.74 condition pill: flat inner surface #121212,
     // neutral border #262626 (single condition label).
     GradientDrawable pillGlassBg(boolean emerg){
@@ -257,14 +257,19 @@ public class MainActivity extends Activity{
             if(act==MotionEvent.ACTION_DOWN){
                 targeted=null;
                 int[] origin=new int[2];
+                double best=Double.MAX_VALUE; // nearest centre wins
                 for(int k=0;k<views.size();k++){
-                    android.graphics.Rect r=rectFor(views.get(k),origin);
+                    View cand=views.get(k);
+                    android.graphics.Rect r=rectFor(cand,origin);
                     if(r!=null&&r.contains((int)e.getX(),
                             (int)e.getY())){
-                        targeted=views.get(k);
-                        targetedOx=origin[0];
-                        targetedOy=origin[1];
-                        break; }
+                        double dx=e.getX()-(origin[0]+cand.getWidth()/2.0);
+                        double dy=e.getY()-(origin[1]+cand.getHeight()/2.0);
+                        double dist=dx*dx+dy*dy;
+                        if(dist<best){ best=dist; targeted=cand;
+                            targetedOx=origin[0];
+                            targetedOy=origin[1]; }
+                    }
                 }
                 if(targeted==null) return false;
             }
@@ -400,6 +405,7 @@ public class MainActivity extends Activity{
         android.util.TypedValue ripple=new android.util.TypedValue();
         if(getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true))
             r.setBackgroundResource(ripple.resourceId);
+        expandTouch(r); // 42dp visual row, 48dp hit, visual unchanged
         return r;
     }
     View menuDivider(){
@@ -553,15 +559,6 @@ public class MainActivity extends Activity{
         if(aqi<=300)return "Very Unhealthy"; return "Hazardous";
     }
     // v4.74 Home human micro-cues (real values only)
-    String beaufort(double kmh){
-        if(kmh<1)return "Calm"; if(kmh<=5)return "Light air";
-        if(kmh<=11)return "Light breeze"; if(kmh<=19)return "Gentle breeze";
-        if(kmh<=28)return "Moderate breeze"; if(kmh<=38)return "Fresh breeze";
-        if(kmh<=49)return "Strong breeze"; if(kmh<=61)return "Near gale";
-        if(kmh<=74)return "Gale"; if(kmh<=88)return "Strong gale";
-        if(kmh<=102)return "Storm"; if(kmh<=117)return "Violent storm";
-        return "Hurricane";
-    }
     // v4.75 short Beaufort for compact cards: zero ellipsis.
     String beaufortShort(double kmh){
         if(kmh<1)return "Calm"; if(kmh<=11)return "Light";
@@ -606,6 +603,19 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT);
         flp.gravity=Gravity.RIGHT;
         wrap.addView(fade,flp);
+        // Fade only while more content is actually to the
+        // right; at the end (or no overflow) it hid real data.
+        final View fadeV=fade;
+        final Runnable updFade=new Runnable(){ public void run(){
+            fadeV.setVisibility(hs.canScrollHorizontally(1)
+                ?View.VISIBLE:View.GONE); }};
+        hs.setOnScrollChangeListener(new View.OnScrollChangeListener(){
+            public void onScrollChange(View v,int x,int y,int ox,int oy){
+                updFade.run(); }});
+        hs.post(updFade);
+        hs.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+            public void onLayoutChange(View v,int l,int t,int r,int b,
+                    int ol,int ot,int orr,int ob){ updFade.run(); }});
         return wrap;
     }
     // v4.74 Home metric card: equal height, value/unit split
@@ -626,8 +636,10 @@ public class MainActivity extends Activity{
         TextView lab=tv(title.toUpperCase(Locale.ENGLISH),compact?10:12,HOME_SEC,3);
         lab.setLetterSpacing(compact?0.01f:0.12f);
         lab.setSingleLine(true); lab.setEllipsize(TextUtils.TruncateAt.END);
+        lab.setMinHeight(dp(16));
         lab.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
         c.addView(lab);
         String val=big,unit="";
         String[] units={" km/h"," hPa"," mm"," km","%","\u00B0"};
@@ -636,8 +648,10 @@ public class MainActivity extends Activity{
         LinearLayout vrow=new LinearLayout(this);
         vrow.setOrientation(LinearLayout.HORIZONTAL);
         vrow.setGravity(Gravity.BOTTOM);
+        vrow.setMinimumHeight(dp(32));
         vrow.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(32)));
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
         int size=compact?22:26;
         TextView b=tv(val,size,HOME_PRI,2);
         b.setSingleLine(true); b.setEllipsize(TextUtils.TruncateAt.END);
@@ -681,18 +695,12 @@ public class MainActivity extends Activity{
         s.setAutoSizeTextTypeUniformWithConfiguration(
             compact?7:9,compact?11:13,1,
             android.util.TypedValue.COMPLEX_UNIT_SP);
+        s.setMinHeight(dp(18));
         s.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,dp(18)));
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
         c.addView(s);
         return c;
-    }
-    String aqiAdvice(int aqi){
-        if(aqi<0)return "";
-        if(aqi<=50)return "Air is clean. Enjoy being outside.";
-        if(aqi<=100)return "Air is acceptable for most people.";
-        if(aqi<=150)return "Sensitive people should limit long outdoor effort.";
-        if(aqi<=200)return "Wear a mask outside. Limit long outdoor effort.";
-        return "Wear a mask outside. Avoid outdoor effort if possible.";
     }
     int statusBarH(){
         int id=getResources().getIdentifier("status_bar_height","dimen","android");
@@ -765,6 +773,22 @@ public class MainActivity extends Activity{
         buildDayPanel();
 
         refreshUi();
+        if(saved!=null){
+            radarZoom=Math.max(5,Math.min(7,
+                saved.getInt("radarZoomState",radarZoom)));
+            radarSpeedIdx=Math.max(0,Math.min(2,
+                saved.getInt("radarSpeedState",radarSpeedIdx)));
+            radarFullscreen=saved.getBoolean("radarFullState",false);
+            radarSatellite=saved.getBoolean("radarSatState",radarSatellite);
+            final int sy=saved.getInt("mainScrollY",0);
+            if(sy>0&&mainScroll!=null) mainScroll.post(new Runnable(){
+                public void run(){ mainScroll.scrollTo(0,sy); }});
+            String vp=saved.getString("visiblePanel","");
+            if("radar".equals(vp)) openRadar();
+            else if("salat".equals(vp)) openSalat();
+            else if("search".equals(vp)&&searchScroll!=null)
+                showPanel(searchScroll);
+        }
         NetJobService.schedule(this); // arm net-return job if offline
         if(!pr.contains("locAccuracy"))
             statusTv.setText("Turn Location ON and pull down to refresh.");
@@ -844,6 +868,61 @@ public class MainActivity extends Activity{
         try{ if(locReceiver!=null) unregisterReceiver(locReceiver); }catch(Exception e){}
         locReceiver=null;
     }
+    // Foreground rollover: at midnight / sunrise / sunset the
+    // day label, day-night icon, sun card and Salat highlight
+    // must flip without waiting for a network refresh.
+    final Handler rolloverHandler=new Handler(Looper.getMainLooper());
+    Runnable rolloverRunnable=null;
+    void scheduleRollover(){
+        if(rolloverRunnable!=null)
+            rolloverHandler.removeCallbacks(rolloverRunnable);
+        long now=System.currentTimeMillis();
+        Calendar mid=Calendar.getInstance();
+        mid.add(Calendar.DAY_OF_YEAR,1);
+        mid.set(Calendar.HOUR_OF_DAY,0); mid.set(Calendar.MINUTE,0);
+        mid.set(Calendar.SECOND,2); mid.set(Calendar.MILLISECOND,0);
+        long next=mid.getTimeInMillis();
+        try{
+            String u=pr.getString("uiData","");
+            if(u.length()>0){
+                JSONArray daily=new JSONObject(u).optJSONArray("daily");
+                if(daily!=null) for(int i=0;i<daily.length();i++){
+                    JSONObject d=daily.optJSONObject(i); if(d==null) continue;
+                    long rise=parseIso(d.optString("sunrise",""));
+                    long set=parseIso(d.optString("sunset",""));
+                    if(rise>now&&rise<next) next=rise+1000;
+                    if(set>now&&set<next) next=set+1000;
+                }
+            }
+        }catch(Exception ignored){}
+        rolloverRunnable=new Runnable(){ public void run(){
+            lastUiHash=0; refreshUi();
+            if(salatScroll!=null
+                    &&salatScroll.getVisibility()==View.VISIBLE)
+                loadSalat();
+            if(resumed) scheduleRollover();
+        }};
+        rolloverHandler.postDelayed(rolloverRunnable,
+            Math.max(1000L,next-now));
+    }
+    void stopRollover(){
+        if(rolloverRunnable!=null)
+            rolloverHandler.removeCallbacks(rolloverRunnable);
+        rolloverRunnable=null;
+    }
+    // Recreation (font scale / locale) keeps scroll + radar state.
+    protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        out.putInt("mainScrollY",mainScroll!=null?mainScroll.getScrollY():0);
+        out.putInt("radarZoomState",radarZoom);
+        out.putInt("radarSpeedState",radarSpeedIdx);
+        out.putBoolean("radarFullState",radarFullscreen);
+        out.putBoolean("radarSatState",radarSatellite);
+        ScrollView vis=visiblePanel();
+        out.putString("visiblePanel",vis==null?""
+            :vis==radarScroll?"radar":vis==searchScroll?"search"
+            :vis==dayScroll?"day":vis==salatScroll?"salat":"panel");
+    }
     protected void onResume(){
         super.onResume(); try{BgTest.recoverIfExpired(this); AlarmTest.recoverIfExpired(this);}catch(Exception e){} resumed=true; if(calIconView!=null) calIconView.invalidate(); registerAutoRefresh(); startFloat(); if(ringView!=null) ringView.startRotation();
         // Returning from the installer: the update may now be installed.
@@ -851,6 +930,7 @@ public class MainActivity extends Activity{
         UpdateManager.clearStalePending(this);
         refreshUpdateBtn();
         refreshUi(); // day/night icon may have flipped while away
+        scheduleRollover();
         PendingAlerts.ensureRegistered(this);
         try{ EmergencyCoordinator.maybeRebind(this); }catch(Exception e){}
         PendingAlerts.flushAsync(this,"app open"); // pending + new
@@ -914,6 +994,7 @@ public class MainActivity extends Activity{
     }
     protected void onPause(){
         super.onPause(); unregisterAutoRefresh(); resumed=false;
+        stopRollover();
         stopVolumeSync(); // v4.94 no 500ms loop in background
         if(radarRefresh!=null)
             radarHandler.removeCallbacks(radarRefresh);
@@ -973,17 +1054,32 @@ public class MainActivity extends Activity{
                 pullPointerId=e.getPointerId(0);
                 if(root!=null) root.animate().cancel();
                 break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                // Second finger mid-pull: abort cleanly instead
+                // of jumping / refreshing on a two-finger gesture.
+                if(pulling){
+                    pulling=false; pullOffset=0; pullPointerId=-1;
+                    if(root!=null) root.animate().translationY(0).setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                    if(pullSpinner!=null){ pullSpinner.setVisibility(View.GONE); pullSpinner.setAlpha(0f); }
+                    return true;
+                }
+                break;
             case MotionEvent.ACTION_POINTER_UP:
                 if(e.getPointerId(e.getActionIndex())==pullPointerId){
                     pulling=false; pullOffset=0; pullPointerId=-1;
                     if(root!=null) root.animate().translationY(0).setDuration(220)
                         .setInterpolator(new DecelerateInterpolator()).start();
                     if(pullSpinner!=null){ pullSpinner.setVisibility(View.GONE); pullSpinner.setAlpha(0f); }
+                    return true;
                 }
                 break;
             case MotionEvent.ACTION_MOVE:{
                 int pi=pullPointerId>=0?e.findPointerIndex(pullPointerId):0;
-                if(pi<0) pi=0;
+                if(pi<0){ // tracked finger gone: never jump to finger 0
+                    if(pulling) return true;
+                    break;
+                }
                 float dy=e.getY(pi)-pullDownY, dx=e.getX(pi)-pullDownX;
                 if(!pulling&&mainScroll.getScrollY()>0){
                     pullDownX=e.getX(pi); pullDownY=e.getY(pi); dy=0; dx=0;
@@ -2375,6 +2471,20 @@ public class MainActivity extends Activity{
             ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    // True (and waiting popup shown) when the manual sound
+    // is deferred behind another alert: playerState()
+    // reports "(deferred sevX waiting)" and the deferred
+    // slot belongs to manual-sound.
+    boolean manualPlayWaitingPopup(){
+        String ps=DirectSound.playerState();
+        if(ps!=null&&ps.contains("(deferred")
+                &&DirectSound.deferredTokenFor("manual-sound")>0){
+            showPopup("Waiting - another sound is playing");
+            refreshSoundStatus();
+            return true;
+        }
+        return false;
+    }
     // Sound test page: real Play/Pause/Stop buttons, honest
     // Drip exposure status, picker to choose/store sound.
     void buildSoundPage(){
@@ -2405,7 +2515,17 @@ public class MainActivity extends Activity{
             public void onClick(View v){
                 if(!DirectSound.resumeIfOwner("manual-sound")){
                     DirectSound.playAsync(MainActivity.this,2,"manual-sound");
-                    showPopup("Playing");
+                    // Deferred behind a playing alert: the
+                    // popup must say waiting, not Playing.
+                    // playAsync decides on its executor, so
+                    // re-check shortly after the tap too.
+                    if(!manualPlayWaitingPopup())
+                        showPopup("Playing");
+                    Runnable recheck=new Runnable(){
+                        public void run(){
+                            manualPlayWaitingPopup(); }};
+                    popupHandler.postDelayed(recheck,350);
+                    popupHandler.postDelayed(recheck,1500);
                 } else showPopup("Playing");
                 refreshSoundStatus();
             }});
@@ -3391,10 +3511,12 @@ public class MainActivity extends Activity{
     void loadSalat(){
         final int gen=++salatGen;
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
-        final String place=pr.getString("place","Dhaka");
+        final String place=pr.getString("place","");
         final String today=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH).format(new Date());
+        Calendar tomCal=Calendar.getInstance();
+        tomCal.add(Calendar.DAY_OF_YEAR,1); // DST-safe tomorrow
         final String tomorrow=new SimpleDateFormat("dd-MM-yyyy",Locale.ENGLISH)
-            .format(new Date(System.currentTimeMillis()+86400000L));
+            .format(tomCal.getTime());
         final String cacheKey="v2|"+today+"|"+String.format(Locale.US,"%.3f,%.3f",lat,lon);
         String cached=pr.getString("salatCache","");
         if(cached.startsWith(cacheKey+"\n")){
@@ -3432,13 +3554,22 @@ public class MainActivity extends Activity{
                     &&hm(h,"Sunrise").length()==5&&hm(h,"Dhuhr").length()==5
                     &&hm(h,"Asr").length()==5&&hm(h,"Maghrib").length()==5
                     &&hm(h,"Isha").length()==5;
-                if(shafiAsr.length()!=5) shafiAsr=hm(h,"Asr");
-                if(nextFajr.length()!=5) nextFajr=hm(h,"Fajr");
+                // Substituted end times are marked ~ (approximate),
+                // never shown as exact. Missing main times: no
+                // fabricated row at all (offline fallback instead).
+                boolean mainOk=hm(h,"Sunrise").length()==5
+                    &&hm(h,"Dhuhr").length()==5&&hm(h,"Asr").length()==5
+                    &&hm(h,"Maghrib").length()==5&&hm(h,"Isha").length()==5;
+                if(!mainOk){ out=null; completeOut=false; }
+                else{
+                String dhuhrEnd=shafiAsr.length()==5?shafiAsr:"~"+hm(h,"Asr");
+                String ishaEnd=nextFajr.length()==5?nextFajr:"~"+hm(h,"Fajr");
                 out="Fajr "+hm(h,"Fajr")+" "+hm(h,"Sunrise")
-                  +"\nDhuhr "+hm(h,"Dhuhr")+" "+shafiAsr
+                  +"\nDhuhr "+hm(h,"Dhuhr")+" "+dhuhrEnd
                   +"\nAsr "+hm(h,"Asr")+" "+hm(h,"Maghrib")
                   +"\nMaghrib "+hm(h,"Maghrib")+" "+hm(h,"Isha")
-                  +"\nIsha "+hm(h,"Isha")+" "+nextFajr;
+                  +"\nIsha "+hm(h,"Isha")+" "+ishaEnd;
+                }
                 completeOut=complete;
                 // Cache write is gen-guarded too, not only the
                 // UI update: a stale load (old place/date)
@@ -3453,7 +3584,7 @@ public class MainActivity extends Activity{
             runOnUiThread(new Runnable(){public void run(){
                 if(gen!=salatGen) return; // newer load wins
                 if(fout!=null) showSalat(place,fout,fcomplete?null
-                    :"Partial \u00B7 "+place+" \u00B7 "+today);
+                    :"Partial \u00B7 ~ end time approximate");
                 else{
                     // Total fetch failure: last complete day for THIS
                     // place is better than nothing, clearly told.
@@ -3497,6 +3628,9 @@ public class MainActivity extends Activity{
             String[] parts=lines[i].split(" ");
             if(parts.length>=2&&parts[1].compareTo(nowHm)>0){ nextIdx=i; break; }
         }
+        // After Isha every start has passed: highlight the
+        // current waqt (Isha) instead of nothing.
+        if(nextIdx<0&&lines.length>0) nextIdx=lines.length-1;
         for(int i=0;i<lines.length;i++){
             String[] parts=lines[i].split(" ");
             if(parts.length<2) continue;
@@ -3523,7 +3657,9 @@ public class MainActivity extends Activity{
             TextView st=tv(fmtHm(parts[1]),13,next?Color.WHITE:MUTED,next?3:1);
             st.setGravity(Gravity.RIGHT); times.addView(st);
             if(parts.length>=3){
-                TextView en=tv("ends "+fmtHm(parts[2]),12,MUTED,2);
+                boolean approx=parts[2].startsWith("~");
+                String endHm=approx?parts[2].substring(1):parts[2];
+                TextView en=tv("ends "+(approx?"~":"")+fmtHm(endHm),12,MUTED,2);
                 en.setGravity(Gravity.RIGHT); times.addView(en);
             }
             row.addView(times);
@@ -3588,6 +3724,7 @@ public class MainActivity extends Activity{
         Bitmap[][] rainPrev=null; float fade=1f; // crossfade while playing
         double cxFrac=0.5, cyFrac=0.5; // saved place inside centre tile
         String frameLabel=""; int frameIdx=-1, frameCount=0;
+        boolean frameLive=false;
         float viewScale=1f, viewOx=0f, viewOy=0f; // pan only; pinch zoom OFF (v4.22)
         double tapGx=-1, tapGy=-1; // tapped point, tile-grid coords
         double nearKm=-1, nearBearing=0; boolean approaching=false;
@@ -3595,7 +3732,73 @@ public class MainActivity extends Activity{
         double centreLat=23.56, centreLon=90.53; // v4.23 BD outline/labels projection
         float lastTx=0,lastTy=0,downTx=0,downTy=0; long downAt=0; boolean touchMoved=false;
         boolean mapIntent=false, scrollIntent=false; int activePointerId=-1;
-        RadarView(Context c){ super(c); } // pinch zoom OFF: Zoom 5/6/7 buttons only
+        // Preallocated draw objects: onDraw runs per animation
+        // frame; allocating Paints/Paths/arrays and sorting a
+        // fresh candidate list per label per frame was jank.
+        // Same values/order/pixels, only allocation removed.
+        final Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint veil=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint riverP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint halo=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint ar=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint tm=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint glowP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pinP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint liveP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint lp2=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint gradP=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint lt=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint sp=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF dst=new RectF(), pillRect=new RectF(),
+            legendRect=new RectF(), segRect=new RectF();
+        final Path bdPath=new Path(), veilPath=new Path(),
+            riverPath=new Path();
+        final float[] bdX=new float[BdBorder.PTS.length/2];
+        final float[] bdY=new float[BdBorder.PTS.length/2];
+        final float[][] labelRects=new float[12][4];
+        final float[][] candBuf=new float[512][2];
+        float sortSx=0, sortSy=0;
+        final java.util.Comparator<float[]> candCmp=
+            new java.util.Comparator<float[]>(){
+            public int compare(float[] a,float[] b){
+                float da=(a[0]-sortSx)*(a[0]-sortSx)
+                    +(a[1]-sortSy)*(a[1]-sortSy);
+                float db=(b[0]-sortSx)*(b[0]-sortSx)
+                    +(b[1]-sortSy)*(b[1]-sortSy);
+                return Float.compare(da,db); }};
+        final Typeface mediumTf=Typeface.create(
+            "sans-serif-medium",Typeface.NORMAL);
+        LinearGradient legendGrad=null; int legendGradW=0;
+        final String[] LABEL_NAMES={"Dhaka","Munshiganj",
+            "Rangpur","Rajshahi","Mymensingh","Sylhet","Khulna",
+            "Barishal","Chattogram"};
+        final double[][] LABEL_PTS={{23.81,90.41},{23.54,90.53},
+            {25.74,89.24},{24.37,88.60},{24.75,90.42},{24.90,91.87},
+            {22.82,89.55},{22.70,90.36},{22.36,91.78}};
+        final int[] RING_KM={25,50,100};
+        final double[][][] RIVERS={
+            {{25.85,89.65},{25.45,89.72},{25.12,89.78},{24.75,89.72},
+             {24.45,89.70},{24.10,89.78},{23.82,89.78}},
+            {{24.40,88.35},{24.37,88.60},{24.20,88.95},{24.05,89.30},
+             {23.90,89.55},{23.75,89.78},{23.55,90.05},{23.40,90.35},
+             {23.23,90.67}},
+            {{24.35,91.05},{24.05,90.98},{23.80,90.85},{23.55,90.78},
+             {23.23,90.67},{22.95,90.80},{22.70,90.95},{22.45,91.05}}};
+        RadarView(Context c){ super(c);
+            bp.setColorFilter(new ColorMatrixColorFilter(
+                new ColorMatrix(new float[]{
+                0.107f,0.017f,-0.073f,0,25, -0.163f,0.017f,0.197f,0,38,
+                -0.533f,0.017f,0.567f,0,57, 0,0,0,1,0})));
+        } // pinch zoom OFF: Zoom 5/6/7 buttons only
         void clampPan(){
             // Real pan at viewScale=1 (pinch zoom stays OFF;
             // Zoom 5/6/7 buttons only). The 3x3 tile block is
@@ -3682,7 +3885,6 @@ public class MainActivity extends Activity{
             cv.drawColor(0xFF181C22); // v4.33 surrounding charcoal
             float tile=Math.max(w,h)/3f;
             float ox=(w-3*tile)/2f, oy=(h-3*tile)/2f;
-            Paint bp=new Paint(Paint.FILTER_BITMAP_FLAG);
             // v4.32 spec colours via ColorMatrix on OSM raster
             // (native Canvas engine; MapLibre would need a new
             // native dependency and break the manual build).
@@ -3693,14 +3895,9 @@ public class MainActivity extends Activity{
             // land -> slate #262D38, water/rivers -> blue
             // #2B4C6F direction, sea darkened by outside veil
             // toward #0D2036. No green/brown land tint.
-            ColorMatrix cm=new ColorMatrix(new float[]{
-                0.107f,0.017f,-0.073f,0,25, -0.163f,0.017f,0.197f,0,38,
-                -0.533f,0.017f,0.567f,0,57, 0,0,0,1,0});
-            bp.setColorFilter(new ColorMatrixColorFilter(cm));
+            // (matrix set once in constructor)
             // Rain: translucent Universal Blue as served, so the
             // legend matches the rendered colours exactly.
-            Paint rp=new Paint(Paint.FILTER_BITMAP_FLAG);
-            RectF dst=new RectF();
             cv.save();
             cv.translate(w/2f+viewOx,h/2f+viewOy);
             cv.scale(viewScale,viewScale);
@@ -3716,15 +3913,12 @@ public class MainActivity extends Activity{
             {
                 double kmpp=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
                 float factor=(tile/256f);
-                Paint ringP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 ringP.setStyle(Paint.Style.STROKE); ringP.setStrokeWidth(dpf(0.8f));
                 ringP.setColor(Color.argb(64,255,255,255)); // v4.32 ring 25% opacity
-                Paint gl=new Paint(Paint.ANTI_ALIAS_FLAG);
                 gl.setColor(Color.argb(115,230,236,242)); gl.setTextSize(dp(9));
-                gl.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                gl.setTypeface(mediumTf);
                 gl.setShadowLayer(dp(1),0,0,Color.BLACK);
-                int[] ringKm={25,50,100};
-                for(int rk:ringKm){
+                for(int rk:RING_KM){
                     float r=(float)(rk/kmpp*factor);
                     if(r>dp(14)&&r<w){
                         cv.drawCircle(px0,py0,r,ringP);
@@ -3740,9 +3934,7 @@ public class MainActivity extends Activity{
             // veil outside, drawn under the rain overlay.
             double kmppB=WeatherEngine.kmPerPixel(latForRings,zoomForRings);
             float fB=tile/256f;
-            Path bdPath=new Path();
-            float[] bdX=new float[BdBorder.PTS.length/2];
-            float[] bdY=new float[BdBorder.PTS.length/2];
+            bdPath.reset();
             boolean pen=false;
             for(int i=0;i<BdBorder.PTS.length;i+=2){
                 float lon=BdBorder.PTS[i], lat=BdBorder.PTS[i+1];
@@ -3755,40 +3947,25 @@ public class MainActivity extends Activity{
                 else bdPath.lineTo(bx,by);
             }
             bdPath.close();
-            Paint veil=new Paint(Paint.ANTI_ALIAS_FLAG);
             veil.setColor(Color.argb(64,0,0,0)); // v4.33 outside veil 0.25, none inside
-            Path veilPath=new Path();
+            veilPath.reset();
             veilPath.setFillType(Path.FillType.EVEN_ODD);
             veilPath.addRect(ox,oy,ox+3*tile,oy+3*tile,Path.Direction.CW);
             veilPath.addPath(bdPath);
             cv.drawPath(veilPath,veil);
-            Paint bdFill=new Paint(Paint.ANTI_ALIAS_FLAG);
             bdFill.setColor(Color.argb(84,43,51,64)); // v4.34 brighter slate #2B3340 fill vs surrounding #181C22
             cv.drawPath(bdPath,bdFill);
             // v4.34 major rivers steel-blue #355C85 above fill,
             // below rain: Padma, Jamuna, Meghna polylines
             // (tile rivers were hidden under the dark matrix).
             {
-                Paint riverP=new Paint(Paint.ANTI_ALIAS_FLAG);
                 riverP.setStyle(Paint.Style.STROKE);
                 riverP.setStrokeWidth(dpf(1.3f));
                 riverP.setStrokeJoin(Paint.Join.ROUND);
                 riverP.setStrokeCap(Paint.Cap.ROUND);
                 riverP.setColor(0xFF355C85);
-                double[][][] rivers={
-                    // Jamuna: north entry -> Aricha confluence
-                    {{25.85,89.65},{25.45,89.72},{25.12,89.78},{24.75,89.72},
-                     {24.45,89.70},{24.10,89.78},{23.82,89.78}},
-                    // Padma: Rajshahi -> Goalanda -> Chandpur
-                    {{24.40,88.35},{24.37,88.60},{24.20,88.95},{24.05,89.30},
-                     {23.90,89.55},{23.75,89.78},{23.55,90.05},{23.40,90.35},
-                     {23.23,90.67}},
-                    // Meghna: Bhairab -> Chandpur -> sea
-                    {{24.35,91.05},{24.05,90.98},{23.80,90.85},{23.55,90.78},
-                     {23.23,90.67},{22.95,90.80},{22.70,90.95},{22.45,91.05}}
-                };
-                for(double[][] river:rivers){
-                    Path rp2=new Path(); boolean pen2=false;
+                for(double[][] river:RIVERS){
+                    Path rp2=riverPath; rp2.reset(); boolean pen2=false;
                     for(double[] pt:river){
                         float rx=px0+(float)((pt[1]-centreLon)*111.32
                             *Math.cos(Math.toRadians(centreLat))/kmppB*fB);
@@ -3817,7 +3994,6 @@ public class MainActivity extends Activity{
             float px=px0, py=py0;
             // v4.32 crisp border #E6ECF2, 1.35dp, round join/cap.
             {
-                Paint bdLine=new Paint(Paint.ANTI_ALIAS_FLAG);
                 bdLine.setStyle(Paint.Style.STROKE);
                 bdLine.setStrokeWidth(dpf(1.2f));
                 bdLine.setStrokeJoin(Paint.Join.ROUND);
@@ -3830,29 +4006,30 @@ public class MainActivity extends Activity{
                 // rect touches another label, the pin, km labels,
                 // or any border segment (zero collision).
                 // Dhaka/Munshiganj placed first (priority)
-                String[] names={"Dhaka","Munshiganj","Rangpur","Rajshahi",
-                    "Mymensingh","Sylhet","Khulna","Barishal","Chattogram"};
-                double[][] pts={{23.81,90.41},{23.54,90.53},{25.74,89.24},
-                    {24.37,88.60},{24.75,90.42},{24.90,91.87},{22.82,89.55},
-                    {22.70,90.36},{22.36,91.78}};
-                Paint lp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                String[] names=LABEL_NAMES;
+                double[][] pts=LABEL_PTS;
                 lp.setColor(0xFFE6ECF2);
                 lp.setTextSize(dpf(zoomForRings==7?12f:zoomForRings==6?9.5f:11f)); // v4.45 Zoom 6 smaller readable font
-                lp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                Paint halo=new Paint(lp);
+                lp.setTypeface(mediumTf);
+                halo.setTextSize(lp.getTextSize());
+                halo.setTypeface(mediumTf);
                 halo.setStyle(Paint.Style.STROKE);
                 halo.setStrokeWidth(dpf(2.5f));
                 halo.setStrokeJoin(Paint.Join.ROUND);
                 halo.setColor(Color.argb(235,8,12,18));
-                Paint ldot=new Paint(Paint.ANTI_ALIAS_FLAG);
+                ldot.setStyle(Paint.Style.FILL);
                 ldot.setColor(0xFFE6ECF2);
-                float[][] rects=new float[names.length+3][4]; int dn=0;
-                rects[dn++]=new float[]{px-dp(7),py-dp(7),px+dp(7),py+dp(7)};
+                float[][] rects=labelRects; int dn=0;
+                rects[dn][0]=px-dp(7); rects[dn][1]=py-dp(7);
+                rects[dn][2]=px+dp(7); rects[dn][3]=py+dp(7); dn++;
                 if(zoomForRings==7){
                     float r50=(float)(50/kmppB*fB), r100=(float)(100/kmppB*fB);
-                    rects[dn++]=new float[]{px-r50-dp(34),py-dp(7),px-r50,py+dp(5)};
-                    rects[dn++]=new float[]{px-r100*0.71f-dp(36),py-r100*0.71f-dp(10),
-                        px-r100*0.71f,py-r100*0.71f+dp(2)};
+                    rects[dn][0]=px-r50-dp(34); rects[dn][1]=py-dp(7);
+                    rects[dn][2]=px-r50; rects[dn][3]=py+dp(5); dn++;
+                    rects[dn][0]=px-r100*0.71f-dp(36);
+                    rects[dn][1]=py-r100*0.71f-dp(10);
+                    rects[dn][2]=px-r100*0.71f;
+                    rects[dn][3]=py-r100*0.71f+dp(2); dn++;
                 }
                 for(int i=0;i<names.length;i++){
                     if(zoomForRings!=7&&i==1) continue; // v4.43 Munshiganj text only z7, pin stays
@@ -3909,19 +4086,22 @@ public class MainActivity extends Activity{
                     float bx=0,by=0; boolean placed=false;
                     // spec candidates first, then a search grid
                     // around the dot for a zero-collision spot
-                    java.util.List<float[]> all=
-                        new java.util.ArrayList<float[]>();
-                    for(float[] c:cand) all.add(c);
-                    if(zoomForRings!=6) for(int gy=-6;gy<=12;gy++)for(int gx=-14;gx<=9;gx++)
-                        all.add(new float[]{lx-tw/2f+gx*dp(6),ly+gy*dp(6)});
+                    // (pooled buffer, sorted in place: no per-frame
+                    // list/array allocation)
+                    int candN=0;
+                    for(float[] c:cand){
+                        candBuf[candN][0]=c[0]; candBuf[candN][1]=c[1];
+                        candN++;
+                    }
+                    if(zoomForRings!=6) for(int gy=-6;gy<=12;gy++)for(int gx=-14;gx<=9;gx++){
+                        candBuf[candN][0]=lx-tw/2f+gx*dp(6);
+                        candBuf[candN][1]=ly+gy*dp(6); candN++;
+                    }
                     final float sx0=cand[0][0], sy0=cand[0][1];
-                    java.util.Collections.sort(all,
-                        new java.util.Comparator<float[]>(){
-                        public int compare(float[] a,float[] b){
-                            float da=(a[0]-sx0)*(a[0]-sx0)+(a[1]-sy0)*(a[1]-sy0);
-                            float db=(b[0]-sx0)*(b[0]-sx0)+(b[1]-sy0)*(b[1]-sy0);
-                            return Float.compare(da,db); }});
-                    for(float[] c:all){
+                    sortSx=sx0; sortSy=sy0;
+                    java.util.Arrays.sort(candBuf,0,candN,candCmp);
+                    for(int ci=0;ci<candN;ci++){
+                        float[] c=candBuf[ci];
                         // v4.42: Munshiganj always below its dot
                         // (south of Dhaka, like Zoom 7); Dhaka
                         // always above its dot. The collision
@@ -3960,7 +4140,8 @@ public class MainActivity extends Activity{
                         bx=Math.max(-viewOx+dp(3),Math.min(-viewOx+w-tw-dp(3),cand[0][0]));
                         by=cand[0][1];
                     }
-                    rects[dn++]=new float[]{bx,by-th,bx+tw,by+dp(2)};
+                    rects[dn][0]=bx; rects[dn][1]=by-th;
+                    rects[dn][2]=bx+tw; rects[dn][3]=by+dp(2); dn++;
                     cv.drawCircle(lx,ly,dpf(1.75f),ldot);
                     cv.drawText(names[i],bx,by,halo);
                     cv.drawText(names[i],bx,by,lp);
@@ -3973,7 +4154,7 @@ public class MainActivity extends Activity{
                     (float)(nearKm/WeatherEngine.kmPerPixel(latForRings,zoomForRings)*(tile/256f))));
                 float sx=px+(float)(Math.sin(br)*dist), sy=py-(float)(Math.cos(br)*dist);
                 float ex=px+(float)(Math.sin(br)*dp(26)), ey=py-(float)(Math.cos(br)*dp(26));
-                Paint ar=new Paint(Paint.ANTI_ALIAS_FLAG);
+                ar.setStyle(Paint.Style.STROKE);
                 ar.setColor(Color.argb(225,255,255,255)); ar.setStrokeWidth(dp(2));
                 ar.setStrokeCap(Paint.Cap.ROUND);
                 cv.drawLine(sx,sy,ex,ey,ar);
@@ -3985,56 +4166,61 @@ public class MainActivity extends Activity{
                 }
             }
             if(tapGx>=0){
-                Paint tm=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tm.setStyle(Paint.Style.STROKE); tm.setStrokeWidth(dp(2));
                 tm.setColor(Color.argb(230,255,255,255));
                 cv.drawCircle(ox+(float)(tapGx*tile),oy+(float)(tapGy*tile),dp(8),tm);
             }
             // v4.41 single small soft-glowing white dot pin.
-            Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
-            glow.setColor(Color.argb(55,255,255,255));
-            cv.drawCircle(px,py,dp(7),glow);
-            Paint pin=new Paint(Paint.ANTI_ALIAS_FLAG);
-            pin.setColor(0xFFF2F5F8);
-            cv.drawCircle(px,py,dp(3),pin);
+            glowP.setStyle(Paint.Style.FILL);
+            glowP.setColor(Color.argb(55,255,255,255));
+            cv.drawCircle(px,py,dp(7),glowP);
+            pinP.setStyle(Paint.Style.FILL);
+            pinP.setColor(0xFFF2F5F8);
+            cv.drawCircle(px,py,dp(3),pinP);
             cv.restore();
             // v4.32 frosted time pill top-centre, green live dot.
             if(frameLabel.length()>0){
-                Paint tp=new Paint(Paint.ANTI_ALIAS_FLAG);
                 tp.setColor(0xFFE6ECF2); tp.setTextSize(dpf(12.5f));
-                tp.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                tp.setTypeface(mediumTf);
                 float tw=tp.measureText(frameLabel);
                 float pw=tw+dp(34), ph=dp(28);
-                RectF pill=new RectF((w-pw)/2f,dp(10),(w+pw)/2f,dp(10)+ph);
-                Paint pp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                RectF pill=pillRect;
+                pill.set((w-pw)/2f,dp(10),(w+pw)/2f,dp(10)+ph);
+                pp.setStyle(Paint.Style.FILL);
                 pp.setColor(Color.argb(191,12,16,22));
                 cv.drawRoundRect(pill,ph/2f,ph/2f,pp);
                 pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(hairline());
                 pp.setColor(Color.argb(46,255,255,255));
                 cv.drawRoundRect(pill,ph/2f,ph/2f,pp);
-                Paint live=new Paint(Paint.ANTI_ALIAS_FLAG);
-                live.setColor(0xFF34C759);
-                cv.drawCircle(pill.left+dp(14),pill.centerY(),dpf(3.5f),live);
+                liveP.setStyle(Paint.Style.FILL);
+                liveP.setColor(frameLive?0xFF34C759:0xFF8A8A8A);
+                cv.drawCircle(pill.left+dp(14),pill.centerY(),dpf(3.5f),liveP);
                 cv.drawText(frameLabel,pill.left+dp(23),pill.centerY()+dpf(4.5f),tp);
             }
             // v4.32 frosted Light-Heavy legend bottom-right,
             // Universal Blue gradient matching rendered rain.
             if(!radarSatellite&&!radarSatelliteLayer){
                 float lw=dp(118), lh=dp(34);
-                RectF lg=new RectF(w-lw-dp(10),h-lh-dp(18),w-dp(10),h-dp(18));
-                Paint lp2=new Paint(Paint.ANTI_ALIAS_FLAG);
+                RectF lg=legendRect;
+                lg.set(w-lw-dp(10),h-lh-dp(18),w-dp(10),h-dp(18));
+                lp2.setStyle(Paint.Style.FILL); lp2.setShader(null);
                 lp2.setColor(Color.argb(191,12,16,22));
                 cv.drawRoundRect(lg,dp(10),dp(10),lp2);
                 lp2.setStyle(Paint.Style.STROKE); lp2.setStrokeWidth(hairline());
                 lp2.setColor(Color.argb(46,255,255,255));
                 cv.drawRoundRect(lg,dp(10),dp(10),lp2);
-                Paint grad=new Paint(Paint.ANTI_ALIAS_FLAG);
-                grad.setShader(new LinearGradient(lg.left+dp(8),0,lg.right-dp(8),0,
-                    new int[]{0xFF8FD8FF,0xFF2E9BFF,0xFF0057FF,0xFF6A2FF7},
-                    null,Shader.TileMode.CLAMP));
-                cv.drawRoundRect(new RectF(lg.left+dp(8),lg.top+dp(7),
-                    lg.right-dp(8),lg.top+dp(14)),dp(3),dp(3),grad);
-                Paint lt=new Paint(Paint.ANTI_ALIAS_FLAG);
+                if(legendGrad==null||legendGradW!=w){
+                    legendGradW=w;
+                    legendGrad=new LinearGradient(lg.left+dp(8),0,lg.right-dp(8),0,
+                        new int[]{0xFF8FD8FF,0xFF2E9BFF,0xFF0057FF,0xFF6A2FF7},
+                        null,Shader.TileMode.CLAMP);
+                }
+                gradP.setStyle(Paint.Style.FILL);
+                gradP.setShader(legendGrad);
+                segRect.set(lg.left+dp(8),lg.top+dp(7),
+                    lg.right-dp(8),lg.top+dp(14));
+                cv.drawRoundRect(segRect,dp(3),dp(3),gradP);
+                gradP.setShader(null);
                 lt.setColor(Color.argb(210,230,236,242)); lt.setTextSize(dp(9));
                 cv.drawText("Light",lg.left+dp(8),lg.bottom-dp(6),lt);
                 float hw=lt.measureText("Heavy");
@@ -4045,11 +4231,12 @@ public class MainActivity extends Activity{
                 float pad=dp(12), gap=dp(3);
                 float segW=(w-2*pad-gap*(frameCount-1))/frameCount;
                 float y0=h-dp(12);
-                Paint sp=new Paint(Paint.ANTI_ALIAS_FLAG);
+                sp.setStyle(Paint.Style.FILL);
                 for(int i=0;i<frameCount;i++){
                     sp.setColor(i==frameIdx?Color.WHITE:Color.argb(70,255,255,255));
                     float x0=pad+i*(segW+gap);
-                    cv.drawRoundRect(new RectF(x0,y0,x0+segW,y0+dp(3)),dp(2),dp(2),sp);
+                    segRect.set(x0,y0,x0+segW,y0+dp(3));
+                    cv.drawRoundRect(segRect,dp(2),dp(2),sp);
                 }
             }
         }
@@ -4193,16 +4380,14 @@ public class MainActivity extends Activity{
             public void onClick(View v){
                 radarFullscreen=!radarFullscreen;
                 resizeRadar(); // v4.94 shared size helper
-                if(radarZoomRow!=null)
-                    radarZoomRow.setVisibility(radarFullscreen?View.GONE:View.VISIBLE);
-                radarFullPill.setBackground(radarPillBg(false));
-                radarFullPill.setTextColor(SUB);
+                refreshRadarFullPill();
             }});
         row2.addView(radarFullPill);
         page.addView(row2);
         refreshRadarSatPill();
         // Timeline scrub (last ~2h) + play/pause + speed.
         radarSeek=new SeekBar(this);
+        radarSeek.setContentDescription("Radar time");
         radarSeek.setMax(0); radarSeek.setProgress(0);
         // v4.41 monochrome scrubber: silver-white, no teal.
         radarSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFC9D2DC));
@@ -4219,15 +4404,11 @@ public class MainActivity extends Activity{
         });
         page.addView(radarSeek);
         LinearLayout tickRow=new LinearLayout(this);
+        radarTickRow=tickRow;
         tickRow.setOrientation(LinearLayout.HORIZONTAL);
         tickRow.setPadding(dp(14),0,dp(14),dp(2));
-        for(int i=0;i<13;i++){
-            TextView tk=tv("|",8,SUB,1); tk.setGravity(Gravity.CENTER);
-            tk.setLayoutParams(new LinearLayout.LayoutParams(
-                0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
-            tickRow.addView(tk);
-        }
         page.addView(tickRow);
+        refreshRadarTicks(13);
         LinearLayout ctlRow=new LinearLayout(this);
         ctlRow.setGravity(Gravity.CENTER_VERTICAL);
         ctlRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -4333,7 +4514,7 @@ public class MainActivity extends Activity{
         try{
             con=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
             con.setConnectTimeout(6000); con.setReadTimeout(6000);
-            con.setRequestProperty("User-Agent","Instaweather/3.41 (personal weather app)");
+            con.setRequestProperty("User-Agent","Instaweather (personal weather app)");
             if(con.getResponseCode()==200){
                 java.io.InputStream in=con.getInputStream();
                 java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
@@ -4427,6 +4608,13 @@ public class MainActivity extends Activity{
         return out;
     }
     // ---- animation ----
+    void refreshRadarFullPill(){
+        if(radarFullPill==null) return;
+        radarFullPill.setBackground(radarPillBg(radarFullscreen));
+        radarFullPill.setTextColor(radarFullscreen?0xFFF2F5F8:SUB);
+        if(radarZoomRow!=null)
+            radarZoomRow.setVisibility(radarFullscreen?View.GONE:View.VISIBLE);
+    }
     void refreshRadarSatPill(){
         if(radarSatPill==null) return;
         radarSatPill.setBackground(radarPillBg(radarSatellite));
@@ -4460,7 +4648,21 @@ public class MainActivity extends Activity{
             public int getOpacity(){ return PixelFormat.TRANSLUCENT; }
         };
         radarPlayPill.setText("");
+        radarPlayPill.setContentDescription(playing?"Pause radar":"Play radar");
         radarPlayPill.setForeground(icon);
+    }
+    // Ticks = actual frame count (was fixed 13 even for a
+    // single satellite frame or dropped frames).
+    void refreshRadarTicks(int count){
+        if(radarTickRow==null||count==radarTickCount) return;
+        radarTickCount=count;
+        radarTickRow.removeAllViews();
+        for(int i=0;i<Math.max(1,count);i++){
+            TextView tk=tv("|",8,SUB,1); tk.setGravity(Gravity.CENTER);
+            tk.setLayoutParams(new LinearLayout.LayoutParams(
+                0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+            radarTickRow.addView(tk);
+        }
     }
     void refreshRadarSpeedPills(){
         for(int i=0;i<3;i++){
@@ -4522,9 +4724,15 @@ public class MainActivity extends Activity{
         }
         radarView.frameIdx=idx;
         radarView.frameCount=radarFrames.size();
+        refreshRadarTicks(radarFrames.size());
         long t=radarFrameTimes!=null&&idx<radarFrameTimes.length?radarFrameTimes[idx]:0;
         radarView.frameLabel=radarSatelliteLayer?"Satellite"
             :radarTimeLabel(t,idx==radarFrames.size()-1);
+        // Green live dot only for a fresh latest radar frame;
+        // satellite / old / scrubbed frames get a grey dot.
+        radarView.frameLive=!radarSatelliteLayer
+            &&idx==radarFrames.size()-1&&t>0
+            &&System.currentTimeMillis()-t<20*60000L;
         radarView.invalidate();
     }
     void startRadarAnim(){
@@ -4560,9 +4768,18 @@ public class MainActivity extends Activity{
         radarHandler.postDelayed(radarStep,(long)(1700/radarSpeed()));
     }
     void openRadar(){
-        // Auto setup on open; manual override resets each open.
-        radarUserPaused=false; radarManualZoom=false;
-        radarManualPlay=false; radarAutoZoomDone=false;
+        // Saved zoom/speed/satellite win on every open: auto
+        // zoom/play must never override what the user chose.
+        radarZoom=Math.max(5,Math.min(7,pr.getInt("radarZoom",radarZoom)));
+        radarSpeedIdx=Math.max(0,Math.min(2,
+            pr.getInt("radarSpeedIdx",radarSpeedIdx)));
+        radarSatellite=pr.getBoolean("radarSatellite",radarSatellite);
+        radarUserPaused=false;
+        radarManualZoom=pr.contains("radarZoom");
+        radarManualPlay=pr.contains("radarSpeedIdx");
+        radarAutoZoomDone=false;
+        refreshRadarPills(); refreshRadarSpeedPills();
+        refreshRadarSatPill(); refreshRadarFullPill(); resizeRadar();
         showPanel(radarScroll);
         if(radarScroll!=null&&radarScroll.getVisibility()==View.VISIBLE) loadRadar();
         if(radarRefresh==null){
@@ -4624,6 +4841,11 @@ public class MainActivity extends Activity{
     void loadRadar(){
         final int gen=++radarGen;
         stopRadarAnim();
+        if(radarView!=null){ // stale tap marker / arrow from old data
+            radarView.tapGx=-1; radarView.tapGy=-1;
+            radarView.nearKm=-1; radarView.approaching=false;
+            radarView.frameLive=false; radarView.invalidate();
+        }
         if(radarStatusTv!=null) radarStatusTv.setText("Loading radar...");
         final double lat=pr.getFloat("lat",23.8103f), lon=pr.getFloat("lon",90.4125f);
         final String place=pr.getString("place","");
@@ -4854,7 +5076,6 @@ public class MainActivity extends Activity{
                         if(radarManualPlay){
                             if(!radarUserPaused) startRadarAnim();
                         }else if(!satMode&&nearKm>=0&&nearKm<=100){
-                            radarSpeedIdx=1; refreshRadarSpeedPills();
                             radarUserPaused=false; startRadarAnim();
                         }else{
                             radarUserPaused=true; stopRadarAnim();
@@ -5565,13 +5786,6 @@ public class MainActivity extends Activity{
             }});
         }}).start();
     }
-    void openAppInfo(){
-        try{
-            Intent i=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:"+getPackageName()));
-            startActivity(i);
-        }catch(Exception e){}
-    }
     void requestPerms(){
         List<String> need=new ArrayList<>();
         if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)
@@ -5649,8 +5863,8 @@ public class MainActivity extends Activity{
         JSONObject ui=null;
         try{ String s=pr.getString("uiData",null); if(s!=null) ui=new JSONObject(s); }
         catch(Exception e){}
-        String place=pr.getString("place","Dhaka");
-        if(place.matches(".*[\\u0980-\\u09FF].*")) place="Dhaka";
+        String place=pr.getString("place","");
+        if(place.length()==0) place="Current location";
         if(ui==null){
             addAddress(place);
             boolean noLoc=!pr.contains("lat");
@@ -5669,7 +5883,7 @@ public class MainActivity extends Activity{
 
         // Address pure white above the ring (v19). No card behind the graph.
         String uiPlace=ui.optString("place",place);
-        if(uiPlace.matches(".*[\u0980-\u09FF].*")) uiPlace=place;
+        if(uiPlace.length()==0) uiPlace=place; // Bangla names kept as-is
         addAddress(uiPlace);
         // v4.77 freshness caption removed (user request);
         // auto-refresh logic unchanged.
@@ -5683,19 +5897,26 @@ public class MainActivity extends Activity{
         if(daily!=null&&daily.length()>0) content.addView(dailyCard(daily,isDay,ui));
 
         // AQI / UV / Wind / Humidity row
-        double uv=ui.optDouble("uv",-1);
-        if(uv<0&&today!=null) uv=today.optDouble("uvMax",-1);
+        double uv=ui.has("uv")?ui.optDouble("uv",-1):-1;
+        boolean uvIsPeak=false;
+        if(uv<0&&today!=null&&today.has("uvMax")){
+            uv=today.optDouble("uvMax",-1); uvIsPeak=uv>=0;
+        } // daily peak is never shown as the current UV
         int aqi=ui.optInt("aqi",-1);
         String aqiAge=aqi>=0?aqiAgeText(ui.optLong("aqiAt",0)):"";
         float screenDp2=getResources().getDisplayMetrics().widthPixels
             /getResources().getDisplayMetrics().density;
-        double windKmh=ui.optDouble("wind",0);
+        boolean hasWind=ui.has("wind");
+        double windKmh=hasWind?ui.optDouble("wind",0):0;
         View cAqi=homeDetailCard("AQI",aqi>=0?String.valueOf(aqi):"--",aqi>=0?aqiShort(aqi)+(aqiAge.length()>0?" \u00B7 "+aqiAge:""):"No data",true,aqi);
-        View cUv=homeDetailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",uv>=0?uvLevel(uv):"No data",true);
-        View cWind=homeDetailCard("Wind",Math.round(windKmh)+" km/h",
-            windDir(ui.optDouble("windDir",0))+" \u00B7 "+beaufortShort(windKmh),true);
-        View cHum=homeDetailCard("Humidity",Math.round(ui.optDouble("humidity",0))+"%",
-            humidityCue(ui.optDouble("humidity",0)),true);
+        View cUv=homeDetailCard("UV",uv>=0?String.valueOf(Math.round(uv)):"--",
+            uv>=0?(uvIsPeak?"Peak today \u00B7 ":"")+uvLevel(uv):"No data",true);
+        View cWind=homeDetailCard("Wind",hasWind?Math.round(windKmh)+" km/h":"--",
+            hasWind?(ui.has("windDir")?windDir(ui.optDouble("windDir",0))+" \u00B7 ":"")
+                +beaufortShort(windKmh):"No data",true);
+        View cHum=homeDetailCard("Humidity",
+            ui.has("humidity")?Math.round(ui.optDouble("humidity",0))+"%":"--",
+            ui.has("humidity")?humidityCue(ui.optDouble("humidity",0)):"No data",true);
         if(screenDp2<340){
             LinearLayout r1=new LinearLayout(this); r1.setOrientation(LinearLayout.HORIZONTAL);
             r1.addView(cAqi); r1.addView(cUv); content.addView(r1);
@@ -5710,23 +5931,28 @@ public class MainActivity extends Activity{
 
         // Pressure wide card with gauge (v19), then Visibility/Rain, Dew/Gusts.
         // Real data only, no suggestion text.
-        double vis=ui.optDouble("visibility",-1);
-        double pressure=ui.optDouble("pressure",0);
-        double rainToday=today!=null?today.optDouble("rainSum",0):0;
+        double vis=ui.has("visibility")?ui.optDouble("visibility",-1):-1;
+        double pressure=ui.has("pressure")?ui.optDouble("pressure",0):0;
+        boolean hasRainToday=today!=null&&today.has("rainSum");
+        double rainToday=hasRainToday?today.optDouble("rainSum",0):0;
         content.addView(pressureCard(pressure));
-        double gustKmh=ui.optDouble("gust",0);
+        boolean hasGust=ui.has("gust");
+        double gustKmh=hasGust?ui.optDouble("gust",0):0;
         long gustDiff=Math.round(gustKmh)-Math.round(windKmh); // v4.76 delta from displayed rounded ints
         content.addView(rowOf(
             homeDetailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--",
                 vis>=0?visibilityCue(vis/1000.0):"No data",false),
-            homeDetailCard("Precipitation",ui.optInt("rainProb",0)+"%",
-                "Next 2h \u00B7 "+String.format(Locale.ENGLISH,"%.1f mm",rainToday)+" today",false)));
+            homeDetailCard("Precipitation",
+                ui.has("rainProb")?ui.optInt("rainProb",0)+"%":"--",
+                hasRainToday?"Next 2h \u00B7 "
+                    +String.format(Locale.ENGLISH,"%.1f mm",rainToday)+" today"
+                    :"No data",false)));
         content.addView(rowOf(
             homeDetailCard("Dew Point",ui.has("dew")?Math.round(ui.optDouble("dew",0))+"\u00B0":"--",
                 ui.has("dew")?dewCue(ui.optDouble("dew",0)):"No data",false),
-            homeDetailCard("Wind Gusts",Math.round(gustKmh)+" km/h",
-                (gustDiff>0?"+"+gustDiff+" vs wind":"Steady")
-                +" \u00B7 "+beaufortShort(gustKmh),false)));
+            homeDetailCard("Wind Gusts",hasGust?Math.round(gustKmh)+" km/h":"--",
+                hasGust?((hasWind&&gustDiff>0?"+"+gustDiff+" vs wind":"Steady")
+                +" \u00B7 "+beaufortShort(gustKmh)):"No data",false)));
 
         // Sunrise / sunset arc
         if(today!=null) content.addView(sunCard(daily,isDay));
@@ -5853,7 +6079,7 @@ public class MainActivity extends Activity{
         heroIcon.set(code,isDay);
         heroIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(52),dp(52)));
         iconTemp.addView(heroIcon);
-        TextView bigTemp=tv(Math.round(temp)+"\u00B0",46,HOME_PRI,2);
+        TextView bigTemp=tv(ui.has("temp")?Math.round(temp)+"\u00B0":"--",46,HOME_PRI,2);
         bigTemp.setPadding(dp(6),0,0,0);
         iconTemp.addView(bigTemp);
         center.addView(iconTemp);
@@ -5868,9 +6094,13 @@ public class MainActivity extends Activity{
         JSONObject hlToday=hlTi>=0?hlDaily.optJSONObject(hlTi):null;
         double hlMax=hlToday!=null&&hlToday.has("max")?hlToday.optDouble("max",temp):ui.optDouble("tmax",temp);
         double hlMin=hlToday!=null&&hlToday.has("min")?hlToday.optDouble("min",temp):ui.optDouble("tmin",temp);
-        TextView detail=tv("Feels "+Math.round(ui.optDouble("feels",temp))+"\u00B0 \u00B7 H"
-            +Math.round(hlMax)+"\u00B0 \u00B7 L"
-            +Math.round(hlMin)+"\u00B0",13,HOME_SEC,2); // v4.83 exact 13sp subtitle
+        boolean hasHl=(hlToday!=null&&(hlToday.has("max")||hlToday.has("min")))
+            ||ui.has("tmax")||ui.has("tmin");
+        TextView detail=tv((ui.has("feels")?"Feels "
+                +Math.round(ui.optDouble("feels",temp))+"\u00B0":"Feels --")
+            +(hasHl?" \u00B7 H"+Math.round(hlMax)+"\u00B0 \u00B7 L"
+                +Math.round(hlMin)+"\u00B0":""),
+            13,HOME_SEC,2); // v4.83 exact 13sp subtitle
         detail.setGravity(Gravity.CENTER);
         detail.setMaxLines(1); // autosize pattern, not singleLine
         detail.setEllipsize(null);
@@ -5902,15 +6132,16 @@ public class MainActivity extends Activity{
         pill.setBackground(pillGlassBg(emerg));
         pill.setPadding(dp(12),dp(5),dp(12),dp(5));
         legend.addView(pill);
-        // v4.83 pill legend back to old 5 grey-white shades
-        // (sampled old screenshot): dark grey, grey, light
-        // grey, near white, white = rain intensity rising.
+        // Pill legend shades = ring tick colours (below):
+        // dim, grey, light grey, premium red heavy.
         // Active level taller + white outline, shade kept.
-        int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:maxBucket<2.50?3:4;
-        String[] barCols={"#3E3E3E","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"};
+        // Legend = MinuteRingView.tickColor scale exactly:
+        // <0.05 dim, <0.30 grey, <1.00 light, >=1.00 heavy red.
+        int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:3;
+        String[] barCols={"#3A3A3A","#8A8A8A","#C4C4C4","#FF453A"};
         String[] barDim=barCols;
         boolean firstBar=true;
-        for(int bi=0;bi<5;bi++){
+        for(int bi=0;bi<4;bi++){
             View p=new View(this);
             GradientDrawable bgd=solid(bi==activeBar?barCols[bi]:barDim[bi],5);
             if(bi==activeBar) bgd.setStroke(Math.max(1,dp(1)),0xFFEDEDED);
@@ -5981,7 +6212,7 @@ public class MainActivity extends Activity{
             iv.set(o.optInt("code",1),isDayAt(probe,daily,o.optInt("isDay",1)));
             iv.setLayoutParams(new LinearLayout.LayoutParams(dp(28),dp(28))); // hourly icon 28dp
             col.addView(iv);
-            TextView tt=tv(Math.round(o.optDouble("temp",0))+"\u00B0",16,HOME_PRI,2);
+            TextView tt=tv(o.has("temp")?Math.round(o.optDouble("temp",0))+"\u00B0":"--",16,HOME_PRI,2);
             tt.setGravity(Gravity.CENTER);
             col.addView(tt);
             strip.addView(col);
@@ -6130,9 +6361,10 @@ public class MainActivity extends Activity{
         double wMin=Double.MAX_VALUE,wMax=-Double.MAX_VALUE;
         for(int i=0;i<daily.length();i++){
             JSONObject o=daily.optJSONObject(i); if(o==null) continue;
-            wMin=Math.min(wMin,o.optDouble("min",0));
-            wMax=Math.max(wMax,o.optDouble("max",0));
+            if(o.has("min")) wMin=Math.min(wMin,o.optDouble("min",0));
+            if(o.has("max")) wMax=Math.max(wMax,o.optDouble("max",0));
         }
+        if(wMin==Double.MAX_VALUE){ wMin=0; wMax=1; }
         for(int i=0;i<daily.length();i++){
             JSONObject o=daily.optJSONObject(i); if(o==null) continue;
             LinearLayout col=new LinearLayout(this);
@@ -6174,7 +6406,9 @@ public class MainActivity extends Activity{
                 ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));
             col.addView(cond);
             PremiumViews.RangeBarView bar=new PremiumViews.RangeBarView(this);
-            bar.set(o.optDouble("min",0),o.optDouble("max",0),wMin,wMax);
+            bar.set(o.has("min")?o.optDouble("min",0):wMin,
+                    o.has("max")?o.optDouble("max",0):wMax,wMin,wMax);
+            if(!o.has("min")&&!o.has("max")) bar.setVisibility(View.INVISIBLE);
             LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(dp(44),dp(7));
             blp.setMargins(0,dp(5),0,dp(4));
             bar.setLayoutParams(blp);
@@ -6182,9 +6416,9 @@ public class MainActivity extends Activity{
             LinearLayout loHi=new LinearLayout(this);
             loHi.setOrientation(LinearLayout.HORIZONTAL);
             loHi.setGravity(Gravity.CENTER);
-            TextView lo=tv(Math.round(o.optDouble("min",0))+"\u00B0",13,HOME_SEC,2);
+            TextView lo=tv(o.has("min")?Math.round(o.optDouble("min",0))+"\u00B0":"--",13,HOME_SEC,2);
             loHi.addView(lo);
-            TextView hi=tv("  "+Math.round(o.optDouble("max",0))+"\u00B0",14,HOME_PRI,2);
+            TextView hi=tv(o.has("max")?"  "+Math.round(o.optDouble("max",0))+"\u00B0":"  --",14,HOME_PRI,2);
             loHi.addView(hi);
             col.addView(loHi);
             final JSONObject dayObj=o; final int dayIdx=i;
@@ -6249,10 +6483,10 @@ public class MainActivity extends Activity{
         JSONArray all=ui.optJSONArray("hourlyAll");
         if(all==null) all=ui.optJSONArray("hourly");
         java.util.List<JSONObject> hours=new java.util.ArrayList<>();
-        if(all!=null) for(int i=0;i<all.length();i++){
+        if(all!=null&&date.length()>=10) for(int i=0;i<all.length();i++){
             JSONObject h=all.optJSONObject(i);
             if(h!=null&&h.optString("time","").startsWith(date)) hours.add(h);
-        }
+        } // empty date must never match every hour
         // summary card
         LinearLayout sum=card();
         LinearLayout sumRow=new LinearLayout(this);
@@ -6267,8 +6501,9 @@ public class MainActivity extends Activity{
         sumTxt.setOrientation(LinearLayout.VERTICAL);
         sumTxt.setPadding(dp(12),0,0,0);
         sumTxt.addView(tv(sumCode[1]==1?"Mostly sunny":shortCond(sumCode[0]),22,Color.WHITE,3));
-        sumTxt.addView(tv("H "+Math.round(day.optDouble("max",0))+"\u00B0   L "
-            +Math.round(day.optDouble("min",0))+"\u00B0",15,MUTED,1));
+        sumTxt.addView(tv("H "+(day.has("max")?Math.round(day.optDouble("max",0))+"\u00B0":"--")
+            +"   L "+(day.has("min")?Math.round(day.optDouble("min",0))+"\u00B0":"--"),
+            15,MUTED,1));
         sumRow.addView(sumTxt);
         sum.addView(sumRow);
         StringBuilder sb=new StringBuilder();
@@ -6335,7 +6570,7 @@ public class MainActivity extends Activity{
                     // day/night; 6 PM after a 5:18 PM sunset is night.
                     int riseMin=minuteOfDay(day.optString("sunrise",""));
                     int setMin=minuteOfDay(day.optString("sunset",""));
-                    int hourMin=hh*60;
+                    int hourMin=hh*60+30; // mid-hour, same as hourly strip
                     int cellIsDay=(riseMin>=0&&setMin>riseMin)
                         ?((hourMin>=riseMin&&hourMin<setMin)?1:0)
                         :h.optInt("isDay",1);
@@ -6438,8 +6673,14 @@ public class MainActivity extends Activity{
                 for(int i=0;i<pts.size()-1;i++){
                     float[] p0=pts.get(Math.max(0,i-1)),p1=pts.get(i),
                         p2=pts.get(i+1),p3=pts.get(Math.min(pts.size()-1,i+2));
-                    path.cubicTo(p1[0]+(p2[0]-p0[0])/6f,p1[1]+(p2[1]-p0[1])/6f,
-                        p2[0]-(p3[0]-p1[0])/6f,p2[1]-(p3[1]-p1[1])/6f,p2[0],p2[1]);
+                    float segLo=Math.min(p1[1],p2[1]);
+                    float segHi=Math.max(p1[1],p2[1]);
+                    float c1y=Math.max(segLo,Math.min(segHi,
+                        p1[1]+(p2[1]-p0[1])/6f));
+                    float c2y=Math.max(segLo,Math.min(segHi,
+                        p2[1]-(p3[1]-p1[1])/6f));
+                    path.cubicTo(p1[0]+(p2[0]-p0[0])/6f,c1y,
+                        p2[0]-(p3[0]-p1[0])/6f,c2y,p2[0],p2[1]);
                 }
             }
             for(int i=0;i<hours.size();i++){

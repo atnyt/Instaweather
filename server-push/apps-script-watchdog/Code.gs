@@ -92,10 +92,19 @@
  * key is ever typed into chat.
  */
 
-var HEALTH_URL =
-  'https://instaweather-push.pallobhasan62.workers.dev/health';
-var EMAIL_TO = 'asif.rana5c@gmail.com';
-var TIME_ZONE = 'Asia/Dhaka';
+// Central config (fixed values, documented): health URL
+// and alert email are intentionally hard-coded so no
+// caller/property can redirect pushes or mail. Change
+// here only, then re-paste the whole file.
+var CONFIG = {
+  healthUrl:
+    'https://instaweather-push.pallobhasan62.workers.dev/health',
+  emailTo: 'asif.rana5c@gmail.com',
+  timeZone: 'Asia/Dhaka'
+};
+var HEALTH_URL = CONFIG.healthUrl;
+var EMAIL_TO = CONFIG.emailTo;
+var TIME_ZONE = CONFIG.timeZone;
 
 var FAILS_TO_ALERT = 2;
 var HEALTHY_TO_RECOVER = 2;            // consecutive healthy checks
@@ -387,6 +396,12 @@ function selfTest() {
   expect('dead token parse: payload INVALID_ARGUMENT not dead',
     !fcmDeadToken_('{"error":{"status":"INVALID_ARGUMENT",' +
       '"message":"bad collapse key"}}'));
+  expect('dead token parse: substring in message not dead',
+    !fcmDeadToken_('{"error":{"status":"INVALID_ARGUMENT",' +
+      '"message":"UNREGISTERED collapse key"}}'));
+  expect('state sanitize: pair part flags defaulted',
+    sanitizeState_({}).downCompanionOk === false &&
+    sanitizeState_({downDataOk: true}).downDataOk === true);
   expect('dead token hash: stable, token-sensitive',
     tokenHash_('abc') === tokenHash_('abc') &&
     tokenHash_('abc') !== tokenHash_('abd'));
@@ -509,6 +524,8 @@ function runCheck_() {
       !validControlId_('server_down', state.controlId)) {
     state.controlId = 'down-' + Utilities.getUuid();
     state.downPushOk = false;
+    state.downCompanionOk = false;
+    state.downDataOk = false;
     state.downPushAttempts = 0;
     state.downPushLastAttemptAt = 0;
     state.reminderCount = 0;
@@ -519,6 +536,8 @@ function runCheck_() {
       !validControlId_('server_ok', state.recoveryControlId)) {
     state.recoveryControlId = 'ok-' + Utilities.getUuid();
     state.recoveryPushOk = false;
+    state.recoveryCompanionOk = false;
+    state.recoveryDataOk = false;
     state.recoveryPushAttempts = 0;
     state.recoveryPushLastAttemptAt = 0;
   }
@@ -538,6 +557,8 @@ function runCheck_() {
       state.recoveredAt = now;
       state.recoveryControlId = 'ok-' + Utilities.getUuid();
       state.recoveryPushOk = false;
+      state.recoveryCompanionOk = false;
+      state.recoveryDataOk = false;
       state.recoveryEmailOk = false;
       state.recoveryPushAttempts = 0;
       state.recoveryEmailAttempts = 0;
@@ -574,6 +595,8 @@ function runCheck_() {
       state.controlId = 'down-' + Utilities.getUuid();
       state.episodeStartedAt = now;
       state.downPushOk = false;
+      state.downCompanionOk = false;
+      state.downDataOk = false;
       state.downEmailOk = false;
       state.downPushAttempts = 0;
       state.downEmailAttempts = 0;
@@ -645,7 +668,12 @@ function deadTokenParked_(state) {
   if (!state.deadTokenHash) return false;
   var token = PropertiesService.getScriptProperties()
     .getProperty('DEVICE_TOKEN') || '';
-  if (token && tokenHash_(token) === state.deadTokenHash &&
+  // Empty token property must not clear the park (it
+  // reset attempt budgets every run); park until a token
+  // is set again or the 7-day expiry passes.
+  if (!token) return deadTokenParkActive_(
+    state.deadTokenAt, Date.now());
+  if (tokenHash_(token) === state.deadTokenHash &&
       deadTokenParkActive_(state.deadTokenAt, Date.now()))
     return true;
   state.deadTokenHash = '';
@@ -688,8 +716,15 @@ function attemptDownAlert_(state, now, health) {
       state.downPushAttempts < MAX_PUSH_ATTEMPTS) {
     state.downPushAttempts++;
     state.downPushLastAttemptAt = now;
+    // Pair partial failure: retry only the failed part
+    // (a delivered companion must not re-buzz on every
+    // data-part retry, up to 36 attempts).
     pushResult = sendControlPush_('server_down', state.controlId,
-      now, DOWN_TITLE, DOWN_BODY);
+      now, DOWN_TITLE, DOWN_BODY, true,
+      {companion: !!state.downCompanionOk,
+       data: !!state.downDataOk});
+    if (pushResult.companionOk) state.downCompanionOk = true;
+    if (pushResult.dataOk) state.downDataOk = true;
     if (pushResult.ok) {
       state.downPushOk = true;
       state.lastPushAt = now;
@@ -778,7 +813,12 @@ function attemptRecovery_(state, now) {
     state.recoveryPushAttempts++;
     state.recoveryPushLastAttemptAt = now;
     pushResult = sendControlPush_('server_ok',
-      state.recoveryControlId, now, OK_TITLE, OK_BODY);
+      state.recoveryControlId, now, OK_TITLE, OK_BODY, true,
+      {companion: !!state.recoveryCompanionOk,
+       data: !!state.recoveryDataOk});
+    if (pushResult.companionOk)
+      state.recoveryCompanionOk = true;
+    if (pushResult.dataOk) state.recoveryDataOk = true;
     if (pushResult.ok) state.recoveryPushOk = true;
     else {
       state.lastPushError = pushResult.error;
@@ -824,6 +864,8 @@ function resetEpisode_(state) {
   state.controlId = null;
   state.episodeStartedAt = null;
   state.downPushOk = false;
+  state.downCompanionOk = false;
+  state.downDataOk = false;
   state.downEmailOk = false;
   state.downPushAttempts = 0;
   state.downEmailAttempts = 0;
@@ -834,6 +876,8 @@ function resetEpisode_(state) {
   state.downEmailLastAttemptAt = 0;
   state.recoveryControlId = null;
   state.recoveryPushOk = false;
+  state.recoveryCompanionOk = false;
+  state.recoveryDataOk = false;
   state.recoveryEmailOk = false;
   state.recoveryPushAttempts = 0;
   state.recoveryEmailAttempts = 0;
@@ -985,7 +1029,7 @@ function validControlId_(type, controlId) {
 }
 
 function sendControlPush_(type, controlId, tsMs, title, body,
-                          companion) {
+                          companion, skip) {
   if (!validControlId_(type, controlId) ||
       typeof tsMs !== 'number' || !isFinite(tsMs) || tsMs <= 0 ||
       typeof title !== 'string' || !title ||
@@ -1001,14 +1045,18 @@ function sendControlPush_(type, controlId, tsMs, title, body,
   var auth = getFcmAccessToken_();
   if (!auth.ok) return {ok: false, error: 'oauth: ' + auth.error};
   var parts = [];
-  if (companion !== false) {
+  if (companion !== false && !(skip && skip.companion)) {
     parts.push(['notification', buildNotificationMessage_(
       type, controlId, token, title, body)]);
   }
-  parts.push(['data', buildControlMessage_(
-    type, controlId, tsMs, token, title, body, companion)]);
+  if (!(skip && skip.data)) {
+    parts.push(['data', buildControlMessage_(
+      type, controlId, tsMs, token, title, body, companion)]);
+  }
   var errors = [];
   var deadToken = false;
+  var partOk = {companion: !!(skip && skip.companion),
+    data: !!(skip && skip.data)};
   for (var i = 0; i < parts.length; i++) {
     try {
       var res = UrlFetchApp.fetch(
@@ -1021,7 +1069,10 @@ function sendControlPush_(type, controlId, tsMs, title, body,
           muteHttpExceptions: true
         });
       var code = res.getResponseCode();
-      if (code !== 200) {
+      if (code === 200) {
+        if (parts[i][0] === 'notification') partOk.companion = true;
+        else partOk.data = true;
+      } else {
         var text = res.getContentText();
         errors.push(parts[i][0] + '_http_' + code + ' ' +
           fcmErrorCategory_(text));
@@ -1035,9 +1086,11 @@ function sendControlPush_(type, controlId, tsMs, title, body,
   }
   return errors.length
     ? {ok: false, error: 'fcm_' + errors.join('; '),
-       deadToken: deadToken,
+       deadToken: deadToken, companionOk: partOk.companion,
+       dataOk: partOk.data,
        tokenHash: deadToken ? tokenHash_(token) : ''}
-    : {ok: true};
+    : {ok: true, companionOk: partOk.companion,
+       dataOk: partOk.data};
 }
 
 function getFcmAccessToken_() {
@@ -1046,6 +1099,14 @@ function getFcmAccessToken_() {
   if (!clientEmail) {
     return {ok: false, error: 'missing FCM_CLIENT_EMAIL'};
   }
+  // Cache the short-lived impersonation token in script
+  // cache (never properties/logs), keyed by service
+  // account, so retries do not mint a token every run.
+  var cacheKey = 'fcm-access-' + tokenHash_(clientEmail);
+  try {
+    var cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) return {ok: true, accessToken: cached};
+  } catch (e) {}
   var userToken;
   try {
     userToken = ScriptApp.getOAuthToken();
@@ -1075,6 +1136,18 @@ function getFcmAccessToken_() {
     var data = null;
     try { data = JSON.parse(res.getContentText()); } catch (e) {}
     if (code === 200 && data && data.accessToken) {
+      try {
+        var ttl = 540;
+        if (data.expireTime) {
+          var expMs = Date.parse(data.expireTime);
+          if (isFinite(expMs)) {
+            ttl = Math.max(60, Math.min(540,
+              Math.floor((expMs - Date.now()) / 1000) - 60));
+          }
+        }
+        CacheService.getScriptCache()
+          .put(cacheKey, data.accessToken, ttl);
+      } catch (e) {}
       return {ok: true, accessToken: data.accessToken};
     }
     var status = data && data.error && data.error.status
@@ -1095,13 +1168,29 @@ function getFcmAccessToken_() {
  * never park a live token).
  */
 function fcmDeadToken_(text) {
+  // Parse the FCM error JSON (substring matching parked
+  // live tokens when UNREGISTERED appeared anywhere in a
+  // message); fall back to exact status tokens only.
   var t = String(text || '');
-  if (t.indexOf('UNREGISTERED') >= 0 ||
-      t.indexOf('registration-token-not-registered') >= 0)
-    return true;
-  return t.indexOf('INVALID_ARGUMENT') >= 0 &&
-    /registration token/i.test(t) &&
-    /(not a valid|invalid|unregistered)/i.test(t);
+  try {
+    var d = JSON.parse(t);
+    var err = d && d.error;
+    if (!err) return false;
+    var codes = [err.status];
+    if (err.details && err.details.length) {
+      for (var i = 0; i < err.details.length; i++) {
+        if (err.details[i]) codes.push(err.details[i].errorCode);
+      }
+    }
+    if (codes.indexOf('UNREGISTERED') >= 0) return true;
+    var msg = String(err.message || '');
+    return codes.indexOf('INVALID_ARGUMENT') >= 0 &&
+      /registration token/i.test(msg) &&
+      /(not a valid|invalid|unregistered)/i.test(msg);
+  } catch (e) {
+    return t === 'UNREGISTERED' ||
+      t === 'registration-token-not-registered';
+  }
 }
 
 /** Pure: identity hash of a token (never the token). */
@@ -1118,8 +1207,7 @@ function tokenHash_(token) {
 
 function fcmErrorCategory_(text) {
   var t = String(text || '');
-  if (t.indexOf('UNREGISTERED') >= 0 ||
-      t.indexOf('registration-token-not-registered') >= 0) {
+  if (fcmDeadToken_(t)) {
     return 'UNREGISTERED (device token dead — update DEVICE_TOKEN ' +
       'Script Property from the app)';
   }
@@ -1259,7 +1347,9 @@ function sanitizeState_(state) {
   });
   var boolFields = [
     'alertedDown', 'pendingRecovery',
-    'downPushOk', 'downEmailOk', 'recoveryPushOk', 'recoveryEmailOk'
+    'downPushOk', 'downEmailOk', 'recoveryPushOk', 'recoveryEmailOk',
+    'downCompanionOk', 'downDataOk',
+    'recoveryCompanionOk', 'recoveryDataOk'
   ];
   boolFields.forEach(function (name) {
     if (typeof state[name] !== 'boolean') state[name] = false;

@@ -83,13 +83,34 @@ public class DirectSound {
         }catch(Exception ignored){}
         return mem;
     }
+    // queuedAt = when this play was REQUESTED (not when the
+    // alert was created): a request made at/before an
+    // Emergency Stop must never start after it, at ANY
+    // severity (sev3 was exempt and could start post-Stop);
+    // a genuinely new request after Stop still plays.
     static boolean suppressedByStopPure(int sev,long queuedAt,
             long stopAt){
-        return sev<3&&stopAt>0&&queuedAt>0&&queuedAt<=stopAt;
+        return stopAt>0&&queuedAt>0&&queuedAt<=stopAt;
     }
     static synchronized boolean isDeferred(String owner){
-        return deferredSev>0&&owner!=null
-            &&owner.equals(deferredOwner);
+        if(owner==null||owner.length()==0) return false;
+        if(deferredSev>0&&owner.equals(deferredOwner))
+            return true;
+        for(Object[] w:DEFERRED_WAITERS)
+            if(owner.equals(w[0])) return true;
+        return false;
+    }
+    // Token of the live deferral/waiter for an owner, 0 if
+    // none. Lets a duplicate arrival attach to the SAME
+    // deferral instead of claiming delivery before it plays.
+    static synchronized long deferredTokenFor(String owner){
+        if(owner==null||owner.length()==0) return 0;
+        if(deferredSev>0&&owner.equals(deferredOwner))
+            return deferredGen;
+        for(Object[] w:DEFERRED_WAITERS)
+            if(owner.equals(w[0]))
+                return ((Long)w[1]).longValue();
+        return 0;
     }
     // Deferred delivery callbacks by owner: onPlayed runs
     // only when the deferred sound actually starts;
@@ -98,6 +119,12 @@ public class DirectSound {
     // sound nobody heard. Stop cancels both silently.
     private static final java.util.Map<String,Runnable[]>
         DEFERRED_CBS=new java.util.HashMap<String,Runnable[]>();
+    // Token-keyed callbacks: a stale expiry for an old token
+    // must never delete/fire a newer deferral's callback
+    // for the same owner.
+    private static final java.util.Map<Long,Runnable[]>
+        DEFERRED_CBS_BY_TOKEN=
+        new java.util.HashMap<Long,Runnable[]>();
     // v5.01-A deferred callback race/stale fix: every
     // deferral (and every deferred-dropped waiter) carries
     // a unique token. The outcome (1 played, 0 expired,
@@ -155,23 +182,31 @@ public class DirectSound {
                 // (pending purge / calendar claim conversion
                 // in the Stop path already settled it).
             }else{
-                // Chain with any existing callback (dedupe
-                // claim from the notify path + ack from its
-                // caller): never overwrite the other.
-                final Runnable[] prev=DEFERRED_CBS.get(owner);
+                long useToken=token>0?token
+                    :deferredTokenFor(owner);
+                // Chain with any existing callback for THIS
+                // token (dedupe claim from the notify path +
+                // ack from its caller): never overwrite.
+                final Runnable[] prev=useToken>0
+                    ?DEFERRED_CBS_BY_TOKEN.get(
+                        Long.valueOf(useToken))
+                    :DEFERRED_CBS.get(owner);
+                Runnable[] merged;
                 if(prev==null){
-                    DEFERRED_CBS.put(owner,
-                        new Runnable[]{onPlayed,onExpired});
+                    merged=new Runnable[]{onPlayed,onExpired};
                 }else{
                     final Runnable fp=onPlayed, fe=onExpired;
-                    DEFERRED_CBS.put(owner,new Runnable[]{
+                    merged=new Runnable[]{
                         new Runnable(){public void run(){
                             if(prev[0]!=null) prev[0].run();
                             if(fp!=null) fp.run(); }},
                         new Runnable(){public void run(){
                             if(prev[1]!=null) prev[1].run();
-                            if(fe!=null) fe.run(); }}});
+                            if(fe!=null) fe.run(); }}};
                 }
+                if(useToken>0) DEFERRED_CBS_BY_TOKEN.put(
+                    Long.valueOf(useToken),merged);
+                else DEFERRED_CBS.put(owner,merged);
                 return;
             }
         }
@@ -190,7 +225,11 @@ public class DirectSound {
         Runnable[] cb;
         synchronized(DirectSound.class){
             recordDeferredOutcomeLocked(token,owner,played?1:0);
-            cb=DEFERRED_CBS.remove(owner);
+            // Token-keyed removal only: firing a stale token
+            // leaves a newer deferral's callback intact.
+            cb=token>0?DEFERRED_CBS_BY_TOKEN.remove(
+                    Long.valueOf(token))
+                :DEFERRED_CBS.remove(owner);
         }
         if(cb==null) return;
         Runnable r=played?cb[0]:cb[1];
@@ -212,6 +251,7 @@ public class DirectSound {
     }
     static synchronized void dropDeferredCallbacksLocked(){
         DEFERRED_CBS.clear();
+        DEFERRED_CBS_BY_TOKEN.clear();
     }
     private static int pendingSev=0;
     private static String pendingOwner="";
@@ -305,11 +345,17 @@ public class DirectSound {
             final long replacedToken=deferredGen;
             Thread ft=new Thread(new Runnable(){public void run(){
                 fireDeferredCallback(replaced,false,
-                    replacedToken); }});
+                    replacedToken);
+                // Dropped waiters expire on replace too:
+                // they were waiting on the old slot, and
+                // leaving them queued behind the new slot
+                // could hang them for its whole window.
+                fireDeferredWaiters(); }});
             ft.setDaemon(true); ft.start();
         }
         deferredSev=sev;
         deferredOwner=own;
+        final long deferredAt=System.currentTimeMillis();
         PLAY_OUTCOME.set("deferred");
         final long gen=++deferredTokenCounter;
         deferredGen=gen;
@@ -327,7 +373,7 @@ public class DirectSound {
                     if(busy) continue;
                     deferredSev=0; deferredOwner="";
                 }
-                boolean ok=play(app,fSev,fOwner);
+                boolean ok=play(app,fSev,fOwner,deferredAt);
                 // Still deferred (busy raced back): keep the
                 // callback for the new deferral. Played:
                 // confirm. Failed: expiry path requeues.
@@ -380,6 +426,8 @@ public class DirectSound {
         if(owner!=null&&owner.length()>0
                 &&owner.equals(deferredOwner)){
             recordDeferredOutcomeLocked(deferredGen,owner,-1);
+            DEFERRED_CBS_BY_TOKEN.remove(
+                Long.valueOf(deferredGen));
             deferredGen=++deferredTokenCounter;
             deferredSev=0; deferredOwner="";
             DEFERRED_CBS.remove(owner);
@@ -403,7 +451,7 @@ public class DirectSound {
             // Emergency Stop must not buzz after it.
             if(suppressedByStopPure(sev,requestedAt,
                     stopAt(app))) return;
-            play(app,sev,owner);}};
+            play(app,sev,owner,requestedAt);}};
         if(sev>=3){
             // Emergency never waits in the single-thread queue
             // behind a sev1/2 copy/prepare.
@@ -624,6 +672,16 @@ public class DirectSound {
     // to a sounding channel and double the sound. Only a
     // genuine prepare/start failure returns false.
     public static boolean play(Context ctx,int sev,String owner){
+        return play(ctx,sev,owner,System.currentTimeMillis());
+    }
+    // requestedAt = when this play was requested/queued.
+    // Stop-epoch is rechecked at claim AND at install for
+    // every severity: a request queued before an Emergency
+    // Stop never starts after it, however long prepare or
+    // executor queueing took. Outcome "stopped" is terminal
+    // (true: no sounding-channel fallback after Stop).
+    public static boolean play(Context ctx,int sev,String owner,
+            long requestedAt){
         long t0=System.currentTimeMillis();
         String source="bundled";
         int vol=-1;
@@ -633,6 +691,14 @@ public class DirectSound {
             appCtx=app;
             restoreOrphanedRaisedLocked(app);
             PLAY_OUTCOME.set("playing");
+            DEFERRED_TOKEN.set(Long.valueOf(0));
+            if(suppressedByStopPure(sev,requestedAt,
+                    stopAt(app))){
+                PLAY_OUTCOME.set("stopped");
+                record(app,sev,"suppressed-after-stop",-1,t0,
+                    playingSource);
+                return true;
+            }
             // Same-owner duplicate sev3 while paused silent:
             // unpause + re-vibrate via the takeover below,
             // unless the user explicitly paused it.
@@ -662,6 +728,21 @@ public class DirectSound {
                 // unpause, re-arm the 60s cap. Returning success
                 // while the old loop stays paused would be silent.
                 if(sev>=3&&playingSev>=3){
+                    // A newer sev3 already preparing owns the
+                    // next start: this takeover must not
+                    // cancel it (its caller would claim a
+                    // delivery that never sounded). Report
+                    // superseded so the caller retries after
+                    // the preparing loop installs.
+                    if(pendingSev>=3&&pendingOwner.length()>0
+                            &&!pendingOwner.equals(
+                                owner==null?"":owner)){
+                        PLAY_OUTCOME.set("superseded");
+                        record(app,sev,
+                            "sev3-takeover-yielded-preparing",
+                            vol,t0,playingSource);
+                        return true;
+                    }
                     cancelPendingLocked();
                     // v4.95 pending/playing sev3 wakelock:
                     // takeover (incl. unpausing a long-paused
@@ -840,6 +921,21 @@ public class DirectSound {
                     }
                 }});
             synchronized(DirectSound.class){
+                if(suppressedByStopPure(sev,requestedAt,
+                        stopAt(app))){
+                    // Stop landed during prepare (and this
+                    // request predates it): never start.
+                    PLAY_OUTCOME.set("stopped");
+                    if(token==pendingGen){
+                        pendingSev=0; pendingOwner="";
+                        pendingPaused=false;
+                        releaseWakeIfIdleLocked();
+                    }
+                    try{ mp.release(); }catch(Exception ignored){}
+                    if(pfd!=null) try{ pfd.close(); }
+                        catch(Exception ignored){}
+                    return true;
+                }
                 if(token!=pendingGen){
                     PLAY_OUTCOME.set("superseded");
                     // Superseded by a newer play or stopped by
@@ -1395,11 +1491,15 @@ public class DirectSound {
         }catch(Exception e){ return "Sound check failed"; }
     }
     public static synchronized String playerState(){
-        if(player==null) return pendingSev>0
-            ?"preparing sev"+pendingSev:"stopped";
-        try{ if(player.isPlaying()) return "playing sev"+playingSev; }
+        String deferred=deferredSev>0
+            ?" (deferred sev"+deferredSev+" waiting)":"";
+        if(player==null) return (pendingSev>0
+            ?"preparing sev"+pendingSev:"stopped")+deferred;
+        try{ if(player.isPlaying())
+            return "playing sev"+playingSev+deferred; }
         catch(Exception ignored){}
-        return paused?"paused sev"+playingSev:"stopped";
+        return (paused?"paused sev"+playingSev:"stopped")
+            +deferred;
     }
     // Sev3 loop capped at 60s from (re)start, then release.
     // Generation+identity guard: an old timer can never kill
@@ -1407,13 +1507,22 @@ public class DirectSound {
     // a loop paused past the old deadline cannot run forever.
     static void armSev3Deadline(final MediaPlayer mine){
         final int gen=++generation;
-        new Handler(Looper.getMainLooper()).postDelayed(
-            new Runnable(){ public void run(){
-                synchronized(DirectSound.class){
-                    if(gen==generation&&player==mine
-                            &&playingSev>=3&&!paused)
-                        stopLocked();
-                }}},60000);
+        Runnable due=new Runnable(){ public void run(){
+            synchronized(DirectSound.class){
+                if(gen==generation&&player==mine
+                        &&playingSev>=3&&!paused)
+                    stopLocked();
+            }}};
+        new Handler(Looper.getMainLooper())
+            .postDelayed(due,60000);
+        // Background backstop: a frozen main looper must not
+        // leave a manual/test sev3 loop sounding past 60s.
+        Thread t=new Thread(new Runnable(){public void run(){
+            try{ Thread.sleep(60000); }
+            catch(InterruptedException e){ return; }
+            due.run();
+        }});
+        t.setDaemon(true); t.start();
     }
     // v5.01-A paused expiry: a paused player (sev3 loop or
     // sev1/2) must not sit indefinite holding raised
@@ -1422,12 +1531,19 @@ public class DirectSound {
     private static int pausedGen=0;
     static void armPausedExpiryLocked(final MediaPlayer mine){
         final int gen=++pausedGen;
-        new Handler(Looper.getMainLooper()).postDelayed(
-            new Runnable(){ public void run(){
-                synchronized(DirectSound.class){
-                    if(gen==pausedGen&&player==mine&&paused)
-                        stopLocked();
-                }}},60000);
+        Runnable due=new Runnable(){ public void run(){
+            synchronized(DirectSound.class){
+                if(gen==pausedGen&&player==mine&&paused)
+                    stopLocked();
+            }}};
+        new Handler(Looper.getMainLooper())
+            .postDelayed(due,60000);
+        Thread t=new Thread(new Runnable(){public void run(){
+            try{ Thread.sleep(60000); }
+            catch(InterruptedException e){ return; }
+            due.run();
+        }});
+        t.setDaemon(true); t.start();
     }
     public static synchronized boolean pause(){
         try{

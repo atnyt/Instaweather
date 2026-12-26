@@ -103,19 +103,11 @@ public class SecretStore {
             return generateKey();
         }
     }
-    // Explicit user reset ONLY (Safe UI must warn that every
-    // stored secret becomes unreadable first). No read,
-    // write or migration path calls this.
-    public static synchronized boolean resetKeystoreForUserReset(
-            SharedPreferences pr) {
-        try {
-            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-            ks.load(null);
-            if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS);
-            generateKey();
-            return true;
-        } catch (Exception e) { return false; }
-    }
+    // No reset/regenerate entry point at all: the old
+    // dead-code reset deleted the alias and orphaned
+    // every stored secret if ever wired up by mistake.
+    // Key creation happens only in keyForWrite when no
+    // ciphertext exists.
 
     private static String encrypt(SharedPreferences pr,
             String plain) throws Exception {
@@ -163,9 +155,13 @@ public class SecretStore {
                     // v5.01-A both-present: a legacy plaintext
                     // copy beside a working ciphertext must
                     // not stay at rest forever.
-                    if (pr.contains(name))
-                        pr.edit().remove(name)
-                            .remove(errorKey(name)).commit();
+                    if (pr.contains(name)
+                            && !pr.edit().remove(name)
+                                .remove(errorKey(name))
+                                .commit())
+                        pr.edit().putString(errorKey(name),
+                            "plaintext-remove-commit-failed")
+                            .apply();
                     return value;
                 } catch (Exception e) {
                     // Legacy plaintext fallback: keep working
@@ -193,9 +189,11 @@ public class SecretStore {
             // Migrate: encrypt, commit, drop plaintext.
             try {
                 String migrated = encrypt(pr, plain);
-                pr.edit().putString(name + "_enc", migrated)
-                    .remove(name).remove(errorKey(name))
-                    .commit();
+                if (!pr.edit().putString(name + "_enc", migrated)
+                        .remove(name).remove(errorKey(name))
+                        .commit())
+                    throw new IllegalStateException(
+                        "migration commit failed");
             } catch (Exception e) {
                 pr.edit().putString(errorKey(name),
                     e.getClass().getSimpleName()).apply();
@@ -215,8 +213,7 @@ public class SecretStore {
             String name, String value) {
         try {
             if (value == null || value.length() == 0) {
-                remove(pr, name);
-                return true;
+                return remove(pr, name);
             }
             try {
                 String enc = encrypt(pr, value);
@@ -237,14 +234,15 @@ public class SecretStore {
         return "secretStoreError_" + name;
     }
 
-    public static synchronized void remove(SharedPreferences pr,
-            String name) {
+    // Returns the commit result: a failed removal commit
+    // must be visible, not silently claimed removed.
+    public static synchronized boolean remove(
+            SharedPreferences pr, String name) {
         try {
-            // Commit: a removed secret must not resurrect
-            // after process death.
-            pr.edit().remove(name).remove(name + "_enc")
+            return pr.edit().remove(name)
+                .remove(name + "_enc")
                 .remove(errorKey(name)).commit();
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { return false; }
     }
 
     public static boolean has(SharedPreferences pr, String name) {

@@ -161,7 +161,13 @@ public class AlwaysOnService extends Service {
     }
     public static void stopManual(Context ctx) {
         SharedPreferences pr = prefs(ctx);
-        pr.edit().putLong("alwaysOnEmergencyUntil", 0).apply();
+        // Manual OFF is absolute: clear the test window
+        // too, or revive() relaunched the panel inside a
+        // still-open test window after the user turned
+        // Always-on OFF.
+        pr.edit().putLong("alwaysOnEmergencyUntil", 0)
+            .putLong("alwaysOnTestUntil", 0)
+            .putString("alwaysOnReason", "off").commit();
         syncUntil(ctx);
         stop(ctx);
     }
@@ -172,17 +178,16 @@ public class AlwaysOnService extends Service {
     // emergency. Server deadline untouched (capped, not renewed).
     public static void startTest(Context ctx, long until) {
         SharedPreferences pr = prefs(ctx);
+        // The test rides ONLY in its own deadline slot:
+        // it never extends the manual/emergency window
+        // (the old max() pushed the panel deadline out
+        // to the test end) and never overwrites a manual
+        // reason. testOpen() reads the test slot alone.
         if (manualOpen(ctx)) {
-            // Never overwrite the manual reason/window: the
-            // test rides in its own deadline slot, and test
-            // teardown cannot kill the manual window.
             pr.edit().putLong("alwaysOnTestUntil", until)
                 .commit();
         } else {
-            long keep = Math.max(until,
-                pr.getLong("alwaysOnEmergencyUntil", 0));
             pr.edit().putString("alwaysOnReason", "test")
-                .putLong("alwaysOnEmergencyUntil", keep)
                 .putLong("alwaysOnTestUntil", until).commit();
         }
         ensureDeadline(ctx);
@@ -505,8 +510,9 @@ public class AlwaysOnService extends Service {
                         if (ServerWatch.healthState(app, "always-on")
                                 == ServerWatch.HEALTHY
                                 && System.currentTimeMillis() >= prefs(app)
-                                    .getLong("alwaysOnEmergencyUntil", 0))
-                            break; // server back + emergency over: off
+                                    .getLong("alwaysOnEmergencyUntil", 0)
+                                && !testOpen(app))
+                            break; // server back + window over: off
                     }
                     // No duplicate fetch: a successful check in
                     // the last 2 min (alarm chain / the sev-3

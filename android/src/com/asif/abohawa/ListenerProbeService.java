@@ -606,8 +606,9 @@ public class ListenerProbeService extends NotificationListenerService {
     @Override public void onNotificationPosted(
             StatusBarNotification sbn) {
         // Privacy: package name only. Other apps: return at
-        // once, nothing read, nothing stored. Own app: time
-        // only, never content.
+        // once, nothing read, nothing stored. Own app: tag/
+        // time, plus (tray-emergency repost only) our own
+        // notification title/text -- never another app's.
         try {
             if (sbn == null) return;
             if (!getPackageName().equals(sbn.getPackageName()))
@@ -652,7 +653,14 @@ public class ListenerProbeService extends NotificationListenerService {
                 }
                 if (controlType.length() == 0)
                     controlType = "server_down";
-                if (PushReceiver.fallbackClaimed(pr, tag, cnow)) {
+                if (PushReceiver.companionStale(pr, tag,
+                        controlType, entry)) {
+                    // Delayed stale companion (newer opposite
+                    // control already landed): cancel it,
+                    // never buzz/record the old episode.
+                    try { cancelNotification(sbn.getKey()); }
+                    catch (Exception ignored) {}
+                } else if (PushReceiver.fallbackClaimed(pr, tag, cnow)) {
                     // Fallback already claimed/rendered this
                     // control: cancel the late companion so
                     // it cannot double-sound.
@@ -706,6 +714,14 @@ public class ListenerProbeService extends NotificationListenerService {
                 } else {
                     PushReceiver.recordTrayAlert(
                         getApplicationContext(), tag, tnow);
+                    // Tray-track emergency: the system copy
+                    // has no app sort key / red dot / Stop,
+                    // so ordering was system-dependent.
+                    // Best effort: replace it with a silent
+                    // own copy (tray already sounded) that
+                    // carries v4.54 sort + red dot + Stop.
+                    try { repostTrayEmergency(sbn, tag, tnow); }
+                    catch (Exception ignored) {}
                 }
             }
             pr.edit().putLong("listenerOwnNotifAt",
@@ -739,13 +755,112 @@ public class ListenerProbeService extends NotificationListenerService {
                 PushReceiver.pendingCompanionEntry(pr, tag);
             if (entry == null) return;
             synchronized (PushReceiver.class) {
-                if (PushReceiver.pendingCompanionEntry(pr, tag)
-                        == null) return;
-                PushReceiver.recordControlBuzz(app, tag,
-                    entry[0], System.currentTimeMillis());
+                String[] cur=PushReceiver
+                    .pendingCompanionEntry(pr, tag);
+                if (cur == null) return;
+                long rnow=System.currentTimeMillis();
+                // Removal alone is not proof of a buzz to
+                // record: a stale companion, one the
+                // fallback already claimed/rendered, or an
+                // already-suppressed control must not be
+                // recorded as a fresh buzz.
+                if (!PushReceiver.companionStale(pr,tag,cur[0],cur)
+                        && !PushReceiver.fallbackClaimed(
+                            pr,tag,rnow)
+                        && !PushReceiver.controlSuppress(
+                            pr,cur[0],tag,rnow))
+                    PushReceiver.recordControlBuzz(app, tag,
+                        cur[0], rnow);
                 PushReceiver.removePendingCompanion(app, tag);
             }
         } catch (Exception ignored) {}
+    }
+
+    // Silent own repost of a tray-track emergency with
+    // v4.54 ordering (sort key + red dot + Stop action).
+    // The tray copy already sounded; this copy is on the
+    // silent direct channel so it never sounds twice.
+    private void repostTrayEmergency(
+            StatusBarNotification sbn,String tag,long now){
+        // Own package ONLY: this is the single place the
+        // listener reads notification content, and only
+        // our own tray copy (to repost it with v4.54
+        // ordering). Any other app returns unread.
+        if(sbn==null||!getPackageName().equals(
+                sbn.getPackageName())) return;
+        android.app.Notification n=sbn.getNotification();
+        if(n==null||n.extras==null) return;
+        CharSequence t=n.extras.getCharSequence(
+            android.app.Notification.EXTRA_TITLE);
+        CharSequence b=n.extras.getCharSequence(
+            android.app.Notification.EXTRA_TEXT);
+        int sev=n.extras.getInt("sev",-1);
+        String title=t==null?"":t.toString();
+        if(sev<3&&!WeatherEngine.isEmergencyNotif(title,1))
+            return;
+        Context app=getApplicationContext();
+        WeatherEngine.ensureDirectChannels(app);
+        boolean old=WeatherEngine.emergencyOld(
+            sbn.getPostTime(),now);
+        android.content.Intent open=new android.content.Intent(
+            app,MainActivity.class);
+        open.setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+            |android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            |android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        open.setData(android.net.Uri.parse("abohawa://alert/"
+            +android.net.Uri.encode(tag)));
+        open.putExtra("emergency_ack",true);
+        open.putExtra("emergency_id",tag);
+        android.app.PendingIntent pi=android.app.PendingIntent
+            .getActivity(app,sbn.getId(),open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                |android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.content.Intent stopI=new android.content.Intent(
+            app,AlarmReceiver.class);
+        stopI.setAction(EmergencyCoordinator.ACTION_STOP);
+        stopI.setData(android.net.Uri.parse(
+            "abohawa://emergency-stop/"
+            +android.net.Uri.encode(tag)));
+        stopI.putExtra("emergency_id",tag);
+        android.app.PendingIntent stopPi=android.app.PendingIntent
+            .getBroadcast(app,sbn.getId()+50000,stopI,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                |android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.app.Notification.Builder nb=
+            android.os.Build.VERSION.SDK_INT>=26
+            ?new android.app.Notification.Builder(app,
+                WeatherEngine.EMERGENCY_DIRECT_CHANNEL)
+            :new android.app.Notification.Builder(app);
+        nb.setSmallIcon(R.drawable.ic_launcher)
+          .setContentTitle(WeatherEngine.displayTitle(
+              title.length()>0?title:"Emergency",3))
+          .setContentText(b==null?"":b.toString())
+          .setStyle(new android.app.Notification
+              .BigTextStyle().bigText(b==null?"":b.toString()))
+          .setContentIntent(pi)
+          .setAutoCancel(true)
+          .setPriority(old
+              ?android.app.Notification.PRIORITY_HIGH
+              :android.app.Notification.PRIORITY_MAX)
+          .setCategory(android.app.Notification.CATEGORY_ALARM)
+          .setVisibility(
+              android.app.Notification.VISIBILITY_PUBLIC)
+          .setWhen(sbn.getPostTime())
+          .setShowWhen(true)
+          .setSortKey(old?"2-emergency-old":"0-emergency")
+          .addAction(android.R.drawable.ic_media_pause,
+              "Stop",stopPi);
+        nb.getExtras().putInt("sev",3);
+        android.app.NotificationManager nm=
+            (android.app.NotificationManager)app.getSystemService(
+                Context.NOTIFICATION_SERVICE);
+        if(nm==null) return;
+        // Own registry first so the listener never treats
+        // this repost as another tray copy.
+        PushReceiver.recordOwnNotif(app,tag,sbn.getId());
+        try{ cancelNotification(sbn.getKey()); }
+        catch(Exception ignored){}
+        nm.notify(tag,sbn.getId(),nb.build());
     }
 
     static String statusText(Context ctx) {

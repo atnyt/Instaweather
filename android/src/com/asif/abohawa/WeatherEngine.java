@@ -259,7 +259,7 @@ public class WeatherEngine {
                         .putString("lastAlertText",body)
                         .putLong(kind==1?"moonFullKey":"moonNewKey",
                             ev/3600000L).apply();
-                }},null,0);
+                }},null,now);
         }catch(Exception e){}
     }
     // Slippy-map tile math for the RainViewer radar page.
@@ -1502,7 +1502,14 @@ public class WeatherEngine {
     static void runQuiet(Runnable r){
         if(r!=null) try{ r.run(); }catch(Exception ignored){}
     }
-    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final Runnable onFailed,final long eventTs){
+    public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final Runnable onFailed,final long eventTs0){
+        // eventTs=0 means "requested now": stamp the ENTRY
+        // instant, so a call queued (main-thread hop, lock
+        // wait) before an Emergency Stop is suppressed by
+        // the stop-epoch instead of buzzing after Stop.
+        // Callers with a real queued/created time pass it.
+        final long eventTs=eventTs0>0?eventTs0
+            :System.currentTimeMillis();
         // v3.82 audit: main thread-e sound copy/prepare na.
         // Truthful return: main-thread delivery is async, so
         // return false (not confirmed) instead of assuming
@@ -1521,7 +1528,12 @@ public class WeatherEngine {
         boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs);
         settleNotify(ctx.getApplicationContext(),title,body,
             canonicalId,ok,onDelivered,onFailed,false);
-        return ok;
+        // Deferred = posted but NOT yet heard: return false
+        // so no caller burns dedupe / marks shown at defer
+        // time (local weather, holiday, calendar summary).
+        // Confirmation arrives via onDelivered when the
+        // deferred sound actually plays.
+        return ok&&!wasLastNotifyDeferred();
     }
     // Shared settle for main/off-main: deferred (including
     // deferred-dropped waiters) confirms only when the
@@ -1535,6 +1547,12 @@ public class WeatherEngine {
             boolean asyncPath){
         if(ok&&wasLastNotifyDeferred()){
             String outcome=DirectSound.lastPlayOutcome();
+            if("stopped".equals(outcome)){
+                // Terminally suppressed by Emergency Stop:
+                // release claims, never retry into a buzz.
+                runQuiet(onFailed);
+                return;
+            }
             if("superseded".equals(outcome)){
                 // Preparing sound discarded (newer play /
                 // Stop): not heard, so release + retry path
@@ -1544,7 +1562,8 @@ public class WeatherEngine {
                 return;
             }
             if("deferred".equals(outcome)
-                    ||"deferred-dropped".equals(outcome)){
+                    ||"deferred-dropped".equals(outcome)
+                    ||"duplicate".equals(outcome)){
                 final String owner=canonicalId!=null
                     &&canonicalId.length()>0?canonicalId
                     :alertHash(title,body);
@@ -1619,8 +1638,16 @@ public class WeatherEngine {
             EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
                 String.valueOf(nowMs)).apply();
-            boolean ok=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash);
-            if(ok&&!testAlert) claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
+            boolean ok=DirectSound.play(ctx,sev,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,
+                eventTs>0?eventTs:nowMs);
+            String bOutcome=DirectSound.lastPlayOutcome();
+            if("superseded".equals(bOutcome)
+                    ||"stopped".equals(bOutcome))
+                LAST_DEFERRED.set(Boolean.TRUE);
+            if(ok&&!testAlert
+                    &&!"superseded".equals(bOutcome)
+                    &&!"stopped".equals(bOutcome))
+                claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
             return ok;
         }
         // v3.72 central sev3 window: sob path (push/local/
@@ -1708,13 +1735,31 @@ public class WeatherEngine {
                 canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
         // Confirmed posted: now the direct sound, same
         // moment for the user, never before the post.
-        boolean directOk=DirectSound.play(ctx,sev,ownerId);
+        boolean directOk=DirectSound.play(ctx,sev,ownerId,
+            eventTs>0?eventTs:nowMs);
         String playOutcome=DirectSound.lastPlayOutcome();
+        // Duplicate arrival while the SAME owner's sound is
+        // still deferred: not heard yet. Treat as deferred
+        // (attach to the live token below) so no caller
+        // acks/removes/claims before it actually plays --
+        // a heartbeat re-flush used to ack it here.
+        boolean duplicateDeferred=directOk
+            &&"duplicate".equals(playOutcome)
+            &&DirectSound.isDeferred(ownerId);
         boolean deferredSound=directOk
             &&("deferred".equals(playOutcome)
                 ||"deferred-dropped".equals(playOutcome)
-                ||"superseded".equals(playOutcome));
-        if(deferredSound) LAST_DEFERRED.set(Boolean.TRUE);
+                ||duplicateDeferred);
+        // Superseded/stopped: posted silent, never heard.
+        // LAST_DEFERRED routes settle to onFailed+retry
+        // (superseded) / terminal release (stopped), but
+        // NO hash claim and NO deferred callback: the old
+        // code registered the claim on a stale token and
+        // hash-suppressed the retry.
+        if(deferredSound||"superseded".equals(playOutcome)
+                ||"stopped".equals(playOutcome))
+            LAST_DEFERRED.set(Boolean.TRUE);
+        boolean fallbackBlocked=false;
         if(!directOk){
             // Definite play failure: repost the SAME
             // tag/id on the sounding fallback channel so
@@ -1756,7 +1801,38 @@ public class WeatherEngine {
                 oldEmerg?"2-emergency-old":"0-emergency");
             else if(isNormalWeather(title,sev))
                 fb.setSortKey("1-weather-normal");
+            if(emerg){
+                // Fallback emergency keeps the Stop action:
+                // the sounding-channel copy must be just as
+                // stoppable as the direct-channel one.
+                Intent stopI2=new Intent(ctx,AlarmReceiver.class);
+                stopI2.setAction(
+                    EmergencyCoordinator.ACTION_STOP);
+                stopI2.setData(Uri.parse(
+                    "abohawa://emergency-stop/"
+                    +Uri.encode(ownerId)));
+                stopI2.putExtra("emergency_id",ownerId);
+                PendingIntent stopPi2=PendingIntent
+                    .getBroadcast(ctx,id+50000,stopI2,
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                        |PendingIntent.FLAG_IMMUTABLE);
+                fb.addAction(android.R.drawable.ic_media_pause,
+                    "Stop",stopPi2);
+            }
             fb.getExtras().putInt("sev",sev);
+            // Fallback channel blocked (importance NONE /
+            // notifications off): the repost would neither
+            // show nor sound. Do not claim delivery; the
+            // caller keeps/retries the alert instead.
+            if(Build.VERSION.SDK_INT>=26){
+                NotificationChannel fbCh=
+                    nm.getNotificationChannel(fbChannel);
+                if(fbCh!=null&&fbCh.getImportance()
+                        ==NotificationManager.IMPORTANCE_NONE)
+                    fallbackBlocked=true;
+            }
+            if(!nm.areNotificationsEnabled())
+                fallbackBlocked=true;
             if(canonicalId!=null&&canonicalId.length()>0)
                 nm.notify(canonicalId,id,fb.build());
             else nm.notify(id,fb.build());
@@ -1765,20 +1841,26 @@ public class WeatherEngine {
         // -- unless deferred, where the claim waits until
         // the sound actually plays (token-guarded callback,
         // replayed if registration raced the playback).
-        if(!testAlert&&!deferredSound)
+        if(!testAlert&&!deferredSound&&!fallbackBlocked
+                &&!"superseded".equals(playOutcome)
+                &&!"stopped".equals(playOutcome))
             claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
         if(!testAlert&&deferredSound){
             final SharedPreferences fpr=pr;
             final String fHash=hash; final int fSev=sev;
             final String fCanon=canonicalId;
+            long cbToken=DirectSound.lastDeferredToken();
+            if(cbToken<=0)
+                cbToken=DirectSound.deferredTokenFor(ownerId);
             DirectSound.registerDeferredCallback(ownerId,
-                DirectSound.lastDeferredToken(),
+                cbToken,
                 new Runnable(){public void run(){
                     claimNotifyHash(fpr,fHash,
                         System.currentTimeMillis(),fSev,fCanon);
                 }},null);
         }
-        return true;
+        // Fallback blocked = not delivered (retryable).
+        return !fallbackBlocked;
         }catch(Exception e){ return false; }
     }
 
@@ -2976,7 +3058,9 @@ public class WeatherEngine {
         }
         return r;
     }
+    private static volatile long checkStartedAt=0;
     private static String checkInner(Context ctx,boolean background){
+        checkStartedAt=System.currentTimeMillis();
         maybeAutoUpdateLocation(ctx);
         SharedPreferences pr=p(ctx);
         if(!pr.contains("lat")||!pr.contains("lon")) return "noloc";
@@ -3507,20 +3591,37 @@ public class WeatherEngine {
                 int maxSev0=1; for(Alert a:fresh) if(a.sev>maxSev0) maxSev0=a.sev;
                 boolean mayBuzz=anyEmerg||PendingAlerts.interactive(ctx)
                     ||PendingAlerts.screenOffSoundOn(ctx);
-                delivered=mayBuzz?notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0):false;
+                // eventTs = check start (now): a check that
+                // began before an Emergency Stop must not
+                // buzz after it. Deferred returns false now.
+                delivered=mayBuzz?notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0,null,null,null,
+                        checkStartedAt>0?checkStartedAt:now):false;
+                boolean deferredLocal=mayBuzz&&!delivered
+                    &&wasLastNotifyDeferred()
+                    &&!"stopped".equals(
+                        DirectSound.lastPlayOutcome());
                 if(!delivered){
                     int maxSev=1; for(Alert a:fresh) if(a.sev>maxSev) maxSev=a.sev;
                     // v4.13 H6: held (screen off + sound OFF) is
                     // NOT delivered. Queue carries keys; dedupe
                     // burns only on confirmed flush delivery.
+                    // Deferred is the same: dedupe must NOT
+                    // burn at defer time and a retry entry
+                    // must exist, or an expired/cancelled
+                    // deferred sound was never heard and
+                    // never retried. The queued entry burns
+                    // localKeys only when flush confirms it
+                    // (played, or hash-confirmed after play).
                     StringBuilder lk=new StringBuilder();
                     for(Alert a:fresh){
                         if(lk.length()>0) lk.append(",");
                         lk.append(a.key).append(":").append(a.sev);
                     }
-                    heldStored=!mayBuzz&&PendingAlerts.storeLocal(ctx,
+                    heldStored=(!mayBuzz||deferredLocal)
+                        &&PendingAlerts.storeLocal(ctx,
                         anyEmerg?"Emergency":"Weather suddenly changed",
-                        body.toString(),maxSev,nid,true,lk.toString());
+                        body.toString(),maxSev,nid,
+                        !mayBuzz,lk.toString());
                     if(!mayBuzz&&!heldStored)
                         PendingAlerts.storeLocal(ctx,
                             anyEmerg?"Emergency":"Weather suddenly changed",

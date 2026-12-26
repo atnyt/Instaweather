@@ -440,10 +440,18 @@ done
 for pat in 'extends NotificationListenerService' 'listenerHeartbeatAt' 'PendingAlerts.ensureRegistered(app)' 'enabled_notification_listeners' 'getPackageName().equals(sbn.getPackageName())'; do
   grep -qF "$pat" android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v3.57 listener missing: $pat"; exit 1; }
 done
-# Privacy: listener must never read notification content.
-if grep -q 'getNotification()\|\.extras\|EXTRA_TITLE\|EXTRA_TEXT' android/src/com/asif/abohawa/ListenerProbeService.java; then
-  echo "FAIL listener reads notification content"; exit 1
+# Privacy: listener must never read ANOTHER app's
+# notification content. The one legitimate read is our
+# own tray-emergency copy inside repostTrayEmergency,
+# behind an own-package gate (caller also gates first).
+if awk '/private void repostTrayEmergency/{inrepost=1}
+        /static String statusText/{inrepost=0}
+        /getNotification\(\)|\.extras|EXTRA_TITLE|EXTRA_TEXT/{if(!inrepost) bad=1}
+        END{exit bad?0:1}' android/src/com/asif/abohawa/ListenerProbeService.java; then
+  echo "FAIL listener reads notification content outside own repost"; exit 1
 fi
+grep -qF 'Own package ONLY: this is the single place' android/src/com/asif/abohawa/ListenerProbeService.java \
+  || { echo "FAIL listener repost own-package gate missing"; exit 1; }
 for pat in 'Listener probe test' 'buildListenerPage()' 'openListenerTest()' 'ACTION_NOTIFICATION_LISTENER_SETTINGS' 'Grant listener access'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v3.57 page missing: $pat"; exit 1; }
 done
@@ -758,7 +766,7 @@ echo "PASS v4.12 audit bug fix"
 for pat in 'burnLocalDedupe' 'localKeys'; do grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.13 H6 $pat"; exit 1; }; done
 grep -qF 'localAlreadyBuzzed' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 H6 held claim"; exit 1; }
 grep -qF 'Offline \u00B7 "+place' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M2 offline label"; exit 1; }
-grep -qF 'Partial \u00B7 "+place' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M2 partial label"; exit 1; }
+grep -qF 'Partial \u00B7 ~ end time approximate' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M2 partial label"; exit 1; }
 grep -qF 'placeGen0' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M4 placeGen"; exit 1; }
 grep -qF 'flushHeldAsync' android/src/com/asif/abohawa/ListenerProbeService.java || { echo "FAIL v4.13 M8 async flush"; exit 1; }
 grep -qF 'pendingCompanionId' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v4.13 M9 pending companion"; exit 1; }
@@ -885,7 +893,7 @@ echo "PASS v4.20 radar premium"
 grep -qF 'onRadarTap' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 tap rain state"; exit 1; }
 grep -qF 'radarManualZoom' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 manual override"; exit 1; }
 grep -qF 'Satellite imagery' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 satellite toggle"; exit 1; }
-grep -qF 'int[] ringKm={25,50,100}' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 rings"; exit 1; }
+grep -qF 'int[] RING_KM={25,50,100}' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 rings"; exit 1; }
 grep -qF 'radarLegendRow' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 legend"; exit 1; }
 grep -qF '11*60000L' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.21 auto refresh"; exit 1; }
 echo "PASS v4.21 radar batch 2"
@@ -1147,7 +1155,7 @@ echo "PASS v4.55 calendar glass present"
 
 # Calendar pure circle v4.56: exact square from column width,
 # glass paint reset every draw (stable, never fades).
-for pat in 'v4.56 Calendar pure circle' 'paint.reset(); paint.setAntiAlias(true);' 'int circleDp=Math.max(40,Math.min(50,' 'dp(circleDp),dp(circleDp)'; do
+for pat in 'v4.56 Calendar pure circle' 'paint.reset(); paint.setAntiAlias(true);' 'int circleDp=Math.max(32,Math.min(50,' 'dp(circleDp),dp(circleDp)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.56 pure circle: $pat"; exit 1; }
 done
 echo "PASS v4.56 calendar pure circle present"
@@ -1194,7 +1202,7 @@ echo "PASS v4.61 calendar remove extra oval present"
 # Calendar 16 disappeared fix v4.64: holiday dot is an overlay
 # below the Bangla date (measured bottom + exact 4dp gap), centre
 # block number+Bangla only so the number can never be squeezed.
-for pat in 'v4.64 Calendar 16 disappeared fix' 'boolean holDotFlow=inMonth&&hol!=null&&!todayHol;' 'fCentre.getTop()+fBt.getBottom()+dp(4)' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'Gravity.TOP|Gravity.CENTER_HORIZONTAL'; do
+for pat in 'v4.64 Calendar 16 disappeared fix' 'boolean holDotFlow=(inMonth||tod)&&hol!=null&&!todayHol;' 'fCentre.getTop()+fBt.getBottom()+dp(4)' 'hd.setLayoutParams(new LinearLayout.LayoutParams(dp(5),dp(5)))' 'Gravity.TOP|Gravity.CENTER_HORIZONTAL'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.64 16 fix: $pat"; exit 1; }
 done
 if grep -qF 'new LinearLayout.LayoutParams(1,dp(9))' android/src/com/asif/abohawa/CalendarActivity.java; then echo "FAIL v4.64 spacer back"; exit 1; fi
@@ -1350,7 +1358,7 @@ if grep -qE 'DatePickerDialog|TimePickerDialog|AlertDialog' android/src/com/asif
 echo "PASS v4.81 calendar master pass present"
 
 # v4.83 grey-white legend shades + exact 13sp/6dp subtitle, no Updated label
-for pat in 'old 5 grey-white shades' '"#3E3E3E","#8A8A8A","#C4C4C4","#E8E8E8","#FFFFFF"' 'exact 13sp subtitle' 'exact 6dp each side, degree full visible' 'setAutoSizeTextTypeUniformWithConfiguration(10,13,1'; do
+for pat in 'Pill legend shades = ring tick colours' '"#3A3A3A","#8A8A8A","#C4C4C4","#FF453A"' 'exact 13sp subtitle' 'exact 6dp each side, degree full visible' 'setAutoSizeTextTypeUniformWithConfiguration(10,13,1'; do
   grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.83 home: $pat"; exit 1; }
 done
 echo "PASS v4.83 home grey-white legend + 13sp subtitle present"
@@ -1465,7 +1473,7 @@ done
 for pat in 'onConfigurationChanged' 'suppressAutoScrollOnce' 'onSaveInstanceState' 'landscape: sheet taller'; do
   grep -qF "$pat" android/src/com/asif/abohawa/CalendarActivity.java || { echo "FAIL v4.94 cal rotation: $pat"; exit 1; }
 done
-for pat in 'flushLocal' 'sev3 first' 'recheck dedupe right before notify' 'duplicate arrival' 'prune expired first' 'evict' 'queueNonEmpty'; do
+for pat in 'flushLocal' 'Sev3 first' 'Recheck dedupe right before notify' 'duplicate arrival' 'prune expired first' 'evict' 'queueNonEmpty'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.94 pending: $pat"; exit 1; }
 done
 grep -qF 'localEventIds RMW under SHOW_LOCK, cap 64' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.94 localEventIds"; exit 1; }
@@ -1476,7 +1484,7 @@ grep -qF 'calendarClaims' android/src/com/asif/abohawa/CalendarReminderReceiver.
 grep -qF 'poison guard' android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.94 update poison"; exit 1; }
 grep -qF 'stopped mid-work' android/src/com/asif/abohawa/NetJobService.java || { echo "FAIL v4.94 netjob gen"; exit 1; }
 grep -qF 'SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED' android/AndroidManifest.xml || { echo "FAIL v4.94 manifest exact alarm"; exit 1; }
-for pat in 'was undefined var: journal always failed' 'choose occurrence by REMINDER time' 'calendar-tick-lock' 'reserve 1 of 4 slots' 'write ledger under BOTH' 'daily pending-test cap' 'CAS claim before wake' 'burn alertedAt only after pending store'; do
+for pat in 'was undefined var: journal always failed' 'choose occurrence by REMINDER time' 'calendar-tick-lock' 'reserve 1 of 4 slots' 'write ledger under BOTH' 'daily pending-test cap' 'CAS claim before wake' 'Release alertedAt (keep the fail count)'; do
   grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.94 worker: $pat"; exit 1; }
 done
 for pat in 'auth before body (match main worker)' 'dead-token marker only'; do
@@ -1509,7 +1517,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=221'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=222'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1572,5 +1580,15 @@ for pat in 'DEAD_TOKEN_TTL_MS' 'deadTokenParkActive_' 'deadTokenAt'; do grep -qF
 grep -qF 'downloadAfterId' android/src/com/asif/abohawa/BdCalendar.java || { echo FAIL-v501-chunkdl; exit 1; }
 node tests/phase3-pure-test.mjs >/dev/null || { echo FAIL-v501-phase3; exit 1; }
 echo PASS-v501-all20-audit
+
+# v5.02 glue guards: deferred manual popup, negative
+# calendar cursor/id, holiday name-hash dedupe.
+grep -qF 'manualPlayWaitingPopup' android/src/com/asif/abohawa/MainActivity.java || { echo FAIL-v502-manual-deferred; exit 1; }
+grep -qF 'Waiting - another sound is playing' android/src/com/asif/abohawa/MainActivity.java || { echo FAIL-v502-waiting-text; exit 1; }
+grep -qF 'after==0||page.length()==0' android/src/com/asif/abohawa/BdCalendar.java || { echo FAIL-v502-neg-cursor; exit 1; }
+if grep -qF 'if(after<=0' android/src/com/asif/abohawa/BdCalendar.java; then echo FAIL-v502-neg-cursor-reject; exit 1; fi
+grep -qF 'holidayNameHash(name)' android/src/com/asif/abohawa/BdCalendar.java || { echo FAIL-v502-holiday-hash-phone; exit 1; }
+grep -qF 'const eventKey = hday.sentKey;' server-push/worker/src/index.js || { echo FAIL-v502-holiday-hash-server; exit 1; }
+echo PASS-v502-glue
 
 echo ALL_SELFCHECKS_OK
