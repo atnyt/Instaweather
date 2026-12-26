@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Link tool paths and verify Android SDK 34
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$HOME/workspace/tools" "$HOME/workspace/your_files"
+          ln -sfn "$JAVA_HOME" "$HOME/workspace/tools/jdk-17.0.21.1+2"
+          ln -sfn "$SDK_ROOT" "$HOME/workspace/tools/android-sdk"
+          if [ ! -f "$SDK_ROOT/platforms/android-34/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/34.0.0/aapt2" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+            test -f "$SDK_ROOT/platforms/android-34/android.jar"
+            test -x "$SDK_ROOT/build-tools/34.0.0/aapt2"
+          fi
+
+      - name: Run selfcheck
+        run: bash tests/selfcheck.sh
+
+      - name: Compile and check APK build (throwaway CI keystore only)
+        run: |
+          keytool -genkeypair -noprompt \
+            -keystore android/debug.keystore \
+            -storepass android -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=CI Only,O=Throwaway,C=US"
+          (cd android && bash build.sh)
+
+      - name: Cleanup temporary CI signing artifacts
+        if: always()
+        run: rm -f android/debug.keystore "$HOME/workspace/your_files/instaweather.apk"
