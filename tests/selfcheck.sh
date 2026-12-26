@@ -1517,7 +1517,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=222'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=223'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do

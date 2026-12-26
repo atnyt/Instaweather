@@ -628,6 +628,15 @@ public class SelfCheck{
         String[] ascr=(String[])aeval.invoke(null,aDue,aDue+1000L,true,false,false,false);
         ok("INCONCLUSIVE".equals(ascr[0])&&ascr[1].contains("FAIL"),
            "alarmtest screen on at fire inconclusive");
+        Method ablock=at.getDeclaredMethod("blocking",long.class,
+            boolean.class,long.class);
+        ablock.setAccessible(true);
+        ok((Boolean)ablock.invoke(null,aDue,true,aDue+60000L),
+           "alarmtest fresh unwritten blocks bgtest");
+        ok(!(Boolean)ablock.invoke(null,aDue,true,aDue+6*60000L),
+           "alarmtest stale unwritten past expiry does not block");
+        ok(!(Boolean)ablock.invoke(null,0L,true,aDue),
+           "alarmtest invalid due does not block");
 
         // Pending alerts + screen-on catch-up (v3.54) pure helpers.
         Class<?> pa=Class.forName("com.asif.abohawa.PendingAlerts");

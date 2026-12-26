@@ -65,7 +65,7 @@ public class BgTest {
     // test purity: a live service would mask its result, and
     // vice versa).
     static long start(Context ctx, String mode) {
-        if (AlarmTest.active(ctx) || active(ctx)) return -2;
+        if (AlarmTest.activeBlocking(ctx) || active(ctx)) return -2;
         long now = System.currentTimeMillis();
         long end = now + DURATION_MS;
         SharedPreferences pr = prefs(ctx);

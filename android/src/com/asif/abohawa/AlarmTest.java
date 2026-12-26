@@ -30,6 +30,7 @@ public class AlarmTest {
     static final long DELAY_MS = 2 * 60 * 1000L;
     static final long LATE_OK_MS = 60 * 1000L;
     static final long RECOVER_GRACE_MS = 90 * 1000L;
+    static final long BLOCK_GRACE_MS = 5 * 60 * 1000L;
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(WeatherEngine.PREFS,
@@ -39,6 +40,19 @@ public class AlarmTest {
         long due = prefs(ctx).getLong("alarmTestDueAt", 0);
         return due > 0 && prefs(ctx).getString("alarmTestVerdict", "")
             .length() == 0;
+    }
+    // Blocking check for BgTest only: a killed process never
+    // writes a verdict, so blocking must expire or BgTest is
+    // locked out forever. active() stays expiry-free so late
+    // fire / recoverIfExpired still record the honest FAIL.
+    static boolean blocking(long due, boolean verdictEmpty, long now) {
+        return due > 0 && verdictEmpty && now < due + BLOCK_GRACE_MS;
+    }
+    static boolean activeBlocking(Context ctx) {
+        long due = prefs(ctx).getLong("alarmTestDueAt", 0);
+        boolean empty = prefs(ctx).getString("alarmTestVerdict", "")
+            .length() == 0;
+        return blocking(due, empty, System.currentTimeMillis());
     }
 
     // Returns due time, -1 on failure, -2 if Always-on / the
