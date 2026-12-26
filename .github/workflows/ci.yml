@@ -52,3 +52,18 @@ jobs:
       - name: Cleanup temporary CI signing artifacts
         if: always()
         run: rm -f android/debug.keystore "$HOME/workspace/your_files/instaweather.apk"
+
+      - name: Telegram alert on failure or manual test
+        if: failure() || github.event_name == 'workflow_dispatch'
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "failure" ]; then
+            TITLE="🔴 Instaweather CI failed"
+          else
+            TITLE="🟢 Instaweather CI test alert"
+          fi
+          TEXT=$(printf '%s\nRepo: %s\nBranch: %s\nTime: %s\nRun: %s/%s/actions/runs/%s' "$TITLE" "${{ github.repository }}" "${{ github.ref_name }}" "$(TZ=Asia/Dhaka date '+%Y-%m-%d %H:%M %Z')" "${{ github.server_url }}" "${{ github.repository }}" "${{ github.run_id }}")
+          curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" --data-urlencode "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${TEXT}" > /dev/null || true
