@@ -6171,7 +6171,7 @@ public class MainActivity extends Activity{
         // <0.05 dim, <0.30 grey, <1.00 light, >=1.00 heavy red.
         int activeBar=maxBucket<0.05?0:maxBucket<0.30?1:maxBucket<1.00?2:3;
         String[] barCols={"#3A3A3A","#8A8A8A","#C4C4C4","#FF453A"};
-        String[] barDim=barCols;
+        String[] barDim={"#3A3A3A","#3A3A3A","#3A3A3A","#3A3A3A"};
         boolean firstBar=true;
         for(int bi=0;bi<4;bi++){
             View p=new View(this);
