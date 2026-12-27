@@ -847,6 +847,72 @@ async function ack(req, env) {
     ackedAt: value ? value.ackedAt : null });
 }
 
+// Telegram commands (owner only): /status, /help via webhook.
+// Secret header must match, chat id allowlist, others ignored.
+async function tgSend(env, text) {
+  await fetch("https://api.telegram.org/bot" + env.TG_BOT_TOKEN +
+    "/sendMessage", { method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: env.TG_CHAT_ID, text }),
+    signal: AbortSignal.timeout(5000) }).catch(() => {});
+}
+async function tgStatusText(env) {
+  const st = await kvGet(env, "watchdog-state");
+  const hb = await kvGet(env, "heartbeat");
+  const time = new Date().toLocaleString("en-GB",
+    { timeZone: "Asia/Dhaka", hour12: false });
+  let quota = "unknown";
+  try {
+    const r = await fetch(mainUrl(env) + "/health", {
+      headers: { "x-test-secret": env.TEST_SECRET || "" },
+      signal: AbortSignal.timeout(5000) });
+    const h = await r.json();
+    if (h && h.quota) quota = JSON.stringify(h.quota);
+  } catch {}
+  return "Instaweather status\nTime: " + time + " +06" +
+    "\nServer: " + (st && st.down ? "DOWN" : "up") +
+    "\nHeartbeat age: " + (hb && hb.at
+      ? Math.round((Date.now() - hb.at) / 1000) + "s" : "unknown") +
+    "\nLast alert: " + (st && st.lastAlert
+      ? new Date(st.lastAlert).toLocaleString("en-GB",
+        { timeZone: "Asia/Dhaka", hour12: false }) + " +06" : "none") +
+    "\nQuota: " + quota;
+}
+async function tgWebhook(req, env) {
+  const secret = env.TG_WEBHOOK_SECRET || env.TEST_SECRET || "";
+  if (!secret || !safeEq(
+      req.headers.get("x-telegram-bot-api-secret-token") || "", secret))
+    return new Response("forbidden", { status: 403 });
+  let body; try { body = await req.json(); } catch { return new Response("ok"); }
+  const msg = body && body.message;
+  if (!msg || String(msg.chat && msg.chat.id) !== String(env.TG_CHAT_ID))
+    return new Response("ok");
+  const cmd = String(msg.text || "").trim().split("@")[0];
+  if (cmd === "/status") await tgSend(env, await tgStatusText(env));
+  else if (cmd === "/help" || cmd === "/start")
+    await tgSend(env, "Instaweather Alert bot\n/status - server status\n/help - this help");
+  return new Response("ok");
+}
+async function tgSetup(req, env) {
+  if (!env.TEST_SECRET || !safeEq(
+      req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+    return Response.json({ ok: false }, { status: 403 });
+  const base = "https://api.telegram.org/bot" + env.TG_BOT_TOKEN;
+  const hookUrl = new URL(req.url).origin + "/tg-webhook";
+  const r1 = await fetch(base + "/setWebhook", { method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url: hookUrl,
+      secret_token: env.TG_WEBHOOK_SECRET || env.TEST_SECRET,
+      allowed_updates: ["message"] }) });
+  const r2 = await fetch(base + "/setMyCommands", { method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ commands: [
+      { command: "status", description: "Server status" },
+      { command: "help", description: "Help" }] }) });
+  return Response.json({ ok: r1.ok && r2.ok,
+    webhook: r1.ok, menu: r2.ok });
+}
+
 export default {
   async scheduled(e, env, ctx) {
     ctx.waitUntil((async () => {
@@ -892,6 +958,8 @@ export default {
         directPushConfigured: !!(env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY) });
     }
     if (u.pathname === "/ack") return ack(req, env);
+    if (u.pathname === "/tg-webhook") return tgWebhook(req, env);
+    if (u.pathname === "/tg-setup") return tgSetup(req, env);
     if (u.pathname === "/simulate-down") {
       if (req.method !== "POST")
         return Response.json({ ok: false, error: "POST only" },
