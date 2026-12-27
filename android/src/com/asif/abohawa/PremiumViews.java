@@ -620,11 +620,11 @@ public class PremiumViews {
             LinearGradient g=CAPSULE_CACHE.get(key);
             if(g==null){
                 int r=(col>>16)&255, gg=(col>>8)&255, b=col&255;
-                int dark=0xFF000000|((int)(r*0.72f)<<16)
-                    |((int)(gg*0.72f)<<8)|(int)(b*0.72f);
+                int dark=0xFF000000|((int)(r*0.55f)<<16)
+                    |((int)(gg*0.55f)<<8)|(int)(b*0.55f);
                 g=new LinearGradient(-tw/2f,0,tw/2f,0,
-                    new int[]{dark,col,dark},
-                    new float[]{0f,0.5f,1f}, Shader.TileMode.CLAMP);
+                    new int[]{dark,col,col,dark},
+                    new float[]{0f,0.28f,0.72f,1f}, Shader.TileMode.CLAMP);
                 CAPSULE_CACHE.put(key,g);
             }
             return g;
@@ -646,7 +646,7 @@ public class PremiumViews {
             float tickLen=rOut*0.16f;
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeWidth(Math.max(3f, rOut*0.034f));
+            p.setStrokeWidth(Math.max(3f, rOut*0.039f));
             int shown=(int)Math.ceil(progress*60);
             boolean anyRain=false;
             for(double v:buckets) if(v>=0.05) anyRain=true;
@@ -666,7 +666,7 @@ public class PremiumViews {
             cv.drawArc(oval,sheenDeg-90f,110f,false,p);
             p.setAlpha(26);
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
-            p.setStrokeWidth(Math.max(3f, rOut*0.034f));
+            p.setStrokeWidth(Math.max(3f, rOut*0.039f));
             for(int i=0;i<60;i++){
                 double a=Math.toRadians(-90+ringDeg+i*6.0); // NOW tick + data rotate together, clockwise order true
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
@@ -687,7 +687,7 @@ public class PremiumViews {
                             cx+cos*rOut+1.5f, cy+sin*rOut+2f, p);
                 // Capsule tick: same size/colour, edges same colour
                 // slightly darker, centre exact colour. No light.
-                float tw=Math.max(3f, rOut*0.034f);
+                float tw=Math.max(3f, rOut*0.039f);
                 cv.save();
                 cv.translate(cx+cos*(rOut-len/2f), cy+sin*(rOut-len/2f));
                 cv.rotate((float)Math.toDegrees(a)+90f);
