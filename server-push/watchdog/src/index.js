@@ -861,13 +861,22 @@ async function tgStatusText(env) {
   const hb = await kvGet(env, "heartbeat");
   const time = new Date().toLocaleString("en-GB",
     { timeZone: "Asia/Dhaka", hour12: false });
+  // Quota read-only from shared D1 ledger (same keys as main).
   let quota = "unknown";
   try {
-    const r = await fetch(mainUrl(env) + "/health", {
-      headers: { "x-test-secret": env.TEST_SECRET || "" },
-      signal: AbortSignal.timeout(5000) });
-    const h = await r.json();
-    if (h && h.quota) quota = JSON.stringify(h.quota);
+    const iso = new Date().toISOString();
+    const caps = { rainbow: [5000, iso.slice(0, 7)],
+      weatherapi: [45000, iso.slice(0, 7)],
+      openweather: [45000, iso.slice(0, 7)],
+      xweather: [900, iso.slice(0, 7)],
+      google: [45, iso.slice(0, 10)],
+      openmeteo: [10000, iso.slice(0, 10)] };
+    const parts = [];
+    for (const [name, [cap, period]] of Object.entries(caps)) {
+      const row = await kvGet(env, "ledger/" + name + "/" + period);
+      parts.push(name + " " + (row && row.n ? row.n : 0) + "/" + cap);
+    }
+    quota = parts.join(", ");
   } catch {}
   return "Instaweather status\nTime: " + time + " +06" +
     "\nServer: " + (st && st.down ? "DOWN" : "up") +
