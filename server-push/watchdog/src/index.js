@@ -40,7 +40,7 @@
 // matters for the public /health verify, which is skipped when
 // MAIN_URL is unset.
 function mainUrl(env) {
-  return (env.MAIN_URL || "https://instaweather-push.example.workers.dev")
+  return (env.MAIN_URL || "https://instaweather-push.pallobhasan62.workers.dev")
     .replace(/\/+$/, "");
 }
 const HB_STALE_MS = 90 * 1000;
