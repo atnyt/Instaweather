@@ -683,6 +683,16 @@ public class DirectSound {
     public static boolean play(Context ctx,int sev,String owner,
             long requestedAt){
         long t0=System.currentTimeMillis();
+        // Silent/vibrate mode: emergency vibrates only, no sound.
+        if(sev>=3){
+            AudioManager am0=(AudioManager)ctx.getSystemService(
+                Context.AUDIO_SERVICE);
+            if(am0!=null&&am0.getRingerMode()
+                    !=AudioManager.RINGER_MODE_NORMAL){
+                vibrate(ctx.getApplicationContext(),sev);
+                return true;
+            }
+        }
         String source="bundled";
         int vol=-1;
         final Context app=ctx.getApplicationContext();

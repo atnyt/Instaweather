@@ -23,6 +23,13 @@ import java.util.*;
 
 // Instaweather v2.1 - Samsung pure black-white UI (approved preview v19).
 public class MainActivity extends Activity{
+    @Override public boolean onKeyDown(int keyCode,KeyEvent e){
+        if(keyCode==KeyEvent.KEYCODE_VOLUME_UP
+                ||keyCode==KeyEvent.KEYCODE_VOLUME_DOWN){
+            if(DirectSound.stopSev3Loop()) return true;
+        }
+        return super.onKeyDown(keyCode,e);
+    }
     static final int BLACK=0xFF000000;
     static final int CARD=0xFF111111;
     static final int LABEL=0xFFCFCFCF;   // monochrome labels (v19)
