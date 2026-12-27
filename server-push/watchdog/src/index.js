@@ -894,8 +894,9 @@ async function tgWebhook(req, env) {
   return new Response("ok");
 }
 async function tgSetup(req, env) {
-  if (!env.TEST_SECRET || !safeEq(
-      req.headers.get("x-test-secret") || "", env.TEST_SECRET))
+  const given = req.headers.get("x-test-secret") || "";
+  if (!((env.TEST_SECRET && safeEq(given, env.TEST_SECRET)) ||
+        (env.TG_WEBHOOK_SECRET && safeEq(given, env.TG_WEBHOOK_SECRET))))
     return Response.json({ ok: false }, { status: 403 });
   const base = "https://api.telegram.org/bot" + env.TG_BOT_TOKEN;
   const hookUrl = new URL(req.url).origin + "/tg-webhook";
