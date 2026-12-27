@@ -622,9 +622,12 @@ public class PremiumViews {
                 int r=(col>>16)&255, gg=(col>>8)&255, b=col&255;
                 int dark=0xFF000000|((int)(r*0.55f)<<16)
                     |((int)(gg*0.55f)<<8)|(int)(b*0.55f);
+                int shine=0xFF000000|(Math.min(255,(int)(r*1.28f))<<16)
+                    |(Math.min(255,(int)(gg*1.28f))<<8)
+                    |Math.min(255,(int)(b*1.28f));
                 g=new LinearGradient(-tw/2f,0,tw/2f,0,
-                    new int[]{dark,col,col,dark},
-                    new float[]{0f,0.28f,0.72f,1f}, Shader.TileMode.CLAMP);
+                    new int[]{col,shine,col,dark},
+                    new float[]{0f,0.25f,0.55f,1f}, Shader.TileMode.CLAMP);
                 CAPSULE_CACHE.put(key,g);
             }
             return g;
@@ -666,7 +669,7 @@ public class PremiumViews {
             cv.drawArc(oval,sheenDeg-90f,110f,false,p);
             p.setAlpha(26);
             cv.drawArc(oval,sheenDeg-55f,45f,false,p);
-            p.setStrokeWidth(Math.max(3f, rOut*0.039f));
+            p.setStrokeWidth(Math.max(3f, rOut*0.055f));
             for(int i=0;i<60;i++){
                 double a=Math.toRadians(-90+ringDeg+i*6.0); // NOW tick + data rotate together, clockwise order true
                 float cos=(float)Math.cos(a), sin=(float)Math.sin(a);
@@ -687,14 +690,15 @@ public class PremiumViews {
                             cx+cos*rOut+1.5f, cy+sin*rOut+2f, p);
                 // Capsule tick: same size/colour, edges same colour
                 // slightly darker, centre exact colour. No light.
-                float tw=Math.max(3f, rOut*0.039f);
+                float tw=Math.max(3f, rOut*0.055f);
                 cv.save();
                 cv.translate(cx+cos*(rOut-len/2f), cy+sin*(rOut-len/2f));
                 cv.rotate((float)Math.toDegrees(a)+90f);
                 p.setStyle(Paint.Style.FILL);
                 p.setShader(capsuleShader(col, tw));
                 p.setAlpha(i<shown?255:28);
-                cv.drawRoundRect(-tw/2f, -(len+tw)/2f, tw/2f, (len+tw)/2f,
+                float tot=len+rOut*0.039f;
+                cv.drawRoundRect(-tw/2f, -tot/2f, tw/2f, tot/2f,
                         tw/2f, tw/2f, p);
                 p.setShader(null);
                 p.setStyle(Paint.Style.STROKE);
