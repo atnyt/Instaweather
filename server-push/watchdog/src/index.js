@@ -590,7 +590,40 @@ async function sendControl(env, control, reason, simulate) {
   }
 }
 
-async function notify(env, down, reason) {
+// Telegram issue alert (owner only). Token/chat id live in
+// Cloudflare secrets, never in code. Missing secrets = skip,
+// the phone control path is unaffected. Called once per new
+// control episode, so no per-check spam.
+function fmtDuration(ms) {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+  return h ? h + "h " + m + "m" : m ? m + "m " + (sec % 60) + "s" : sec + "s";
+}
+async function telegramNotify(env, down, reason, downSince) {
+  if (!env.TG_BOT_TOKEN || !env.TG_CHAT_ID) return false;
+  const time = new Date().toLocaleString("en-GB",
+    { timeZone: "Asia/Dhaka", hour12: false });
+  const text = down
+    ? "🔴 Instaweather server down\nCause: " + reason +
+      "\nTime: " + time + " +06"
+    : "🟢 Instaweather server back\nTime: " + time + " +06" +
+      (downSince ? "\nDown for: " + fmtDuration(Date.now() - downSince) : "");
+  const health = env.MAIN_URL ? mainUrl(env) + "/health" : null;
+  const body = { chat_id: env.TG_CHAT_ID, text };
+  if (health) body.reply_markup = { inline_keyboard: [[
+    { text: "Open health page", url: health }]] };
+  try {
+    const r = await fetch("https://api.telegram.org/bot" +
+      env.TG_BOT_TOKEN + "/sendMessage", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000) });
+    return r.ok;
+  } catch { return false; }
+}
+
+async function notify(env, down, reason, downSince) {
   const got = await getOrCreateControl(env, down);
   if (got.ackedExisting)
     return { alerted: true, via: "already-acked", controlId: null };
@@ -606,6 +639,7 @@ async function notify(env, down, reason) {
       Date.now() - (control.lastSentAt || 0) < CONTROL_RESEND_AFTER_MS)
     return { alerted: true, via: "already-sent", controlId: control.controlId };
   const r = await sendControl(env, control, reason, false);
+  if (!got.reused) await telegramNotify(env, down, reason, downSince);
   return { ...r, controlId: control.controlId };
 }
 
@@ -688,6 +722,7 @@ async function check(env, simulate) {
     // recovery is sent, and its ack matches nothing stored.
     const control = newControl(true, true);
     const r = await sendControl(env, control, reason, true);
+    await telegramNotify(env, true, "test (simulate-down)");
     return { ok: true, simulated: true, down: true, reason,
       alerted: r.alerted, via: r.via, controlId: control.controlId };
   }
@@ -714,7 +749,7 @@ async function check(env, simulate) {
     60000 * Math.pow(2, Math.min(st.notifyFails || 0, 4)));
   if ((wantDown || wantUp) &&
       now - (st.lastAlertAttempt || 0) >= notifyBackoffMs)
-    result = await notify(env, down, down ? reason : "recovered");
+    result = await notify(env, down, down ? reason : "recovered", st.downSince || null);
   // Steady state: ack-resend only (never in a transition cycle, so
   // a fresh down/ok control always wins over resending the old one).
   let resend = null;
@@ -727,7 +762,8 @@ async function check(env, simulate) {
   // the notify backoff until a send/ack actually lands.
   const transitionDelivered = !!result.alerted;
   const confirmedDown = transitionDelivered ? down : !!st.down;
-  const next = { lastCheck: now, down: confirmedDown, suspectSince: confirmedDown ? null : suspectSince,
+  const next = { lastCheck: now, down: confirmedDown,
+    downSince: confirmedDown ? (st.downSince || suspectSince || now) : null, suspectSince: confirmedDown ? null : suspectSince,
     healthyCount: confirmedDown && down ? 0 : healthyCount,
     pendingDown: down && !confirmedDown,
     // Recovery is pending from the first healthy sample until
