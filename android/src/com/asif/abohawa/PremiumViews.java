@@ -613,6 +613,22 @@ public class PremiumViews {
             int i=(int)Math.floor(pos); double f=pos-i;
             return buckets[i]*(1-f)+buckets[i+1]*f;
         }
+        private static final java.util.HashMap<Integer,LinearGradient>
+            CAPSULE_CACHE=new java.util.HashMap<>();
+        static LinearGradient capsuleShader(int col, float tw){
+            int key=col*31+(int)(tw*10);
+            LinearGradient g=CAPSULE_CACHE.get(key);
+            if(g==null){
+                int r=(col>>16)&255, gg=(col>>8)&255, b=col&255;
+                int dark=0xFF000000|((int)(r*0.72f)<<16)
+                    |((int)(gg*0.72f)<<8)|(int)(b*0.72f);
+                g=new LinearGradient(-tw/2f,0,tw/2f,0,
+                    new int[]{dark,col,dark},
+                    new float[]{0f,0.5f,1f}, Shader.TileMode.CLAMP);
+                CAPSULE_CACHE.put(key,g);
+            }
+            return g;
+        }
         static int tickColor(double mm15){
             // Monochrome intensity scale (v19): brighter white = heavier rain.
             if(mm15<0.05) return 0xFF3A3A3A; // dim grey: no rain
@@ -669,10 +685,20 @@ public class PremiumViews {
                 p.setColor(Color.BLACK); p.setAlpha(i<shown?160:0);
                 cv.drawLine(cx+cos*(rOut-len)+1.5f, cy+sin*(rOut-len)+2f,
                             cx+cos*rOut+1.5f, cy+sin*rOut+2f, p);
-                p.setColor(col);
+                // Capsule tick: same size/colour, edges same colour
+                // slightly darker, centre exact colour. No light.
+                float tw=Math.max(3f, rOut*0.034f);
+                cv.save();
+                cv.translate(cx+cos*(rOut-len/2f), cy+sin*(rOut-len/2f));
+                cv.rotate((float)Math.toDegrees(a)+90f);
+                p.setStyle(Paint.Style.FILL);
+                p.setShader(capsuleShader(col, tw));
                 p.setAlpha(i<shown?255:28);
-                cv.drawLine(cx+cos*(rOut-len), cy+sin*(rOut-len),
-                            cx+cos*rOut, cy+sin*rOut, p);
+                cv.drawRoundRect(-tw/2f, -(len+tw)/2f, tw/2f, (len+tw)/2f,
+                        tw/2f, tw/2f, p);
+                p.setShader(null);
+                p.setStyle(Paint.Style.STROKE);
+                cv.restore();
             }
             // "Rain" INSIDE the NOW tick only: tick size/design unchanged,
             // text height fits within the tick width, written along the
