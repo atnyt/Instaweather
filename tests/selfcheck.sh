@@ -318,7 +318,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
 cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
 package com.asif.abohawa;
-public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; } public static final class raw{ public static final int alert_tone=2; } }
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; public static final int ic_notif_emerg_thunder=10; public static final int ic_notif_lightning=11; public static final int ic_notif_thunderstorm=12; public static final int ic_notif_heavy_rain=13; public static final int ic_notif_dense_fog=14; public static final int ic_notif_strong_wind=15; public static final int ic_notif_extreme_heat=16; public static final int ic_notif_bad_air=17; public static final int ic_notif_rain_stopped=18; public static final int ic_notif_rain_coming=19; public static final int ic_notif_temp_falling=20; public static final int ic_notif_full_moon=21; public static final int ic_notif_reminder=22; public static final int ic_notif_update=23; } public static final class raw{ public static final int alert_tone=2; } }
 JAVA
 find android/src -name '*.java' > "$TMP/sources.txt"
 echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
@@ -1517,7 +1517,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=233'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=234'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
