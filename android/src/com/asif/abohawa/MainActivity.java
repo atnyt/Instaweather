@@ -4966,6 +4966,34 @@ public class MainActivity extends Activity{
                 runOnUiThread(new Runnable(){public void run(){
                     if(gen!=radarGen||radarView==null) return;
                     radarFrames=frames; radarFrameTimes=uiTimes;
+                    // Shadow open-app radar truth: cached frames
+                    // only, no new fetch, user pixel fx/fy.
+                    try{ int echoFrames=0, validFrames=0;
+                        long obsMs=0;
+                        for(int fi=frames.size()-1;
+                                fi>=0&&validFrames<2;fi--){
+                            Bitmap[][] fr=frames.get(fi);
+                            if(fr==null||fi>=uiTimes.length) continue;
+                            long frameAge=System.currentTimeMillis()
+                                -uiTimes[fi];
+                            if(frameAge<0||frameAge>15L*60*1000) continue;
+                            Bitmap tile=fr[1][1];
+                            if(tile==null) continue;
+                            int px=(int)(fx*tile.getWidth());
+                            int py=(int)(fy*tile.getHeight());
+                            if(px<0||py<0||px>=tile.getWidth()
+                                    ||py>=tile.getHeight()) continue;
+                            validFrames++;
+                            if(obsMs==0) obsMs=uiTimes[fi];
+                            if(WeatherEngine.isRainPixel(
+                                    tile.getPixel(px,py))) echoFrames++;
+                        }
+                        int echoFlag=validFrames>=2
+                            ?(echoFrames>=2?1:(echoFrames==0?0:-1)):-1;
+                        ShadowProof.radarSnap=new double[]{obsMs,
+                            echoFlag,validFrames,lat,lon,
+                            System.currentTimeMillis()};
+                    }catch(Throwable ignored){}
                     radarSatelliteLayer=satLayerFinal;
                     radarView.base=base;
                     radarView.cxFrac=fx; radarView.cyFrac=fy;

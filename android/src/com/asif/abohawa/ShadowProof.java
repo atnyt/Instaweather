@@ -23,6 +23,8 @@ final class ShadowProof {
     static volatile double[] metarSnap = null;
     static volatile double[] synopSnap = null;
     static volatile long tafValidFrom = 0, tafValidTo = 0;
+    // {obsMs, echoFlag, frameCount, lat, lon, fetchedAt}
+    static volatile double[] radarSnap = null;
 
     static String truthTier(double distKm, long ageMin, boolean synop) {
         if (distKm < 0 || ageMin < 0) return "NONE";
@@ -99,10 +101,11 @@ final class ShadowProof {
             if (p.length > 6) brierSum = Double.parseDouble(p[6]);
             if (p.length > 7) brierN = Long.parseLong(p[7]);
         } catch (Exception e) { }
-        if ("HIT".equals(outcome)) c[0]++;
+        if ("CORRECT_NEG".equals(outcome)) { /* Brier only */ }
+        else if ("HIT".equals(outcome)) c[0]++;
         else if ("FALSE_ALARM".equals(outcome)) c[1]++;
         else if ("MISS".equals(outcome)) c[2]++;
-        else c[3]++;
+        else if (!"CORRECT_NEG".equals(outcome)) c[3]++;
         if (hasLag) { c[4] += lagMin; c[5]++; }
         if (hasProb && !"UNVERIFIABLE".equals(outcome)
                 && !"NONE".equals(outcome) && !"NONE".equals(tier)) {
@@ -154,9 +157,9 @@ final class ShadowProof {
                     if (e.length() > 0 && !pendingExpired(e, now))
                         keep.add(e);
             if (keep.size() >= MAX_QUEUE) return;
-            // One unexpired fog entry per source+cluster+hazard:
-            // 12h TTL must not collect multiple HIT/FALSE_ALARM.
-            if ("fog".equals(hazard)) {
+            // One unexpired entry per source+cluster+hazard for
+            // every hazard: no double HIT/MISS from TTL overlap.
+            {
                 for (String e : keep) {
                     String[] f = e.split("\\|");
                     if (f.length >= 5 && source.equals(f[2])
@@ -217,9 +220,26 @@ final class ShadowProof {
                 }
             }
 
+            // Open-app radar truth, separate HIGH_OA bucket.
+            int radarEcho = -1; long radarObsMs = 0;
+            double[] rs = radarSnap;
+            if (rs != null && rs.length >= 6
+                    && now - (long) rs[0] >= 0
+                    && now - (long) rs[0] <= 15L * 60 * 1000
+                    && now - (long) rs[5] <= 15L * 60 * 1000
+                    && rs[2] >= 2
+                    && WeatherEngine.distKm(lat, lon, rs[3], rs[4]) <= 5) {
+                radarEcho = (int) rs[1]; radarObsMs = (long) rs[0];
+            }
+            long lightningAt = pr.getLong("shadow_lightning_push_at", 0);
+            boolean thunderTruth = lightningAt > 0
+                && now - lightningAt < 30L * 60 * 1000
+                && cluster.equals(pr.getString(
+                    "shadow_lightning_push_cluster", ""));
             String queue = pr.getString("shadow_pending", "");
             List<String> keep = new ArrayList<>();
             boolean fogMatched = false;
+            boolean rainMatched = false, thunderMatched = false;
             if (queue.length() > 0) {
                 for (String e : queue.split(";")) {
                     if (e.length() == 0) continue;
@@ -250,6 +270,51 @@ final class ShadowProof {
                             "shadow_fog_episode_at_" + cluster, now).apply();
                         continue;
                     }
+                    // Rain matching, open-app radar truth HIGH_OA.
+                    // prob>=0.50 YES, <0.50 NO. om_*/rainbow have
+                    // no YES/NO flag: UNVERIFIABLE at expiry only.
+                    if ("rain".equals(f[4]) && cluster.equals(f[3])
+                            && "openmeteo_main".equals(f[2])
+                            && radarEcho >= 0 && !rainMatched) {
+                        double prob = safeProb(f);
+                        boolean hasProb = f.length > 7
+                            && "1".equals(f[7]);
+                        if (hasProb && radarEcho == 1) {
+                            long onset = 0;
+                            try { onset = Long.parseLong(f[6]); }
+                            catch (Exception e3) { }
+                            boolean hasLag = prob >= 0.50 && onset > 0
+                                && radarObsMs > 0;
+                            long lag = hasLag ? Math.max(-180,
+                                Math.min(180,
+                                (radarObsMs - onset) / 60000)) : 0;
+                            recordOutcome(pr, f[2], f[3], "rain",
+                                "HIGH_OA", prob >= 0.50 ? "HIT" : "MISS",
+                                lag, hasLag, prob, 1, true);
+                            rainMatched = true;
+                            pr.edit().putLong(
+                                "shadow_rain_episode_at_" + cluster,
+                                now).apply();
+                            continue;
+                        }
+                    }
+                    // Thunder: positive truth only, never FALSE_ALARM.
+                    if ("thunder".equals(f[4]) && cluster.equals(f[3])
+                            && thunderTruth && !thunderMatched) {
+                        long onset = 0;
+                        try { onset = Long.parseLong(f[6]); }
+                        catch (Exception e4) { }
+                        boolean hasLag = onset > 0;
+                        long lag = hasLag ? Math.max(-180, Math.min(180,
+                            (lightningAt - onset) / 60000)) : 0;
+                        recordOutcome(pr, f[2], f[3], "thunder", "HIGH",
+                            "HIT", lag, hasLag, 0, 1, false);
+                        thunderMatched = true;
+                        pr.edit().putLong(
+                            "shadow_thunder_episode_at_" + cluster,
+                            now).apply();
+                        continue;
+                    }
                     if (expired) {
                         if ("fog".equals(f[4]) && cluster.equals(f[3])
                                 && fogTruth == 0
@@ -258,7 +323,20 @@ final class ShadowProof {
                                 "FALSE_ALARM", 0, false,
                                 safeProb(f), 0,
                                 f.length > 7 && "1".equals(f[7]));
-                        else
+                        else if ("rain".equals(f[4])
+                                && cluster.equals(f[3])
+                                && "openmeteo_main".equals(f[2])
+                                && radarEcho == 0
+                                && f.length > 7 && "1".equals(f[7])) {
+                            double prob = safeProb(f);
+                            recordOutcome(pr, f[2], f[3], "rain",
+                                "HIGH_OA",
+                                prob >= 0.50 ? "FALSE_ALARM"
+                                    : "CORRECT_NEG",
+                                0, false, prob, 0, true);
+                        } else
+                            // Thunder expiry: always UNVERIFIABLE,
+                            // never FALSE_ALARM (FAR undefined).
                             recordOutcome(pr, f[2], f[3], f[4], "NONE",
                                 "UNVERIFIABLE", 0, false, 0, 0, false);
                     } else keep.add(e);
@@ -284,12 +362,21 @@ final class ShadowProof {
                         "MISS", 0, false, 0, 1, false);
                 }
             }
-            // Thunder episode marker only; no push = never FALSE_ALARM.
-            long lightningPushAt = pr.getLong("shadow_lightning_push_at", 0);
-            if (lightningPushAt > 0 && now - lightningPushAt < 30L * 60 * 1000) {
-                String key = "shadow_thunder_episode_at_" + cluster;
-                if (episodeNew(pr.getLong(key, 0), now, 60L * 60 * 1000))
+            if (radarEcho == 1 && !rainMatched) {
+                String key = "shadow_rain_episode_at_" + cluster;
+                if (episodeNew(pr.getLong(key, 0), now, 3L * 3600 * 1000)) {
                     pr.edit().putLong(key, now).apply();
+                    recordOutcome(pr, "openmeteo_main", cluster, "rain",
+                        "HIGH_OA", "MISS", 0, false, 0, 1, false);
+                }
+            }
+            if (thunderTruth && !thunderMatched) {
+                String key = "shadow_thunder_episode_at_" + cluster;
+                if (episodeNew(pr.getLong(key, 0), now, 60L * 60 * 1000)) {
+                    pr.edit().putLong(key, now).apply();
+                    recordOutcome(pr, "openmeteo_thunder", cluster,
+                        "thunder", "HIGH", "MISS", 0, false, 0, 1, false);
+                }
             }
         } catch (Throwable ignored) { }
     }

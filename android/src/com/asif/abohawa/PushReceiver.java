@@ -1440,6 +1440,15 @@ public class PushReceiver extends BroadcastReceiver {
                 "alert_type", "kind");
             String normType = normalizeServerType(type);
             long now = System.currentTimeMillis();
+            // Shadow only: lightning timestamp, no behaviour change.
+            try{ if("lightning".equals(normType)){
+                SharedPreferences sp=prefs(ctx);
+                float la=sp.getFloat("lat",0), lo=sp.getFloat("lon",0);
+                sp.edit().putLong("shadow_lightning_push_at",now)
+                    .putString("shadow_lightning_push_cluster",
+                        (la!=0&&lo!=0)?ShadowProof.regionCluster(la,lo):"")
+                    .apply();
+            }}catch(Throwable ignored){}
             // Silent location request: answer with /sync, show
             // nothing. A fresh fix >2 km away also moves the saved
             // place (manual searched place still sticks).

@@ -3274,7 +3274,8 @@ public class WeatherEngine {
             // Shadow: real main-model rain probability; onset is
             // first future hour crossing threshold, else 0.
             try{ long onsetAt=0;
-                for(int i=idx;i<Math.min(idx+6,hTime.length());i++){
+                int startIdx=(isRainCode(code)||isThunder(code))?idx+1:idx;
+                for(int i=startIdx;i<Math.min(idx+6,hTime.length());i++){
                     int pr2=i<hProb.length()&&!hProb.isNull(i)
                         ?hProb.optInt(i,0):0;
                     double pc=i<hPrec.length()&&!hPrec.isNull(i)
@@ -3284,6 +3285,17 @@ public class WeatherEngine {
                 }
                 ShadowProof.pending(ctx,lat,lon,"openmeteo_main","rain",
                     rainProbNext/100.0,true,onsetAt,0);
+                if(thunderNext){
+                    long tOnset=0;
+                    for(int i=idx;i<Math.min(idx+6,hTime.length());i++)
+                        if(i<hCode.length()&&!hCode.isNull(i)
+                                &&isThunder(hCode.optInt(i,-1))){
+                            tOnset=parseIsoMs(hTime.optString(i,""));
+                            break;
+                        }
+                    ShadowProof.pending(ctx,lat,lon,"openmeteo_thunder",
+                        "thunder",0,false,tOnset,0);
+                }
             }catch(Throwable ignored){}
 
             // Open-Meteo precipitation at time T is the sum of the PRECEDING
