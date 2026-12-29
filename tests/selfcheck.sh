@@ -318,7 +318,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
 cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
 package com.asif.abohawa;
-public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; } public static final class raw{ public static final int alert_tone=2; } }
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; public static final int ic_notif_emerg_thunder=10; public static final int ic_notif_lightning=11; public static final int ic_notif_thunderstorm=12; public static final int ic_notif_heavy_rain=13; public static final int ic_notif_dense_fog=14; public static final int ic_notif_strong_wind=15; public static final int ic_notif_extreme_heat=16; public static final int ic_notif_bad_air=17; public static final int ic_notif_rain_stopped=18; public static final int ic_notif_rain_coming=19; public static final int ic_notif_temp_falling=20; public static final int ic_notif_full_moon=21; public static final int ic_notif_reminder=22; public static final int ic_notif_update=23; } public static final class raw{ public static final int alert_tone=2; } }
 JAVA
 find android/src -name '*.java' > "$TMP/sources.txt"
 echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
