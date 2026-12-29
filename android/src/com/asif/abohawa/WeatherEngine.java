@@ -1599,6 +1599,53 @@ public class WeatherEngine {
             runQuiet(onDelivered);
         }else runQuiet(onFailed);
     }
+
+    // Notification large icon by hazard title. Fail-safe.
+    static void applyLargeIcon(Context ctx,
+            Notification.Builder b,String title,int sev){
+        try{
+            String t=title==null?"":title.toLowerCase(Locale.US);
+            int res=0;
+            if(sev>=3&&(t.contains("thunder")||t.contains("lightning")
+                    ||t.contains("storm")))
+                res=R.drawable.ic_notif_emerg_thunder;
+            else if(t.contains("lightning"))
+                res=R.drawable.ic_notif_lightning;
+            else if(t.contains("thunder")||t.contains("storm"))
+                res=R.drawable.ic_notif_thunderstorm;
+            else if(t.contains("heavy rain"))
+                res=R.drawable.ic_notif_heavy_rain;
+            else if(t.contains("fog"))
+                res=R.drawable.ic_notif_dense_fog;
+            else if(t.contains("wind"))
+                res=R.drawable.ic_notif_strong_wind;
+            else if(t.contains("heat")||t.contains("hot"))
+                res=R.drawable.ic_notif_extreme_heat;
+            else if(t.contains("air")||t.contains("aqi"))
+                res=R.drawable.ic_notif_bad_air;
+            else if(t.contains("rain stopped")
+                    ||t.contains("rain has stopped"))
+                res=R.drawable.ic_notif_rain_stopped;
+            else if(t.contains("rain"))
+                res=R.drawable.ic_notif_rain_coming;
+            else if(t.contains("temperature")
+                    ||t.contains("falling")||t.contains("cold"))
+                res=R.drawable.ic_notif_temp_falling;
+            else if(t.contains("moon"))
+                res=R.drawable.ic_notif_full_moon;
+            else if(t.contains("reminder")
+                    ||t.contains("calendar"))
+                res=R.drawable.ic_notif_reminder;
+            else if(t.contains("update"))
+                res=R.drawable.ic_notif_update;
+            if(res!=0){
+                android.graphics.Bitmap bmp=
+                    android.graphics.BitmapFactory.decodeResource(
+                        ctx.getResources(),res);
+                if(bmp!=null) b.setLargeIcon(bmp);
+            }
+        }catch(Throwable ignored){}
+    }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
         LAST_DEFERRED.set(Boolean.FALSE);
         try{
@@ -1707,6 +1754,7 @@ public class WeatherEngine {
              :Notification.VISIBILITY_PUBLIC)
          .setWhen(oldEmerg?eventTs:nowMs)
          .setShowWhen(true);
+        applyLargeIcon(ctx,b,title,sev);
         if(emergNotif) b.setSortKey(oldEmerg?"2-emergency-old":"0-emergency");
         else if(isNormalWeather(title,sev)) b.setSortKey("1-weather-normal");
         if(emerg){
