@@ -3362,6 +3362,10 @@ public class WeatherEngine {
             // v3.84: score past alerts/forecast vs reality now,
             // then calibrate this check's rain probability.
             evaluateProofAndCalibration(ctx,nowRaining,isThunder(code),rainProbNext);
+            // Shadow measurement only (fail-safe, no API, no alert).
+            try{ ShadowProof.observe(ctx,lat,lon,nowRaining,
+                isThunder(code),-1,rainProbNext);
+            }catch(Throwable ignored){}
             int calibHits=pr.getInt("calib_rain_hit",0);
             int calibMisses=pr.getInt("calib_rain_miss",0);
             int rainProbCal=calibratedRainProb(rainProbNext,calibHits,calibMisses);
