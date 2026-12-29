@@ -448,6 +448,8 @@ public class WeatherEngine {
     static boolean tafDenseFogSoon(String rawTaf,long nowMs,
                                    double lat,double lon){
         try{
+            try{ ShadowProof.tafValidFrom=0; ShadowProof.tafValidTo=0;
+            }catch(Throwable ignored){}
             if(rawTaf==null||distKm(lat,lon,VGHS_LAT,VGHS_LON)>60)
                 return false;
             String[] tok=rawTaf.trim().split("\\s+");
@@ -525,7 +527,12 @@ public class WeatherEngine {
                     }
                 }
                 if(gTo<=nowMs||gFrom>horizon) continue;
-                if(tafGroupDenseFog(tok,a,b)) return true;
+                if(tafGroupDenseFog(tok,a,b)){
+                    try{ ShadowProof.tafValidFrom=gFrom;
+                        ShadowProof.tafValidTo=gTo;
+                    }catch(Throwable ignored){}
+                    return true;
+                }
             }
             return false;
         }catch(Exception e){ return false; }
@@ -1592,6 +1599,78 @@ public class WeatherEngine {
             runQuiet(onDelivered);
         }else runQuiet(onFailed);
     }
+
+    // Notification large icon by hazard title. Fail-safe.
+    static void applyLargeIcon(Context ctx,
+            Notification.Builder b,String title,int sev){
+        try{
+            String t=title==null?"":title.toLowerCase(Locale.US);
+            int res=0;
+            if(sev>=3&&(t.contains("thunder")||t.contains("lightning")
+                    ||t.contains("storm")))
+                res=R.drawable.ic_notif_emerg_thunder;
+            else if(t.contains("lightning"))
+                res=R.drawable.ic_notif_lightning;
+            else if(t.contains("thunder")||t.contains("storm"))
+                res=R.drawable.ic_notif_thunderstorm;
+            else if(t.contains("heavy rain"))
+                res=R.drawable.ic_notif_heavy_rain;
+            else if(t.contains("fog"))
+                res=R.drawable.ic_notif_dense_fog;
+            else if(t.contains("wind"))
+                res=R.drawable.ic_notif_strong_wind;
+            else if(t.contains("heat")||t.contains("hot"))
+                res=R.drawable.ic_notif_extreme_heat;
+            else if(t.contains("bad air")||t.contains("poor air"))
+                res=R.drawable.ic_notif_bad_air;
+            else if(t.contains("rain stopped")
+                    ||t.contains("rain has stopped"))
+                res=R.drawable.ic_notif_rain_stopped;
+            else if(t.contains("rain"))
+                res=R.drawable.ic_notif_rain_coming;
+            else if(t.contains("temperature")
+                    ||t.contains("falling")||t.contains("cold"))
+                res=R.drawable.ic_notif_temp_falling;
+            else if(t.contains("moon"))
+                res=R.drawable.ic_notif_full_moon;
+            else if(t.contains("reminder")
+                    ||t.contains("calendar"))
+                res=R.drawable.ic_notif_reminder;
+            else if(t.contains("update"))
+                res=R.drawable.ic_notif_update;
+            if(res!=0){
+                android.graphics.Bitmap bmp=
+                    android.graphics.BitmapFactory.decodeResource(
+                        ctx.getResources(),res);
+                if(bmp!=null) b.setLargeIcon(bmp);
+            }
+        }catch(Throwable ignored){}
+    }
+
+    // Notification action line by hazard. No invented numbers.
+    static String actionLine(String title,int sev){
+        String t=title==null?"":title.toLowerCase(Locale.US);
+        if(t.contains("lightning")||t.contains("thunder")
+                ||t.contains("storm"))
+            return "Move indoors and avoid open ground.";
+        if(t.contains("heavy rain"))
+            return "Water may collect. Move carefully.";
+        if(t.contains("rain stopped"))
+            return "Roads may stay wet.";
+        if(t.contains("rain"))
+            return "Keep an umbrella ready.";
+        if(t.contains("fog"))
+            return "Visibility low. Drive slowly.";
+        if(t.contains("wind"))
+            return "Secure light objects.";
+        if(t.contains("heat")||t.contains("hot"))
+            return "Drink water and avoid direct sun.";
+        if(t.contains("bad air")||t.contains("poor air"))
+            return sev>=2?"Wear a mask outdoors.":"";
+        if(t.contains("temperature falling")||t.contains("cold"))
+            return "Wear warm clothing.";
+        return "";
+    }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
         LAST_DEFERRED.set(Boolean.FALSE);
         try{
@@ -1671,6 +1750,9 @@ public class WeatherEngine {
         // failed post still buzzed and the retry buzzed
         // again. A definite play failure reposts the same
         // tag/id on the sounding fallback channel below.
+        String act=actionLine(title,sev);
+        String dispBody=(body==null?"":body)
+            +(act.length()>0?"\n"+act:"");
         String channelId=directId;
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
@@ -1683,8 +1765,8 @@ public class WeatherEngine {
         boolean oldEmerg=emergNotif&&emergencyOld(eventTs,nowMs);
         b.setSmallIcon(R.drawable.ic_launcher)
          .setContentTitle(displayTitle(title,sev))
-         .setContentText(body)
-         .setStyle(new Notification.BigTextStyle().bigText(body))
+         .setContentText(dispBody)
+         .setStyle(new Notification.BigTextStyle().bigText(dispBody))
          .setContentIntent(pi)
          .setAutoCancel(true)
          .setPriority(emergNotif&&!oldEmerg
@@ -1700,6 +1782,7 @@ public class WeatherEngine {
              :Notification.VISIBILITY_PUBLIC)
          .setWhen(oldEmerg?eventTs:nowMs)
          .setShowWhen(true);
+        applyLargeIcon(ctx,b,title,sev);
         if(emergNotif) b.setSortKey(oldEmerg?"2-emergency-old":"0-emergency");
         else if(isNormalWeather(title,sev)) b.setSortKey("1-weather-normal");
         if(emerg){
@@ -2491,6 +2574,9 @@ public class WeatherEngine {
                 .putString("rainbowCache",b==null?"":cache.toString())
                 .putString("rainbowStatus",b==null?"nodata":"ok")
                 .putLong("rainbowStatusAt",now).apply();
+            // Shadow pending: buckets only, no real prob.
+            try{ if(b!=null) ShadowProof.pending(ctx,lat,lon,
+                "rainbow","rain",0,false); }catch(Throwable ignored){}
             return b; // null when sparse -> Open-Meteo fallback
         }catch(Exception e){
             String msg=e.getMessage()==null?"":e.getMessage();
@@ -2554,6 +2640,11 @@ public class WeatherEngine {
             if(c==3) cloudyVotes++;
             if(vals[i][4]>=0) clouds.add(vals[i][4]);
         }
+        // Shadow pending per model that actually arrived;
+        // no real probability/onset, so hasProb=false.
+        try{ for(int i=0;i<models.length;i++) if(ok[i]&&!th[i].isAlive())
+            ShadowProof.pending(ctx,lat,lon,"om_"+models[i],"rain",0,false);
+        }catch(Throwable ignored){}
         if(n<2) return null;
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
         double medT=temps.get(temps.size()/2);
@@ -2603,6 +2694,20 @@ public class WeatherEngine {
                 String wx=bestO.optString("wxString","");
                 double visMi=bestO.optDouble("visib",99);
                 if(wx.contains("FG")&&visMi<0.62&&best<40000) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
+                // Shadow sidecar only (no behaviour change): FG code
+                // + visibility, never HZ/FU/BR alone.
+                try{ long obsMs=bestO.optLong("obsTime",0)*1000L;
+                    // fogSnapFlag: -1 unknown (missing/NaN vis, or
+                    // vis<1km without FG: HZ/FU/BR not confirmed fog)
+                    double fogSnapFlag=-1;
+                    if(!Double.isNaN(visMi)&&visMi<99){
+                        if(wx.contains("FG")&&visMi<0.62) fogSnapFlag=1;
+                        else if(visMi>=0.62&&!wx.contains("FG")) fogSnapFlag=0;
+                    }
+                    ShadowProof.metarSnap=new double[]{best/1000.0, obsMs,
+                        visMi*1609.34, fogSnapFlag, lat, lon,
+                        System.currentTimeMillis()};
+                }catch(Throwable ignored){}
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
@@ -2701,6 +2806,17 @@ public class WeatherEngine {
                 if((best[2]>=0&&best[2]<1000)||best[4]==1) src[0][2]=1;
                 bmdFreshNear[0]=best[0]<=40000
                     &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
+                // Shadow sidecar only: fog needs present_weather
+                // FOG + visibility <1 km, never smoke/haze alone.
+                try{ double fogSnapFlag=-1;
+                    if(best[2]>=0){
+                        if(best[4]==1&&best[2]<1000) fogSnapFlag=1;
+                        else if(best[2]>=1000&&best[4]!=1) fogSnapFlag=0;
+                    }
+                    ShadowProof.synopSnap=new double[]{best[0]/1000.0,
+                        best[1], best[2], fogSnapFlag, lat, lon,
+                        System.currentTimeMillis()};
+                }catch(Throwable ignored){}
                 pr.edit().putString("bmdStatus","ok").putLong("bmdStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){ pr.edit().putString("bmdStatus","error").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); }
         }});
@@ -3231,6 +3347,32 @@ public class WeatherEngine {
                 if(i<hGust.length()&&!hGust.isNull(i)) gustNext=Math.max(gustNext,hGust.optDouble(i,0));
             }
             if(idx+3<hTemp.length()&&!hTemp.isNull(idx+3)) tempIn3h=hTemp.optDouble(idx+3,temp);
+            // Shadow: real main-model rain probability; onset is
+            // first future hour crossing threshold, else 0.
+            try{ long onsetAt=0;
+                int startIdx=(isRainCode(code)||isThunder(code))?idx+1:idx;
+                for(int i=startIdx;i<Math.min(idx+6,hTime.length());i++){
+                    int pr2=i<hProb.length()&&!hProb.isNull(i)
+                        ?hProb.optInt(i,0):0;
+                    double pc=i<hPrec.length()&&!hPrec.isNull(i)
+                        ?hPrec.optDouble(i,0):0;
+                    if(pr2>=50||pc>0){ onsetAt=parseIsoMs(
+                        hTime.optString(i,"")); break; }
+                }
+                ShadowProof.pending(ctx,lat,lon,"openmeteo_main","rain",
+                    rainProbNext/100.0,true,onsetAt,0);
+                if(thunderNext){
+                    long tOnset=0;
+                    for(int i=idx;i<Math.min(idx+6,hTime.length());i++)
+                        if(i<hCode.length()&&!hCode.isNull(i)
+                                &&isThunder(hCode.optInt(i,-1))){
+                            tOnset=parseIsoMs(hTime.optString(i,""));
+                            break;
+                        }
+                    ShadowProof.pending(ctx,lat,lon,"openmeteo_thunder",
+                        "thunder",0,false,tOnset,0);
+                }
+            }catch(Throwable ignored){}
 
             // Open-Meteo precipitation at time T is the sum of the PRECEDING
             // 15 minutes (T-15..T), clock-aligned (:00/:15/:30/:45). The
@@ -3362,6 +3504,10 @@ public class WeatherEngine {
             // v3.84: score past alerts/forecast vs reality now,
             // then calibrate this check's rain probability.
             evaluateProofAndCalibration(ctx,nowRaining,isThunder(code),rainProbNext);
+            // Shadow measurement only (fail-safe, no API, no alert).
+            try{ ShadowProof.observe(ctx,lat,lon,nowRaining,
+                isThunder(code),-1,rainProbNext);
+            }catch(Throwable ignored){}
             int calibHits=pr.getInt("calib_rain_hit",0);
             int calibMisses=pr.getInt("calib_rain_miss",0);
             int rainProbCal=calibratedRainProb(rainProbNext,calibHits,calibMisses);
@@ -3413,8 +3559,19 @@ public class WeatherEngine {
 
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
             // TAF dense-fog forecast (nearest station): warn hours ahead.
-            if(joinUntil(tafThread,deadline)&&tafBox[0])
+            if(joinUntil(tafThread,deadline)&&tafBox[0]){
                 alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
+                // Fog forecast source: TAF dense-fog forecast.
+                try{ long nowMs=System.currentTimeMillis();
+                    long ttl=ShadowProof.tafValidTo>nowMs
+                        ? Math.max(3600_000L,Math.min(24L*3600*1000,
+                            ShadowProof.tafValidTo-nowMs))
+                        : 12L*3600*1000;
+                    ShadowProof.pending(ctx,lat,lon,"taf_fog","fog",0,false,
+                        ShadowProof.tafValidFrom,ttl);
+                    ShadowProof.tafValidFrom=0; ShadowProof.tafValidTo=0;
+                }catch(Throwable ignored){}
+            }
 
             if(aqi>300 && lastAqi<=300) alerts.add(new Alert("aqi",3,"Air is hazardous. AQI "+aqi+". Stay indoors if you can."));
             else if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",2,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));
