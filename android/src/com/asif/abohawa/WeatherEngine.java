@@ -1621,7 +1621,7 @@ public class WeatherEngine {
                 res=R.drawable.ic_notif_strong_wind;
             else if(t.contains("heat")||t.contains("hot"))
                 res=R.drawable.ic_notif_extreme_heat;
-            else if(t.contains("air")||t.contains("aqi"))
+            else if(t.contains("bad air")||t.contains("poor air"))
                 res=R.drawable.ic_notif_bad_air;
             else if(t.contains("rain stopped")
                     ||t.contains("rain has stopped"))
@@ -1645,6 +1645,31 @@ public class WeatherEngine {
                 if(bmp!=null) b.setLargeIcon(bmp);
             }
         }catch(Throwable ignored){}
+    }
+
+    // Notification action line by hazard. No invented numbers.
+    static String actionLine(String title,int sev){
+        String t=title==null?"":title.toLowerCase(Locale.US);
+        if(t.contains("lightning")||t.contains("thunder")
+                ||t.contains("storm"))
+            return "Move indoors and avoid open ground.";
+        if(t.contains("heavy rain"))
+            return "Water may collect. Move carefully.";
+        if(t.contains("rain stopped"))
+            return "Roads may stay wet.";
+        if(t.contains("rain"))
+            return "Keep an umbrella ready.";
+        if(t.contains("fog"))
+            return "Visibility low. Drive slowly.";
+        if(t.contains("wind"))
+            return "Secure light objects.";
+        if(t.contains("heat")||t.contains("hot"))
+            return "Drink water and avoid direct sun.";
+        if(t.contains("bad air")||t.contains("poor air"))
+            return sev>=2?"Wear a mask outdoors.":"";
+        if(t.contains("temperature falling")||t.contains("cold"))
+            return "Wear warm clothing.";
+        return "";
     }
     static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
         LAST_DEFERRED.set(Boolean.FALSE);
@@ -1725,6 +1750,9 @@ public class WeatherEngine {
         // failed post still buzzed and the retry buzzed
         // again. A definite play failure reposts the same
         // tag/id on the sounding fallback channel below.
+        String act=actionLine(title,sev);
+        String dispBody=(body==null?"":body)
+            +(act.length()>0?"\n"+act:"");
         String channelId=directId;
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
@@ -1737,8 +1765,8 @@ public class WeatherEngine {
         boolean oldEmerg=emergNotif&&emergencyOld(eventTs,nowMs);
         b.setSmallIcon(R.drawable.ic_launcher)
          .setContentTitle(displayTitle(title,sev))
-         .setContentText(body)
-         .setStyle(new Notification.BigTextStyle().bigText(body))
+         .setContentText(dispBody)
+         .setStyle(new Notification.BigTextStyle().bigText(dispBody))
          .setContentIntent(pi)
          .setAutoCancel(true)
          .setPriority(emergNotif&&!oldEmerg
