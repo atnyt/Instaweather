@@ -448,6 +448,8 @@ public class WeatherEngine {
     static boolean tafDenseFogSoon(String rawTaf,long nowMs,
                                    double lat,double lon){
         try{
+            try{ ShadowProof.tafValidFrom=0; ShadowProof.tafValidTo=0;
+            }catch(Throwable ignored){}
             if(rawTaf==null||distKm(lat,lon,VGHS_LAT,VGHS_LON)>60)
                 return false;
             String[] tok=rawTaf.trim().split("\\s+");
@@ -525,7 +527,12 @@ public class WeatherEngine {
                     }
                 }
                 if(gTo<=nowMs||gFrom>horizon) continue;
-                if(tafGroupDenseFog(tok,a,b)) return true;
+                if(tafGroupDenseFog(tok,a,b)){
+                    try{ ShadowProof.tafValidFrom=gFrom;
+                        ShadowProof.tafValidTo=gTo;
+                    }catch(Throwable ignored){}
+                    return true;
+                }
             }
             return false;
         }catch(Exception e){ return false; }
@@ -3264,6 +3271,20 @@ public class WeatherEngine {
                 if(i<hGust.length()&&!hGust.isNull(i)) gustNext=Math.max(gustNext,hGust.optDouble(i,0));
             }
             if(idx+3<hTemp.length()&&!hTemp.isNull(idx+3)) tempIn3h=hTemp.optDouble(idx+3,temp);
+            // Shadow: real main-model rain probability; onset is
+            // first future hour crossing threshold, else 0.
+            try{ long onsetAt=0;
+                for(int i=idx;i<Math.min(idx+6,hTime.length());i++){
+                    int pr2=i<hProb.length()&&!hProb.isNull(i)
+                        ?hProb.optInt(i,0):0;
+                    double pc=i<hPrec.length()&&!hPrec.isNull(i)
+                        ?hPrec.optDouble(i,0):0;
+                    if(pr2>=50||pc>0){ onsetAt=parseIsoMs(
+                        hTime.optString(i,"")); break; }
+                }
+                ShadowProof.pending(ctx,lat,lon,"openmeteo_main","rain",
+                    rainProbNext/100.0,true,onsetAt,0);
+            }catch(Throwable ignored){}
 
             // Open-Meteo precipitation at time T is the sum of the PRECEDING
             // 15 minutes (T-15..T), clock-aligned (:00/:15/:30/:45). The
@@ -3453,7 +3474,14 @@ public class WeatherEngine {
             if(joinUntil(tafThread,deadline)&&tafBox[0]){
                 alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
                 // Fog forecast source: TAF dense-fog forecast.
-                try{ ShadowProof.pending(ctx,lat,lon,"taf_fog","fog",0,false);
+                try{ long nowMs=System.currentTimeMillis();
+                    long ttl=ShadowProof.tafValidTo>nowMs
+                        ? Math.max(3600_000L,Math.min(24L*3600*1000,
+                            ShadowProof.tafValidTo-nowMs))
+                        : 12L*3600*1000;
+                    ShadowProof.pending(ctx,lat,lon,"taf_fog","fog",0,false,
+                        ShadowProof.tafValidFrom,ttl);
+                    ShadowProof.tafValidFrom=0; ShadowProof.tafValidTo=0;
                 }catch(Throwable ignored){}
             }
 

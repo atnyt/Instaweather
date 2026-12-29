@@ -22,6 +22,7 @@ final class ShadowProof {
     // fogFlag: 1 FG+vis<1km, 0 valid vis>=1km no FG, -1 unknown.
     static volatile double[] metarSnap = null;
     static volatile double[] synopSnap = null;
+    static volatile long tafValidFrom = 0, tafValidTo = 0;
 
     static String truthTier(double distKm, long ageMin, boolean synop) {
         if (distKm < 0 || ageMin < 0) return "NONE";
@@ -56,7 +57,13 @@ final class ShadowProof {
         // TAF validTo is parsed); rain stays 3h.
         long ttl = "fog".equals(hazard) ? 12L * 3600 * 1000
             : PENDING_TTL_MS;
-        return at + "|" + (at + ttl) + "|" + source + "|"
+        return pendingEntry(at, source, cluster, hazard, prob,
+            onsetAt, hasProb, ttl);
+    }
+    static String pendingEntry(long at, String source, String cluster,
+            String hazard, double prob, long onsetAt, boolean hasProb,
+            long ttlMs) {
+        return at + "|" + (at + ttlMs) + "|" + source + "|"
             + cluster + "|" + hazard + "|" + prob + "|" + onsetAt
             + "|" + (hasProb ? 1 : 0);
     }
@@ -107,6 +114,10 @@ final class ShadowProof {
             + brierN).apply();
     }
 
+    static double safeProb(String[] f) {
+        try { return f.length > 5 ? Double.parseDouble(f[5]) : 0; }
+        catch (Exception e) { return 0; }
+    }
     static double pod(long hit, long miss) {
         return hit + miss == 0 ? -1 : hit / (double) (hit + miss);
     }
@@ -118,6 +129,11 @@ final class ShadowProof {
     // Add one pending forecast, deduped per source+cluster+hazard.
     static void pending(Context ctx, double lat, double lon,
             String source, String hazard, double prob, boolean hasProb) {
+        pending(ctx, lat, lon, source, hazard, prob, hasProb, 0, 0);
+    }
+    static void pending(Context ctx, double lat, double lon,
+            String source, String hazard, double prob, boolean hasProb,
+            long onsetAt, long ttlMs) {
         try {
             SharedPreferences pr = WeatherEngine.p(ctx);
             long now = System.currentTimeMillis();
@@ -148,9 +164,11 @@ final class ShadowProof {
                             && hazard.equals(f[4])) return;
                 }
             }
-            // onsetAt unknown (0): hasLag stays false at matching.
-            keep.add(pendingEntry(now, source, cluster, hazard,
-                prob, 0, hasProb));
+            keep.add(ttlMs > 0
+                ? pendingEntry(now, source, cluster, hazard, prob,
+                    onsetAt, hasProb, ttlMs)
+                : pendingEntry(now, source, cluster, hazard, prob,
+                    onsetAt, hasProb));
             StringBuilder sb = new StringBuilder();
             for (String e : keep) {
                 if (sb.length() > 0) sb.append(";");
@@ -173,6 +191,7 @@ final class ShadowProof {
             // Fog truth from sidecar snapshots only.
             String fogTier = "NONE";
             int fogTruth = -1;
+            long fogObsMs = 0;
             double[][] snaps = {metarSnap, synopSnap};
             boolean[] isSynop = {false, true};
             for (int i = 0; i < 2; i++) {
@@ -189,7 +208,7 @@ final class ShadowProof {
                 if (s[3] == 1 && (fogTruth != 1
                         || ("MEDIUM".equals(fogTier)
                             && "HIGH".equals(tier)))) {
-                    fogTruth = 1; fogTier = tier;
+                    fogTruth = 1; fogTier = tier; fogObsMs = (long) s[1];
                 }
                 if (s[3] == 0 && (fogTruth < 0
                         || ("MEDIUM".equals(fogTier)
@@ -211,8 +230,20 @@ final class ShadowProof {
                     if ("fog".equals(f[4]) && cluster.equals(f[3])
                             && fogTruth == 1 && !"NONE".equals(fogTier)
                             && !fogMatched) {
+                        double prob = 0; long onset = 0;
+                        try { if (f.length > 5)
+                            prob = Double.parseDouble(f[5]);
+                        } catch (Exception e1) { }
+                        try { if (f.length > 6)
+                            onset = Long.parseLong(f[6]);
+                        } catch (Exception e2) { }
+                        boolean hasProb = f.length > 7
+                            && "1".equals(f[7]);
+                        boolean hasLag = onset > 0 && fogObsMs > 0;
+                        long lag = hasLag ? Math.max(-180, Math.min(180,
+                            (fogObsMs - onset) / 60000)) : 0;
                         recordOutcome(pr, f[2], f[3], "fog", fogTier,
-                            "HIT", 0, false, 0, 1, false);
+                            "HIT", lag, hasLag, prob, 1, hasProb);
                         fogMatched = true;
                         // Mark episode so next poll is not a MISS.
                         pr.edit().putLong(
@@ -224,7 +255,9 @@ final class ShadowProof {
                                 && fogTruth == 0
                                 && !"NONE".equals(fogTier))
                             recordOutcome(pr, f[2], f[3], "fog", fogTier,
-                                "FALSE_ALARM", 0, false, 0, 0, false);
+                                "FALSE_ALARM", 0, false,
+                                safeProb(f), 0,
+                                f.length > 7 && "1".equals(f[7]));
                         else
                             recordOutcome(pr, f[2], f[3], f[4], "NONE",
                                 "UNVERIFIABLE", 0, false, 0, 0, false);
