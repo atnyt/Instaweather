@@ -1665,6 +1665,9 @@ public class MainActivity extends Activity{
             sb.append("\nHeartbeats: ").append(
                 pr.getLong("alwaysOnHeartbeatCount",0));
         }
+        try{ String sh=ShadowProof.summary(this);
+            if(sh!=null&&sh.length()>0) sb.append(sh);
+        }catch(Throwable ignored){}
         channelStatusTv.setText(sb.toString());
     }
     // One tap to the exact Always-on channel page. The app

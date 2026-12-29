@@ -380,4 +380,80 @@ final class ShadowProof {
             }
         } catch (Throwable ignored) { }
     }
+
+    // Read-only diagnostics summary. Never writes, never fetches.
+    static String summary(Context ctx) {
+        try {
+            SharedPreferences pr = WeatherEngine.p(ctx);
+            StringBuilder sb = new StringBuilder();
+            String queue = pr.getString("shadow_pending", "");
+            int pending = 0;
+            if (queue.length() > 0)
+                for (String e : queue.split(";"))
+                    if (e.length() > 0) pending++;
+            long lastAt = pr.getLong("shadow_last_at", 0);
+            long lightningAt = pr.getLong("shadow_lightning_push_at", 0);
+            java.text.SimpleDateFormat tf = new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm", Locale.US);
+            sb.append("\nShadow pending: ").append(pending)
+              .append(", last: ").append(lastAt > 0
+                  ? tf.format(new java.util.Date(lastAt)) : "never")
+              .append(", lightning: ").append(lightningAt > 0
+                  ? ((System.currentTimeMillis() - lightningAt) / 60000)
+                      + "m ago" : "never");
+            sb.append("\nShadow snaps: metar=")
+              .append(metarSnap != null ? "present" : "null")
+              .append(" synop=").append(synopSnap != null ? "present" : "null")
+              .append(" radar=").append(radarSnap != null ? "present" : "null");
+            List<String> keys = new ArrayList<>();
+            for (String k : pr.getAll().keySet())
+                if (k.startsWith("shadow_c_")) keys.add(k);
+            Collections.sort(keys);
+            if (keys.isEmpty()) {
+                sb.append("\nno shadow buckets yet");
+                return sb.toString();
+            }
+            int shown = 0;
+            for (String k : keys) {
+                if (shown++ >= 40) break;
+                long[] c = new long[6];
+                double brierSum = 0; long brierN = 0;
+                try {
+                    String[] parts = String.valueOf(
+                        pr.getAll().get(k)).split(",");
+                    for (int i = 0; i < Math.min(6, parts.length); i++) {
+                        try { c[i] = Long.parseLong(parts[i]); }
+                        catch (Exception e) { }
+                    }
+                    if (parts.length > 6) {
+                        try { brierSum = Double.parseDouble(parts[6]); }
+                        catch (Exception e) { }
+                    }
+                    if (parts.length > 7) {
+                        try { brierN = Long.parseLong(parts[7]); }
+                        catch (Exception e) { }
+                    }
+                } catch (Exception e) { }
+                sb.append("\n").append(k.substring(9))
+                  .append(" H/FA/M/U=").append(c[0]).append("/")
+                  .append(c[1]).append("/").append(c[2]).append("/")
+                  .append(c[3]);
+                sb.append(" POD=").append(c[0] + c[2] == 0 ? "N/A"
+                    : String.format(Locale.US, "%.2f",
+                        c[0] / (double) (c[0] + c[2])));
+                boolean thunder = k.contains("_thunder_")
+                    || k.contains("openmeteo_thunder");
+                sb.append(" FAR=").append(thunder || c[0] + c[1] == 0
+                    ? "N/A" : String.format(Locale.US, "%.2f",
+                        c[1] / (double) (c[0] + c[1])));
+                sb.append(" lag=").append(c[5] == 0 ? "N/A"
+                    : String.format(Locale.US, "%+dm",
+                        Math.round(c[4] / (double) c[5])));
+                sb.append(" brier=").append(brierN == 0 ? "N/A"
+                    : String.format(Locale.US, "%.3f(n=%d)",
+                        brierSum / brierN, brierN));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) { return ""; }
+    }
 }
