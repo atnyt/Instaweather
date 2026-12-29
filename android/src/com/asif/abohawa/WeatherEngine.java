@@ -2491,6 +2491,9 @@ public class WeatherEngine {
                 .putString("rainbowCache",b==null?"":cache.toString())
                 .putString("rainbowStatus",b==null?"nodata":"ok")
                 .putLong("rainbowStatusAt",now).apply();
+            // Shadow pending: buckets only, no real prob.
+            try{ if(b!=null) ShadowProof.pending(ctx,lat,lon,
+                "rainbow","rain",0,false); }catch(Throwable ignored){}
             return b; // null when sparse -> Open-Meteo fallback
         }catch(Exception e){
             String msg=e.getMessage()==null?"":e.getMessage();
@@ -2554,6 +2557,11 @@ public class WeatherEngine {
             if(c==3) cloudyVotes++;
             if(vals[i][4]>=0) clouds.add(vals[i][4]);
         }
+        // Shadow pending per model that actually arrived;
+        // no real probability/onset, so hasProb=false.
+        try{ for(int i=0;i<models.length;i++) if(ok[i]&&!th[i].isAlive())
+            ShadowProof.pending(ctx,lat,lon,"om_"+models[i],"rain",0,false);
+        }catch(Throwable ignored){}
         if(n<2) return null;
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
         double medT=temps.get(temps.size()/2);
@@ -2603,6 +2611,20 @@ public class WeatherEngine {
                 String wx=bestO.optString("wxString","");
                 double visMi=bestO.optDouble("visib",99);
                 if(wx.contains("FG")&&visMi<0.62&&best<40000) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
+                // Shadow sidecar only (no behaviour change): FG code
+                // + visibility, never HZ/FU/BR alone.
+                try{ long obsMs=bestO.optLong("obsTime",0)*1000L;
+                    // fogSnapFlag: -1 unknown (missing/NaN vis, or
+                    // vis<1km without FG: HZ/FU/BR not confirmed fog)
+                    double fogSnapFlag=-1;
+                    if(!Double.isNaN(visMi)&&visMi<99){
+                        if(wx.contains("FG")&&visMi<0.62) fogSnapFlag=1;
+                        else if(visMi>=0.62&&!wx.contains("FG")) fogSnapFlag=0;
+                    }
+                    ShadowProof.metarSnap=new double[]{best/1000.0, obsMs,
+                        visMi*1609.34, fogSnapFlag, lat, lon,
+                        System.currentTimeMillis()};
+                }catch(Throwable ignored){}
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
@@ -2701,6 +2723,17 @@ public class WeatherEngine {
                 if((best[2]>=0&&best[2]<1000)||best[4]==1) src[0][2]=1;
                 bmdFreshNear[0]=best[0]<=40000
                     &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
+                // Shadow sidecar only: fog needs present_weather
+                // FOG + visibility <1 km, never smoke/haze alone.
+                try{ double fogSnapFlag=-1;
+                    if(best[2]>=0){
+                        if(best[4]==1&&best[2]<1000) fogSnapFlag=1;
+                        else if(best[2]>=1000&&best[4]!=1) fogSnapFlag=0;
+                    }
+                    ShadowProof.synopSnap=new double[]{best[0]/1000.0,
+                        best[1], best[2], fogSnapFlag, lat, lon,
+                        System.currentTimeMillis()};
+                }catch(Throwable ignored){}
                 pr.edit().putString("bmdStatus","ok").putLong("bmdStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){ pr.edit().putString("bmdStatus","error").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); }
         }});
@@ -3417,8 +3450,12 @@ public class WeatherEngine {
 
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
             // TAF dense-fog forecast (nearest station): warn hours ahead.
-            if(joinUntil(tafThread,deadline)&&tafBox[0])
+            if(joinUntil(tafThread,deadline)&&tafBox[0]){
                 alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
+                // Fog forecast source: TAF dense-fog forecast.
+                try{ ShadowProof.pending(ctx,lat,lon,"taf_fog","fog",0,false);
+                }catch(Throwable ignored){}
+            }
 
             if(aqi>300 && lastAqi<=300) alerts.add(new Alert("aqi",3,"Air is hazardous. AQI "+aqi+". Stay indoors if you can."));
             else if(aqi>200 && lastAqi<=200) alerts.add(new Alert("aqi",2,"Air is very unhealthy. AQI "+aqi+". Wear a mask outside."));

@@ -2,16 +2,27 @@ package com.asif.abohawa;
 import android.content.*;
 import java.util.*;
 
-// Shadow measurement only: records forecast-vs-truth counters
-// beside the old proof log. Never alerts, never changes a
+// Shadow measurement only. Never alerts, never changes a
 // decision, never fetches. Every entry point is fail-safe.
+// Fog forecast source: TAF dense-fog forecast (taf_fog) only;
+// no fake forecast is made. Rain pending (9 Open-Meteo models
+// + Rainbow) stays UNVERIFIABLE this step: RainViewer target
+// echo is not in WeatherEngine, and a distant station must
+// never force a FALSE_ALARM. Rainbow has no real probability
+// (buckets only) so hasProb=false; no real onset timestamp
+// means hasLag=false. WeatherAPI/OpenWeather cloud/visibility
+// is never ground truth. PLACEHOLDERS: radar echo truth,
+// PushReceiver lightning timestamp.
 final class ShadowProof {
-    static final int MAX_QUEUE = 40;
-    static final int MAX_LOG = 4000;
+    static final int MAX_QUEUE = 140;
     static final long PENDING_TTL_MS = 3L * 3600 * 1000;
 
-    // HIGH: <=20 km and <=60 min. MEDIUM: <=40 km and
-    // <=90 min (METAR) / <=120 min (SYNOP). Else NONE.
+    // Sidecar truth snapshots set by WeatherEngine parsers:
+    // {distKm, obsMs, visM, fogFlag, snapLat, snapLon, fetchedAt}
+    // fogFlag: 1 FG+vis<1km, 0 valid vis>=1km no FG, -1 unknown.
+    static volatile double[] metarSnap = null;
+    static volatile double[] synopSnap = null;
+
     static String truthTier(double distKm, long ageMin, boolean synop) {
         if (distKm < 0 || ageMin < 0) return "NONE";
         if (distKm <= 20 && ageMin <= 60) return "HIGH";
@@ -20,7 +31,6 @@ final class ShadowProof {
         return "NONE";
     }
 
-    // Static region cluster from lat/lon, no API.
     static String regionCluster(double lat, double lon) {
         if (lat < 22.6) return "coast";
         if (lon > 91.7 && lat < 24.2) return "hill";
@@ -35,38 +45,43 @@ final class ShadowProof {
         return d * d;
     }
 
-    // Episode dedup: same hazard+cluster counts once until
-    // the episode has been quiet for gapMs.
     static boolean episodeNew(long lastAt, long now, long gapMs) {
         return lastAt <= 0 || now - lastAt > gapMs;
     }
 
-    // Pending forecast queue entry:
-    // at|expiry|source|cluster|hazard|prob|onsetAt
+    // at|expiry|source|cluster|hazard|prob|onsetAt|hasProb
     static String pendingEntry(long at, String source, String cluster,
-            String hazard, double prob, long onsetAt) {
-        return at + "|" + (at + PENDING_TTL_MS) + "|" + source + "|"
-            + cluster + "|" + hazard + "|" + prob + "|" + onsetAt;
+            String hazard, double prob, long onsetAt, boolean hasProb) {
+        // Fog TTL 12h: TAF forecasts hours ahead (until real
+        // TAF validTo is parsed); rain stays 3h.
+        long ttl = "fog".equals(hazard) ? 12L * 3600 * 1000
+            : PENDING_TTL_MS;
+        return at + "|" + (at + ttl) + "|" + source + "|"
+            + cluster + "|" + hazard + "|" + prob + "|" + onsetAt
+            + "|" + (hasProb ? 1 : 0);
     }
 
     static boolean pendingExpired(String entry, long now) {
         try {
-            long expiry = Long.parseLong(entry.split("\\|")[1]);
-            return now > expiry;
+            return now > Long.parseLong(entry.split("\\|")[1]);
         } catch (Exception e) { return true; }
     }
 
-    // Compact counters per source|cluster|hazard bucket:
-    // hit,falseAlarm,miss,unverifiable,lagSumMin,lagN,brierSum,brierN
-    static String counterKey(String source, String cluster, String hazard) {
-        return "shadow_c_" + source + "_" + cluster + "_" + hazard;
+    // Tier is part of the bucket: MEDIUM never mixes into HIGH.
+    // NONE never enters POD/FAR/Brier.
+    static String counterKey(String source, String cluster,
+            String hazard, String tier) {
+        return "shadow_c_" + source + "_" + cluster + "_" + hazard
+            + "_" + tier;
     }
 
     static void recordOutcome(SharedPreferences pr, String source,
-            String cluster, String hazard, String outcome,
+            String cluster, String hazard, String tier, String outcome,
             long lagMin, boolean hasLag, double prob, int observed,
             boolean hasProb) {
-        String key = counterKey(source, cluster, hazard);
+        if ("NONE".equals(tier)
+                && !"UNVERIFIABLE".equals(outcome)) return;
+        String key = counterKey(source, cluster, hazard, tier);
         long[] c = new long[6];
         double brierSum = 0;
         long brierN = 0;
@@ -80,10 +95,10 @@ final class ShadowProof {
         if ("HIT".equals(outcome)) c[0]++;
         else if ("FALSE_ALARM".equals(outcome)) c[1]++;
         else if ("MISS".equals(outcome)) c[2]++;
-        else c[3]++; // UNVERIFIABLE / NONE truth: never in POD/FAR
+        else c[3]++;
         if (hasLag) { c[4] += lagMin; c[5]++; }
         if (hasProb && !"UNVERIFIABLE".equals(outcome)
-                && !"NONE".equals(outcome)) {
+                && !"NONE".equals(outcome) && !"NONE".equals(tier)) {
             brierSum += brier(prob, observed);
             brierN++;
         }
@@ -92,8 +107,6 @@ final class ShadowProof {
             + brierN).apply();
     }
 
-    // POD = hit/(hit+miss), FAR = falseAlarm/(hit+falseAlarm).
-    // -1 when there is not enough truth to say.
     static double pod(long hit, long miss) {
         return hit + miss == 0 ? -1 : hit / (double) (hit + miss);
     }
@@ -102,18 +115,53 @@ final class ShadowProof {
             : falseAlarm / (double) (hit + falseAlarm);
     }
 
-    // PLACEHOLDERS (not yet measuring): radar echo truth hook,
-    // PushReceiver lightning timestamp, real forecast onsetAt,
-    // 9 Open-Meteo models and Rainbow as separate sources.
-    // Until those land, pending rain expires UNVERIFIABLE and
-    // no HIT/MISS/timing_lag/Brier is recorded from truth alone.
-    //
-    // Main shadow hook. Reuses data already fetched this check;
-    // no API call, no alert, no decision change.
-    // fogObserved: -1 unknown, 0 no, 1 yes (station-gated flag;
-    // distance unknown here, so tier is MEDIUM at best).
-    // thunderObserved: server Xweather push seen recently = 1;
-    // absence is never FALSE_ALARM (cooldown/filter/offline).
+    // Add one pending forecast, deduped per source+cluster+hazard.
+    static void pending(Context ctx, double lat, double lon,
+            String source, String hazard, double prob, boolean hasProb) {
+        try {
+            SharedPreferences pr = WeatherEngine.p(ctx);
+            long now = System.currentTimeMillis();
+            String cluster = regionCluster(lat, lon);
+            String dedup = "shadow_pend_" + source + "_" + cluster
+                + "_" + hazard;
+            if (!episodeNew(pr.getLong(dedup, 0), now, 90L * 60 * 1000))
+                return;
+            // No new fog pending during a recent fog episode:
+            // prevents MISS then HIT double-count on active fog.
+            if ("fog".equals(hazard) && !episodeNew(
+                    pr.getLong("shadow_fog_episode_at_" + cluster, 0),
+                    now, 3L * 3600 * 1000)) return;
+            String queue = pr.getString("shadow_pending", "");
+            List<String> keep = new ArrayList<>();
+            if (queue.length() > 0)
+                for (String e : queue.split(";"))
+                    if (e.length() > 0 && !pendingExpired(e, now))
+                        keep.add(e);
+            if (keep.size() >= MAX_QUEUE) return;
+            // One unexpired fog entry per source+cluster+hazard:
+            // 12h TTL must not collect multiple HIT/FALSE_ALARM.
+            if ("fog".equals(hazard)) {
+                for (String e : keep) {
+                    String[] f = e.split("\\|");
+                    if (f.length >= 5 && source.equals(f[2])
+                            && cluster.equals(f[3])
+                            && hazard.equals(f[4])) return;
+                }
+            }
+            // onsetAt unknown (0): hasLag stays false at matching.
+            keep.add(pendingEntry(now, source, cluster, hazard,
+                prob, 0, hasProb));
+            StringBuilder sb = new StringBuilder();
+            for (String e : keep) {
+                if (sb.length() > 0) sb.append(";");
+                sb.append(e);
+            }
+            pr.edit().putString("shadow_pending", sb.toString())
+                .putLong(dedup, now)
+                .putLong("shadow_last_at", now).apply();
+        } catch (Throwable ignored) { }
+    }
+
     static void observe(Context ctx, double lat, double lon,
             boolean nowRaining, boolean thunderNow, int fogObserved,
             int rainProbNext) {
@@ -122,28 +170,66 @@ final class ShadowProof {
             long now = System.currentTimeMillis();
             String cluster = regionCluster(lat, lon);
 
-            // Expire pending forecasts past TTL as UNVERIFIABLE
-            // (truth never arrived; never matched to a later event).
+            // Fog truth from sidecar snapshots only.
+            String fogTier = "NONE";
+            int fogTruth = -1;
+            double[][] snaps = {metarSnap, synopSnap};
+            boolean[] isSynop = {false, true};
+            for (int i = 0; i < 2; i++) {
+                double[] s = snaps[i];
+                if (s == null || s.length < 7) continue;
+                // Stale snapshot guard: old fetch or far from the
+                // current place means NONE, never stale HIGH.
+                if (now - (long) s[6] > 30L * 60 * 1000) continue;
+                if (WeatherEngine.distKm(lat, lon, s[4], s[5]) > 5)
+                    continue;
+                long ageMin = s[1] > 0 ? (now - (long) s[1]) / 60000 : -1;
+                String tier = truthTier(s[0], ageMin, isSynop[i]);
+                if ("NONE".equals(tier)) continue;
+                if (s[3] == 1 && (fogTruth != 1
+                        || ("MEDIUM".equals(fogTier)
+                            && "HIGH".equals(tier)))) {
+                    fogTruth = 1; fogTier = tier;
+                }
+                if (s[3] == 0 && (fogTruth < 0
+                        || ("MEDIUM".equals(fogTier)
+                            && "HIGH".equals(tier)))) {
+                    fogTruth = 0; fogTier = tier;
+                }
+            }
+
             String queue = pr.getString("shadow_pending", "");
             List<String> keep = new ArrayList<>();
+            boolean fogMatched = false;
             if (queue.length() > 0) {
                 for (String e : queue.split(";")) {
                     if (e.length() == 0) continue;
-                    if (pendingExpired(e, now)) {
-                        String[] f = e.split("\\|");
-                        if (f.length >= 5)
-                            recordOutcome(pr, f[2], f[3], f[4],
+                    String[] f = e.split("\\|");
+                    if (f.length < 5) continue;
+                    boolean expired = pendingExpired(e, now);
+                    // Fog matching against station truth.
+                    if ("fog".equals(f[4]) && cluster.equals(f[3])
+                            && fogTruth == 1 && !"NONE".equals(fogTier)
+                            && !fogMatched) {
+                        recordOutcome(pr, f[2], f[3], "fog", fogTier,
+                            "HIT", 0, false, 0, 1, false);
+                        fogMatched = true;
+                        // Mark episode so next poll is not a MISS.
+                        pr.edit().putLong(
+                            "shadow_fog_episode_at_" + cluster, now).apply();
+                        continue;
+                    }
+                    if (expired) {
+                        if ("fog".equals(f[4]) && cluster.equals(f[3])
+                                && fogTruth == 0
+                                && !"NONE".equals(fogTier))
+                            recordOutcome(pr, f[2], f[3], "fog", fogTier,
+                                "FALSE_ALARM", 0, false, 0, 0, false);
+                        else
+                            recordOutcome(pr, f[2], f[3], f[4], "NONE",
                                 "UNVERIFIABLE", 0, false, 0, 0, false);
                     } else keep.add(e);
                 }
-            }
-            // One pending rain forecast per episode window.
-            long lastPending = pr.getLong("shadow_pending_rain_at_" + cluster, 0);
-            if (episodeNew(lastPending, now, 90L * 60 * 1000)
-                    && keep.size() < MAX_QUEUE) {
-                keep.add(pendingEntry(now, "openmeteo_main", cluster,
-                    "rain", rainProbNext / 100.0, now));
-                pr.edit().putLong("shadow_pending_rain_at_" + cluster, now).apply();
             }
             while (keep.size() > MAX_QUEUE) keep.remove(0);
             StringBuilder sb = new StringBuilder();
@@ -156,29 +242,22 @@ final class ShadowProof {
                 pr.edit().putString("shadow_pending", out)
                     .putLong("shadow_last_at", now).apply();
 
-            // Fog episode: station-gated observed flag only.
-            // T-Td / forecast is never fog truth.
-            if (fogObserved == 1) {
-                long lastFog = pr.getLong("shadow_fog_episode_at", 0);
-                if (episodeNew(lastFog, now, 3L * 3600 * 1000)) {
-                    pr.edit().putLong("shadow_fog_episode_at", now).apply();
-                    // Observed episode only: no HIT until a pending
-                    // forecast matches it (POD/FAR stays clean).
+            // Fog truth with no pending forecast = MISS (taf_fog).
+            if (fogTruth == 1 && !fogMatched) {
+                String key = "shadow_fog_episode_at_" + cluster;
+                if (episodeNew(pr.getLong(key, 0), now, 3L * 3600 * 1000)) {
+                    pr.edit().putLong(key, now).apply();
+                    recordOutcome(pr, "taf_fog", cluster, "fog", fogTier,
+                        "MISS", 0, false, 0, 1, false);
                 }
             }
-            // Thunder: positive truth only from a seen server
-            // lightning push; no push = NONE, never FALSE_ALARM.
+            // Thunder episode marker only; no push = never FALSE_ALARM.
             long lightningPushAt = pr.getLong("shadow_lightning_push_at", 0);
             if (lightningPushAt > 0 && now - lightningPushAt < 30L * 60 * 1000) {
-                long lastTh = pr.getLong("shadow_thunder_episode_at", 0);
-                if (episodeNew(lastTh, now, 60L * 60 * 1000)) {
-                    pr.edit().putLong("shadow_thunder_episode_at", now).apply();
-                    // Observed episode only: no HIT until a pending
-                    // forecast matches it (POD/FAR stays clean).
-                }
+                String key = "shadow_thunder_episode_at_" + cluster;
+                if (episodeNew(pr.getLong(key, 0), now, 60L * 60 * 1000))
+                    pr.edit().putLong(key, now).apply();
             }
-        } catch (Throwable ignored) {
-            // Shadow must never affect the real app.
-        }
+        } catch (Throwable ignored) { }
     }
 }
