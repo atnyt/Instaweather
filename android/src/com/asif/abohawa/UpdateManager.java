@@ -383,14 +383,16 @@ public class UpdateManager {
                     // delivery (async on main thread).
                     final int fCode=code;
                     final String fName=vName;
-                    WeatherEngine.notifyAlertSev(ctx,
+                    WeatherEngine.notifyAlertSevMeta(ctx,
                         "Instaweather update available",
                         "Version "+vName+" is here. Open the app and tap Update.",
                         2001,1,null,new Runnable(){public void run(){
                             pr.edit().putInt("notifiedUpdateCode",fCode)
                                 .putString("notifiedUpdateName",fName)
                                 .apply();
-                        }},null,System.currentTimeMillis());
+                        }},null,System.currentTimeMillis(),
+                        new WeatherEngine.AlertMeta("update",
+                            System.currentTimeMillis(),0));
                 }
                 lastError="";
                 return "new";

@@ -808,7 +808,8 @@ public class Outage {
             if (sev > bestSev || (sev == bestSev && en > bestEn)) {
                 bestSev = sev; bestEn = en;
                 best = new String[]{"ok", String.valueOf(sev),
-                    headline, xmlTag(info, "instruction")};
+                    headline, xmlTag(info, "instruction"),
+                    String.valueOf(expires), xmlTag(info,"event")};
             }
         }
         if (best != null) return best;
@@ -926,7 +927,6 @@ public class Outage {
                 int sev = Integer.parseInt(v[1]);
                 String alertId = "bmd-" + (guid.length() > 64
                     ? guid.substring(0, 64) : guid);
-                String title = sev >= 3 ? "Emergency" : "BMD warning";
                 String body = v[2]
                     + (v[3].length() > 0 ? "\n" + v[3] : "")
                     + "\nSource: Bangladesh Meteorological "
@@ -937,9 +937,17 @@ public class Outage {
                         pr, alertId, now)
                     || PushReceiver.eventSeen(pr, "serverEventIds",
                         "bmd:" + guid, now);
-                boolean queued = PendingAlerts.enqueueServer(ctx,
+                long bmdExpires=0;
+                try{if(v.length>4)bmdExpires=Long.parseLong(v[4]);}
+                catch(Exception ignored){}
+                String bmdHazard=WeatherEngine.hazardFromText(
+                    v.length>5?v[5]:"",body);
+                if(bmdHazard.length()==0)bmdHazard="bmd_warning";
+                boolean queued = PendingAlerts.enqueueServerResultMeta(ctx,
                     alertId, "bmd_cap", "bmd_cap", "bmd:" + guid,
-                    title, body, sev, now, false);
+                    "BMD warning", body, sev, now, false,
+                    new WeatherEngine.AlertMeta(bmdHazard,now,bmdExpires,true))
+                    ==PendingAlerts.EnqueueResult.QUEUED;
                 // Seen only after enqueue, or when already shown
                 // (duplicate is terminal). Queue-full keeps the
                 // GUID unseen so the next poll retries it.

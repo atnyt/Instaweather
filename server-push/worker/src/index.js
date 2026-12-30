@@ -320,11 +320,12 @@ async function resolveEventId(scope, keys, sev, now) {
   return eventId;
 }
 // FCM data fields every alert push carries (all values strings).
-function eventData(eventId, keys, place, placeId) {
+function eventData(eventId, keys, place, placeId, meta) {
   const ks = cleanKeys(keys);
   return { eventId: eventId || "", key: ks[0] || "",
     keys: ks.join(","), dedupeKeys: ks.join(","),
-    place: place || "", placeId: placeId || "" };
+    place: place || "", placeId: placeId || "",
+    ...metaData(meta) };
 }
 // One synced place {id, name, lat, lon} or null. Name/id are
 // display/scope only; coordinates stay server-side in sync state
@@ -541,14 +542,18 @@ export default {
         const idem = req.headers.get("idempotency-key") || "";
         if (idem) { const prev = await cacheGet("simidem/"+idem).catch(()=>null);
           if (prev) return json({ ok:true, duplicate:true, alertId: prev.alertId }); }
-        const title = "Emergency";
-        const body = fresh.map(a => a.text).join("\n") +
+        const meta = { hazard: "test", createdAt: now,
+          expiresAt: now + 30 * 60 * 1000 };
+        const title = "Emergency test";
+        const body = bodyWithAction(
+          fresh.map(a => a.text).join("\n"),
+          { hazard: "thunderstorm_now" }, 3) +
           `\n${place} - now ${temp}°C, ${condition(code)} (Test)`;
         const simId = idem ? "sim-"+idem.slice(0,64) : "sim-" + now.toString(36);
         const r = await sendPush(env, token, {
-          title, body,
+          title, body, ttlSec: 1800,
           data: { type: "sim", alertId: simId,
-            ...eventData(simId, ["sim"], place, "sim"),
+            ...eventData(simId, ["sim"], place, "sim", meta),
             sev: "3", title, body, ts: String(now) },
           tag: "sim",
         });
@@ -565,7 +570,11 @@ export default {
         const r = url.pathname === "/test"
           ? await sendPush(env, token, {
               title: "Instaweather test", body: "Server push is working.",
-              data: { type: "test", alertId: "test-" + Date.now().toString(36) },
+              ttlSec: 1800,
+              data: { type: "test", hazard: "test",
+                createdAt: String(Date.now()),
+                expiresAt: String(Date.now() + 30 * 60 * 1000),
+                alertId: "test-" + Date.now().toString(36) },
             })
           : await sendPush(env, token, { data: { type: "loc", ts: String(Date.now()) } });
         return json(r, r.ok ? 200 : 502);
@@ -1157,11 +1166,16 @@ async function recordControlFailed(controlId) {
   return !!r.changed;
 }
 function sendControlPush(env, token, control) {
+  const hazard = control.type === "server_down"
+    ? "source_problem" : "source_back";
+  const expiresAt = control.ts + hazardExpiryMs(hazard, 1);
   return sendPush(env, token, {
-    ttlSec: CONTROL_TTL_SEC,
+    ttlSec: ttlSecUntil(expiresAt, Date.now()),
     data: { type: control.type, controlId: control.controlId,
       alertId: control.controlId, eventId: control.controlId,
       title: control.title, body: control.body,
+      hazard, createdAt: String(control.ts),
+      expiresAt: String(expiresAt),
       ts: String(control.ts),
       ...(control.epoch != null ? { epoch: String(control.epoch) } : {}) },
   });
@@ -1306,6 +1320,217 @@ async function alertControl(req, env, down) {
 // and sev3 rows may overflow the soft cap up to a hard cap of 50
 // instead of being silently dropped. pendingStore returns false
 // only when the new row itself was evicted.
+
+// Step 1 typed hazard identity. Hazard drives title/expiry;
+// severity only drives sound/channel/priority.
+function hazardForKey(key, sev, text) {
+  const k = String(key || "").toLowerCase();
+  const t = String(text || "").toLowerCase();
+  if (k === "lightning") return "lightning";
+  if (k === "thunder" || k === "dual_thunder")
+    return sev >= 3 ? "thunderstorm_now" : "thunderstorm_coming";
+  if (k === "rain_start" || k === "dual_rain_start") return "rain_coming";
+  if (k === "rain_now") return "rain_started";
+  if (k === "rain_stop") return "rain_stopped";
+  if (k === "heavy_rain" || k === "dual_heavy_rain") return "heavy_rain";
+  if (k === "temp_change")
+    return /risen|rising/.test(t) ? "temp_rising" : "temp_falling";
+  if (k === "temp_swing")
+    return /rise|rising/.test(t)
+      ? "temp_rising_forecast" : "temp_falling_forecast";
+  if (k === "heat") return "extreme_heat";
+  if (k === "wind") return "strong_wind";
+  if (k === "fog") return "fog_now";
+  if (k === "fog_taf") return "fog_forecast";
+  if (k === "aqi") return "bad_air";
+  if (k === "route_departure" || k === "route_emergency")
+    return hazardFromText("", text);
+  if (k === "bmd_cap") return "bmd_warning";
+  if (k === "source_down") return "source_problem";
+  if (k === "source_ok") return "source_back";
+  if (k === "calendar_reminder") return "reminder";
+  if (k === "calendar_holiday") return "holiday";
+  if (k.includes("test") || k === "sim") return "test";
+  return "";
+}
+
+function hazardFromKeys(keysCsv, sev, text) {
+  let best = "", bestUrgency = 99;
+  for (const part of String(keysCsv || "").split(/[,+]/)) {
+    const hz = hazardForKey(part.trim(), sev, text);
+    const urg = hazardUrgency(hz);
+    if (hz && urg < bestUrgency) { best = hz; bestUrgency = urg; }
+  }
+  return best;
+}
+function hazardFromText(title, body) {
+  const t = (String(title || "") + " " + String(body || "")).toLowerCase();
+  if (t.includes("new moon")) return "new_moon";
+  if (t.includes("full moon")) return "full_moon";
+  if (t.includes("lightning")) return "lightning";
+  if (t.includes("heavy rain")) return "heavy_rain";
+  if (t.includes("rain has stopped") || t.includes("rain stopped"))
+    return "rain_stopped";
+  if (t.includes("rain has started") || t.includes("rain started"))
+    return "rain_started";
+  if (t.includes("rain is coming") || t.includes("rain coming") ||
+      t.includes("rain is very likely")) return "rain_coming";
+  if (t.includes("thunderstorm may") || t.includes("thunderstorm coming"))
+    return "thunderstorm_coming";
+  if (t.includes("thunderstorm")) return "thunderstorm_now";
+  if (t.includes("dense fog is forecast") || t.includes("fog forecast"))
+    return "fog_forecast";
+  if (t.includes("fog")) return "fog_now";
+  if (/air is hazardous|air is very unhealthy|air quality|bad air|poor air/.test(t))
+    return "bad_air";
+  if (/extreme heat|heat suddenly|heat wave|heatwave/.test(t))
+    return "extreme_heat";
+  if (/strong wind|stormy wind|\bwinds?\b/.test(t)) return "strong_wind";
+  if (t.includes("temperature will suddenly rise"))
+    return "temp_rising_forecast";
+  if (t.includes("temperature will suddenly drop"))
+    return "temp_falling_forecast";
+  if (/temperature suddenly risen|temperature rising/.test(t))
+    return "temp_rising";
+  if (t.includes("temperature") || /\bcold\b/.test(t))
+    return "temp_falling";
+  if (t.includes("bmd warning")) return "bmd_warning";
+  if (/source problem|server problem/.test(t)) return "source_problem";
+  if (/source back|server back/.test(t)) return "source_back";
+  if (t.includes("holiday")) return "holiday";
+  if (t.includes("update available")) return "update";
+  if (/reminder|calendar/.test(t)) return "reminder";
+  if (/\btests?\b|\btesting\b/.test(t)) return "test";
+  if (/\brain(?:fall)?\b/.test(t)) return "rain_coming";
+  return "";
+}
+function hazardExpiryMs(hazard, sev) {
+  const m = 60 * 1000, h = 3600 * 1000;
+  switch (hazard) {
+    case "lightning": return 20 * m;
+    case "thunderstorm_now": return 45 * m;
+    case "heavy_rain": case "rain_started": return 60 * m;
+    case "rain_stopped": case "source_back": case "test": return 30 * m;
+    case "thunderstorm_coming": case "rain_coming":
+    case "fog_now": case "fog_forecast": return 2 * h;
+    case "strong_wind": case "temp_falling": case "temp_rising":
+      return 90 * m;
+    case "extreme_heat": case "bad_air": case "source_problem":
+    case "temp_falling_forecast": case "temp_rising_forecast":
+      return 3 * h;
+    case "full_moon": case "new_moon": return 6 * h;
+    case "update": return 24 * h;
+    case "reminder": return 60 * m;
+    default: return pendingExpiryMs(sev || 1);
+  }
+}
+function titleForHazard(hazard, fallback) {
+  const titles = {
+    lightning: "Lightning nearby",
+    thunderstorm_now: "Thunderstorm now",
+    thunderstorm_coming: "Thunderstorm coming",
+    heavy_rain: "Heavy rain", rain_started: "Rain started",
+    rain_coming: "Rain coming", rain_stopped: "Rain stopped",
+    fog_now: "Dense fog", fog_forecast: "Dense fog",
+    strong_wind: "Strong wind", extreme_heat: "Extreme heat",
+    bad_air: "Bad air", temp_falling: "Temperature falling",
+    temp_falling_forecast: "Temperature falling",
+    temp_rising: "Temperature rising",
+    temp_rising_forecast: "Temperature rising",
+    bmd_warning: "BMD warning",
+    source_problem: "Weather source problem",
+    source_back: "Weather source back",
+    full_moon: "Full Moon tonight", new_moon: "New Moon tonight",
+    update: "Instaweather update available",
+  };
+  return titles[hazard] || fallback || "Instaweather";
+}
+function hazardUrgency(hazard) {
+  const order = ["lightning", "thunderstorm_now", "heavy_rain",
+    "strong_wind", "extreme_heat", "bad_air", "fog_now",
+    "rain_started", "thunderstorm_coming", "rain_coming",
+    "fog_forecast", "temp_falling", "temp_rising",
+    "temp_falling_forecast", "temp_rising_forecast", "rain_stopped"];
+  const i = order.indexOf(hazard);
+  return i < 0 ? 99 : i;
+}
+function nonNormalKeys(keysCsv) {
+  return String(keysCsv || "").toLowerCase().split(/[,+]/)
+    .some(part => {
+      const k = part.trim().split(":")[0];
+      return k === "bmd_cap" || k.startsWith("route_");
+    });
+}
+function bundleMeta(alerts, createdAt) {
+  let primary = null, earliest = Infinity, nonNormal = false;
+  for (const a of alerts || []) {
+    if (nonNormalKeys(a.key)) nonNormal = true;
+    const hazard = a.hazard || hazardForKey(a.key, a.sev, a.text);
+    const expiresAt = Number.isFinite(a.expiresAt) && a.expiresAt > 0
+      ? a.expiresAt : createdAt + hazardExpiryMs(hazard, a.sev);
+    earliest = Math.min(earliest, expiresAt);
+    const cand = { ...a, hazard, expiresAt };
+    if (!primary || cand.sev > primary.sev ||
+        (cand.sev === primary.sev &&
+         hazardUrgency(cand.hazard) < hazardUrgency(primary.hazard)))
+      primary = cand;
+  }
+  if (!primary) return { hazard: "", createdAt, expiresAt: 0,
+    nonNormal, title: "Instaweather" };
+  const placePrefix = primary.titlePlace
+    ? primary.titlePlace + ": " : "";
+  return { hazard: primary.hazard, createdAt,
+    expiresAt: earliest, nonNormal,
+    title: placePrefix + titleForHazard(primary.hazard, "Weather") };
+}
+function stripDuplicateAdvice(body) {
+  let b = String(body || "");
+  for (const d of [" Take an umbrella.",
+      " Roads may flood, move carefully.",
+      " Drink water, avoid the sun.", " Be careful on the road.",
+      " Stay indoors if you can.", " Wear a mask outside.",
+      " A mask is a good idea outside.",
+      " Stay indoors, away from open fields, trees and water.",
+      " If you are outside, go to a safe place."])
+    b = b.split(d).join("");
+  return b.trim();
+}
+function actionLineHazard(hazard, sev, body) {
+  let h = hazard || "";
+  if (h === "bmd_warning") h = hazardFromText("", body);
+  if (h === "lightning")
+    return "Stay indoors, away from open fields, trees and water.";
+  if (h === "thunderstorm_now" || h === "thunderstorm_coming")
+    return "Move indoors and avoid open ground.";
+  if (h === "heavy_rain") return "Water may collect. Move carefully.";
+  if (h === "rain_stopped") return "Roads may stay wet.";
+  if (h === "rain_coming" || h === "rain_started")
+    return "Keep an umbrella ready.";
+  if (h === "fog_now" || h === "fog_forecast")
+    return "Visibility low. Drive slowly.";
+  if (h === "strong_wind") return "Secure light objects.";
+  if (h === "extreme_heat")
+    return "Drink water and avoid direct sun.";
+  if (h === "bad_air")
+    return sev >= 2 ? "Wear a mask outdoors." : "";
+  if (h === "temp_falling" || h === "temp_falling_forecast")
+    return "Wear warm clothing.";
+  return "";
+}
+function bodyWithAction(body, meta, sev) {
+  const clean = stripDuplicateAdvice(body);
+  const act = actionLineHazard(meta && meta.hazard, sev, clean);
+  return act && !clean.includes(act) ? act + "\n" + clean : clean;
+}
+function ttlSecUntil(expiresAt, now) {
+  return Math.floor(((expiresAt || 0) - (now || Date.now())) / 1000);
+}
+function metaData(meta) {
+  return meta ? { hazard: meta.hazard || "",
+    createdAt: String(meta.createdAt || ""),
+    expiresAt: String(meta.expiresAt || ""),
+    nonNormal: meta.nonNormal ? "1" : "0" } : {};
+}
 function pendingExpiryMs(sev) {
   return (sev >= 3 ? 6 : sev === 2 ? 3 : 1) * 3600 * 1000;
 }
@@ -1337,7 +1562,8 @@ async function pendingInitOnce() {
       "eventId TEXT", "keys TEXT", "place TEXT", "placeId TEXT",
       // Calendar backup rows repush as their own type with
       // the eventKey the phone dedupes by (claimShown).
-      "type TEXT", "eventKey TEXT", "important INTEGER"]) {
+      "type TEXT", "eventKey TEXT", "important INTEGER",
+      "hazard TEXT"]) {
     try {
       bumpSubreq();
       await ENV.DB.prepare(
@@ -1372,25 +1598,30 @@ function normalizePendingRow(x) {
     keys: keys.join(","), dedupeKeys: keys,
     place: x.place || "", placeId: x.placeId || "",
     type: x.type || "alert", eventKey: x.eventKey || "",
-    important: x.important ? 1 : 0 };
+    important: x.important ? 1 : 0,
+    hazard: x.hazard || hazardFromKeys(keys.join(","),
+      x.sev || 1, x.body || "") ||
+      hazardForKey(x.key || keys[0], x.sev || 1, x.body || ""),
+    nonNormal: !!(x.nonNormal || nonNormalKeys(keys.join(",")) ||
+      plainNotifTitle(x.title) === "BMD warning") };
 }
 async function pendingStore(a) {
   const now = Date.now();
   const keys = cleanKeys(a.keys || a.key || "");
-  const row = { ...a, createdAt: a.createdAt || now,
-    // Caller expiry (BMD CAP <expires>) can only shorten the
-    // severity window, never extend it.
-    // Calendar rows may carry a longer explicit expiry
-    // (reminder due days before the event; holiday notice
-    // until the day ends) capped at 7 days; every other
-    // caller expiry can only shorten, as before.
-    expiresAt: a.allowLongExpiry &&
-        Number.isFinite(a.expiresAt)
-      ? Math.min(a.expiresAt, (a.createdAt || now) +
-          7 * 24 * 3600 * 1000)
-      : Math.min((a.createdAt || now) +
-          pendingExpiryMs(a.sev || 1),
-          Number.isFinite(a.expiresAt) ? a.expiresAt : Infinity),
+  const hazard = a.hazard || hazardFromKeys(keys.join(","),
+    a.sev || 1, a.body || "") ||
+    hazardForKey(a.key || keys[0], a.sev || 1, a.body || "");
+  const row = { ...a, hazard,
+    nonNormal: !!(a.nonNormal || nonNormalKeys(keys.join(",")) ||
+      plainNotifTitle(a.title) === "BMD warning"),
+    createdAt: a.createdAt || now,
+    // Explicit source expiry wins (BMD CAP, TAF, route,
+    // calendar) and is never capped here. FCM TTL is capped
+    // separately at send time. Without source expiry, the
+    // typed hazard policy sets expiry.
+    expiresAt: Number.isFinite(a.expiresAt) && a.expiresAt > 0
+      ? a.expiresAt
+      : (a.createdAt || now) + hazardExpiryMs(hazard, a.sev || 1),
     repushCount: a.repushCount || 0, lastPushAt: a.lastPushAt || null,
     eventId: a.eventId || a.alertId || "", keys: keys.join(","),
     place: a.place || "", placeId: a.placeId || "",
@@ -1407,15 +1638,15 @@ async function pendingStore(a) {
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
         .bind(now),
       ENV.DB.prepare(
-        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important)" +
-        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?" +
+        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard)" +
+        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?" +
         " WHERE NOT EXISTS (SELECT 1 FROM pending_alerts" +
         " WHERE eventId = ? AND ackedAt IS NULL AND expiresAt > ?)")
         .bind(row.alertId, row.key || "", row.title || "", row.body || "",
           row.sev || 1, row.createdAt, row.expiresAt,
           row.repushCount, row.lastPushAt, row.eventId, row.keys,
           row.place, row.placeId, row.type, row.eventKey,
-          row.important, row.eventId, now),
+          row.important, row.hazard, row.eventId, now),
     ]);
     bumpSubreq();
     const r = await ENV.DB.prepare(
@@ -1452,7 +1683,7 @@ async function pendingStore(a) {
     kept.push(row);
     const evict = new Set(pendingEvictIds(kept));
     await cachePut("pending-list",
-      kept.filter(x => !evict.has(x.alertId)), 7 * 24 * 3600);
+      kept.filter(x => !evict.has(x.alertId)), 365 * 24 * 3600);
     return !evict.has(row.alertId);
   });
 }
@@ -1463,7 +1694,7 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
     return ((r && r.results) || []).map(normalizePendingRow);
@@ -1484,7 +1715,7 @@ async function pendingAck(alertId) {
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const kept = list.filter(x => x.alertId !== alertId);
   if (kept.length === list.length) return false;
-  await cachePut("pending-list", kept, 7 * 24 * 3600);
+  await cachePut("pending-list", kept, 365 * 24 * 3600);
   return true;
 }
 // Ack every unacked pending row of one event (handover journal /
@@ -1502,7 +1733,7 @@ async function pendingAckByEvent(eventId) {
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const kept = list.filter(x => (x.eventId || x.alertId) !== eventId);
   if (kept.length !== list.length)
-    await cachePut("pending-list", kept, 7 * 24 * 3600);
+    await cachePut("pending-list", kept, 365 * 24 * 3600);
   return list.length - kept.length;
 }
 // Unacked repush (v4.16 early stages): sev3 at +1/+3/+10 min,
@@ -1533,7 +1764,7 @@ async function pendingClaimRepush(alertId, from, to, now) {
   const x = list.find(v => v.alertId === alertId);
   if (!x || (x.repushCount || 0) !== from) return false;
   x.repushCount = to; x.lastPushAt = now;
-  await cachePut("pending-list", list, 7 * 24 * 3600);
+  await cachePut("pending-list", list, 365 * 24 * 3600);
   return true;
 }
 async function pendingUnclaimRepush(alertId, claimed, backTo) {
@@ -1549,7 +1780,7 @@ async function pendingUnclaimRepush(alertId, claimed, backTo) {
   const x = list.find(v => v.alertId === alertId);
   if (x && x.repushCount === claimed) {
     x.repushCount = backTo;
-    await cachePut("pending-list", list, 7 * 24 * 3600);
+    await cachePut("pending-list", list, 365 * 24 * 3600);
   }
 }
 async function maybeRepushPending(env, maxSends) {
@@ -1592,7 +1823,7 @@ async function maybeRepushPending(env, maxSends) {
       row.type === "calendar_holiday";
     const r = await sendPush(env, token, {
       title: row.title, body: row.body,
-      ttlSec: Math.max(60, Math.floor((row.expiresAt - now) / 1000)),
+      ttlSec: ttlSecUntil(row.expiresAt, now),
       data: isCal
         ? { type: row.type, alertId: row.alertId,
             eventId: row.eventId || row.alertId,
@@ -1600,11 +1831,18 @@ async function maybeRepushPending(env, maxSends) {
             sev: String(row.sev),
             important: row.important ? "1" : "0",
             title: row.title, body: row.body,
+            hazard: row.hazard || "",
+            nonNormal: row.nonNormal ? "1" : "0",
+            createdAt: String(row.createdAt),
+            expiresAt: String(row.expiresAt),
             ts: String(row.createdAt),
             repush: String(stage) }
         : { type: "alert", alertId: row.alertId,
             ...eventData(row.eventId || row.alertId,
-              row.keys || row.key, row.place, row.placeId),
+              row.keys || row.key, row.place, row.placeId,
+              { hazard: row.hazard, createdAt: row.createdAt,
+                expiresAt: row.expiresAt,
+                nonNormal: row.nonNormal }),
             sev: String(row.sev), title: row.title,
             body: row.body, ts: String(row.createdAt),
             repush: String(stage) },
@@ -1635,9 +1873,20 @@ async function deviceAuthed(req, env) {
 function plainNotifTitle(t) {
   return String(t || "").replace(/^\u{1F534}\s*/u, "").trim();
 }
-function isNormalWeatherNotif(title, sev) {
-  return (sev || 1) < 3 &&
-    plainNotifTitle(title) === "Weather suddenly changed";
+function isNormalWeatherNotif(title, sev, hazard, key, keys, nonNormal) {
+  if ((sev || 1) >= 3 || nonNormal || hazard === "bmd_warning" ||
+      plainNotifTitle(title) === "BMD warning" ||
+      nonNormalKeys(key) || nonNormalKeys(keys)) return false;
+  const normal = ["thunderstorm_coming", "rain_coming",
+    "rain_started", "rain_stopped", "fog_now", "fog_forecast",
+    "strong_wind", "extreme_heat", "bad_air"];
+  if (normal.includes(hazard) ||
+      String(hazard || "").startsWith("temp_")) return true;
+  if (["rain_start", "rain_now", "rain_stop", "fog", "fog_taf",
+      "wind", "heat", "aqi", "temp_change", "temp_swing"]
+      .includes(key)) return true;
+  return plainNotifTitle(title) === "Weather suddenly changed" ||
+    normal.includes(hazardFromText(title, ""));
 }
 function isEmergencyNotif(title, sev) {
   return (sev || 1) >= 3 || plainNotifTitle(title) === "BMD warning";
@@ -1646,9 +1895,12 @@ function isEmergencyNotif(title, sev) {
 // of equal-or-higher severity: a later sev1 must never silently
 // drop an undelivered sev2 (lower-severity supersede).
 function supersededNormal(row, rows) {
-  return isNormalWeatherNotif(row.title, row.sev) && rows.some(o =>
+  return isNormalWeatherNotif(row.title, row.sev, row.hazard,
+      row.key, row.keys, row.nonNormal) &&
+    rows.some(o =>
     o.alertId !== row.alertId &&
-    isNormalWeatherNotif(o.title, o.sev) &&
+    isNormalWeatherNotif(o.title, o.sev, o.hazard,
+      o.key, o.keys, o.nonNormal) &&
     (o.sev || 1) >= (row.sev || 1) &&
     (o.createdAt || 0) > (row.createdAt || 0));
 }
@@ -1696,7 +1948,7 @@ async function pendingTest(req, env) {
   if (!capRec || !capRec.result)
     return json({ ok: false, error: "daily pending-test cap" }, 429);
   const alertId = "pending-test-" + now.toString(36);
-  await pendingStore({ alertId, eventId: alertId, key: "pending_test",
+  await pendingStore({ alertId, eventId: alertId, key: "pending_test", hazard: "test",
     keys: ["pending_test"], sev: 2,
     title: "Pending alert test",
     body: "This alert stayed pending on the server and arrived when you opened the app. Pending + new works.",
@@ -1730,7 +1982,7 @@ async function materializeDelayedPending() {
       : { abort: true, result: false }, 3600).catch(() => null);
   if (!claim || !claim.result) return false;
   await pendingStore({ alertId: d.alertId, eventId: d.alertId,
-    key: "pending_delayed_test", keys: ["pending_delayed_test"], sev: 2,
+    key: "pending_delayed_test", hazard: "test", keys: ["pending_delayed_test"], sev: 2,
     title: "Delayed pending test",
     body: "This pending alert was created on the server while your screen was locked. Screen on/unlock flush works.",
     createdAt: d.dueAt });
@@ -1743,7 +1995,7 @@ async function materializeDelayedPending() {
     const token = syncToken(ENV, sync);
     if (ENV && token) await sendPush(ENV, token, {
       data: { type: "pending_wake", alertId: d.alertId,
-        eventId: d.alertId, ts: String(Date.now()) }, ttlSec: 3600 });
+        eventId: d.alertId, ts: String(Date.now()) }, ttlSec: 1800 });
   } catch {}
   return true;
 }
@@ -1876,21 +2128,23 @@ async function materializePushTest(env) {
       "Open Instaweather Test page for delay result.";
     const data = { type: "push_test", testId: rec.testId,
       alertId: rec.testId, companion: "1", sev: "1",
-      title, body, dueAt: String(rec.dueAt),
+      title, body, dueAt: String(rec.dueAt), hazard: "test",
+      createdAt: String(sentAt),
+      expiresAt: String(sentAt + 30 * 60 * 1000),
       sentAt: String(sentAt), ts: String(sentAt) };
     let notifOk = false, dataOk = false, lastError = null;
     if (env && token) {
       const a = await sendPush(env, token, { title, body,
         data: { ...data, track: "notif" }, tag: rec.testId,
         priority: "HIGH", collapseKey: "push-test-notify-" + rec.delayMin,
-        ttlSec: 3600 }).catch(e => ({ ok: false,
+        ttlSec: 1800 }).catch(e => ({ ok: false,
           error: String(e && e.message || e) }));
       notifOk = !!a.ok;
       if (!a.ok) lastError = "notif:" +
         (a.error || a.status || "failed");
       const b = await sendPush(env, token, { data,
         priority: "HIGH", collapseKey: "push-test-data-" + rec.delayMin,
-        ttlSec: 3600 }).catch(e => ({ ok: false,
+        ttlSec: 1800 }).catch(e => ({ ok: false,
           error: String(e && e.message || e) }));
       dataOk = !!b.ok;
       if (!b.ok) lastError = (lastError ? lastError + " " : "") +
@@ -2756,7 +3010,11 @@ async function runCheck(env, fast) {
   }
   const taf = await tiered("taf", "vghs", 15 * 60, () => fetchTaf()).catch(() => null);
   sources.taf = tierSourceStatus("taf", taf);
-  if (taf && tafDenseFogSoon(taf, now, lat, lon)) fogTaf = true;
+  let fogTafExpiresAt = 0;
+  if (taf && tafDenseFogSoon(taf, now, lat, lon)) {
+    fogTaf = true;
+    fogTafExpiresAt = tafValidToMs(taf, now);
+  }
 
   // Hourly / next-2h aggregates from the main forecast.
   const agg = aggregates(main, now);
@@ -2894,7 +3152,9 @@ async function runCheck(env, fast) {
   if (code === 45 && (!hasPrev || prev.code !== 45))
     alerts.push({ key: "fog", sev: 2, text: "Dense fog. Be careful on the road." });
   if (fogTaf)
-    alerts.push({ key: "fog_taf", sev: 2, text: "Dense fog is forecast in the coming hours. Be careful on the road." });
+    alerts.push({ key: "fog_taf", sev: 2,
+      expiresAt: fogTafExpiresAt > now ? fogTafExpiresAt : 0,
+      text: "Dense fog is forecast in the coming hours. Be careful on the road." });
 
   const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
   if (aqiVal > 300 && (!hasPrev || prev.aqi <= 300))
@@ -2928,7 +3188,8 @@ async function runCheck(env, fast) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
     const anyEmerg = maxSev >= 3;
-    const title = anyEmerg ? "Emergency" : "Weather suddenly changed";
+    const meta = bundleMeta(fresh, now);
+    const title = meta.title;
     // Route-only bundle is attributed to the route destination
     // (its text already names it); anything else to the primary
     // place. eventId scope follows that attribution.
@@ -2940,7 +3201,8 @@ async function runCheck(env, fast) {
       ? locKeyOf(sync.route.lat, sync.route.lon) : locKey);
     const eventId = await resolveEventId(scope, keys, maxSev, now)
       .catch(() => makeEventId(scope, keys, maxSev, now));
-    const body = fresh.map(a => a.text).join("\n") +
+    const body = bodyWithAction(
+      fresh.map(a => a.text).join("\n"), meta, maxSev) +
       `\n${bundlePlace} - now ${Math.round(temp)}°C, ${condition(code)}`;
     // alertId stays the per-send row id (ack/repush ledger);
     // eventId is the deterministic bundle identity for dedupe.
@@ -2950,14 +3212,15 @@ async function runCheck(env, fast) {
     // off / frozen), app open flushes it until expiry/ack.
     keptPending = await pendingStore({ alertId, eventId,
       key: keys[0], keys, place: bundlePlace, placeId: bundlePlaceId,
+      hazard: meta.hazard, expiresAt: meta.expiresAt,
       title, body, sev: maxSev, createdAt: now,
       lastPushAt: token ? now : null }).catch(() => false);
     if (!keptPending) sources.pendingEvicted = true;
     if (token) {
       const r = await sendPush(env, token, {
-        title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
+        title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
         data: { type: "alert", alertId,
-          ...eventData(eventId, keys, bundlePlace, bundlePlaceId),
+          ...eventData(eventId, keys, bundlePlace, bundlePlaceId, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
       }).catch(e => ({ ok: false, error: String(e) }));
@@ -3188,8 +3451,11 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
-    const title = maxSev >= 3 ? "Emergency" : "Weather suddenly changed";
-    const body = fresh.map(a => a.text).join("\n") +
+    const meta = bundleMeta(fresh.map(a =>
+      ({ ...a, titlePlace: p.name })), now);
+    const title = meta.title;
+    const body = bodyWithAction(
+      fresh.map(a => a.text).join("\n"), meta, maxSev) +
       `\n${p.name} - now ${Math.round(temp)}°C, ${condition(code)}`;
     const scope = p.id + "@" + loc;
     const eventId = await resolveEventId(scope, keys, maxSev, now)
@@ -3198,13 +3464,14 @@ async function lightPlaceCheck(env, p, token, now, sources) {
       "-" + now.toString(36);
     keptPending = await pendingStore({ alertId, eventId,
       key: keys[0], keys, place: p.name, placeId: p.id, title,
+      hazard: meta.hazard, expiresAt: meta.expiresAt,
       body, sev: maxSev, createdAt: now,
       lastPushAt: token ? now : null }).catch(() => false);
     if (token) {
       const r = await sendPush(env, token, {
-        title, body, ttlSec: pendingExpiryMs(maxSev) / 1000,
+        title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
         data: { type: "alert", alertId,
-          ...eventData(eventId, keys, p.name, p.id),
+          ...eventData(eventId, keys, p.name, p.id, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
       }).catch(() => ({ ok: false }));
@@ -3272,8 +3539,11 @@ async function noteMainSource(env, ok, token, place, now) {
       `Server weather checks are normal.\n${place}`;
     const eventId = makeEventId("source@" + slugId(place, "primary"),
       ["source_ok"], 1, now);
+    const meta = { hazard: "source_back", createdAt: now,
+      expiresAt: now + hazardExpiryMs("source_back", 1) };
     const storedOk = await pendingStore({ alertId, eventId,
       key: "source_ok", keys: ["source_ok"], place,
+      hazard: meta.hazard, expiresAt: meta.expiresAt,
       placeId: slugId(place, "primary"),
       title, body, sev: 1, createdAt: now, lastPushAt: now })
       .catch(() => false);
@@ -3296,10 +3566,10 @@ async function noteMainSource(env, ok, token, place, now) {
         : { abort: true, result: false },
       7 * 24 * 3600).catch(() => null);
     if (token) await sendPush(env, token, {
-      title, body, ttlSec: 3600,
+      title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
       data: { type: "alert", alertId,
         ...eventData(eventId, ["source_ok"], place,
-          slugId(place, "primary")),
+          slugId(place, "primary"), meta),
         sev: "1", title, body, ts: String(now) },
       tag: "source_ok",
     }).then(r2 => recordDelivery(alertId,
@@ -3330,8 +3600,11 @@ async function noteMainSource(env, ok, token, place, now) {
     `recovers.\n${place}`;
   const eventId = makeEventId("source@" + slugId(place, "primary"),
     ["source_down"], 2, now);
+  const meta = { hazard: "source_problem", createdAt: now,
+    expiresAt: now + hazardExpiryMs("source_problem", 2) };
   const storedDown = await pendingStore({ alertId, eventId,
     key: "source_down", keys: ["source_down"], place,
+    hazard: meta.hazard, expiresAt: meta.expiresAt,
     placeId: slugId(place, "primary"),
     title, body, sev: 2, createdAt: now, lastPushAt: now })
     .catch(() => false);
@@ -3347,10 +3620,10 @@ async function noteMainSource(env, ok, token, place, now) {
     return;
   }
   if (token) await sendPush(env, token, {
-    title, body, ttlSec: pendingExpiryMs(2) / 1000,
+    title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
     data: { type: "alert", alertId,
       ...eventData(eventId, ["source_down"], place,
-        slugId(place, "primary")),
+        slugId(place, "primary"), meta),
       sev: "2", title, body, ts: String(now) },
     tag: "source_down",
   }).then(r2 => recordDelivery(alertId,
@@ -3451,8 +3724,14 @@ async function routeAlerts(sync, now, prev) {
   // Emergency with dual-track + 6h pending.
   if (departWhy && (!prev || prev.departAlertFor !== departAt))
     out.push({ key: "route_departure",
+      hazard: hazardFromText("", departWhy) ===
+          "thunderstorm_now" ? "thunderstorm_coming"
+          : hazardFromText("", departWhy),
+      expiresAt: departAt > 0 ? departAt + 30 * 60 * 1000 : 0,
       sev: Math.min(3, Math.max(1, departSev)), text: departWhy });
   if (emerg) out.push({ key: "route_emergency",
+    hazard: hazardFromText("", emerg),
+    expiresAt: departAt > 0 ? departAt + 30 * 60 * 1000 : 0,
     sev: Math.min(3, Math.max(1, emergSev)), text: emerg });
   // okPoints/totalPoints let the caller report degraded
   // when some/all route fetches failed (empty alerts alone
@@ -4774,7 +5053,11 @@ async function pollBmdCapLocked(env, maxItems) {
     const alertId = "bmd-" + hashStr(item.guid);
     // Deterministic from the CAP GUID: same warning, same event.
     const eventId = "ev-bmd-" + hashStr(item.guid);
-    const title = v.sev >= 3 ? "Emergency" : "BMD warning";
+    const bmdHazard = hazardFromText(v.event || "", v.headline || "") ||
+      "bmd_warning";
+    const meta = { hazard: bmdHazard, createdAt: now,
+      expiresAt: v.expires, nonNormal: true };
+    const title = "BMD warning";
     // Byte cap, not chars: 900 Bangla chars is ~2700
     // bytes and title+body travel twice (data+notif),
     // crossing FCM's 4KB limit. 1200 body bytes keeps
@@ -4789,6 +5072,7 @@ async function pollBmdCapLocked(env, maxItems) {
       key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
       placeId: v.placeId || "",
       title, body, sev: v.sev, createdAt: now, lastPushAt: now,
+      hazard: meta.hazard,
       expiresAt: v.expires }) // never outlive the CAP warning
       .catch(() => false);
     if (!enqueued) { await retryLater(); continue; }
@@ -4830,10 +5114,9 @@ async function pollBmdCapLocked(env, maxItems) {
     if (token) {
       const r = await sendPush(env, token, {
         title, body,
-        ttlSec: Math.max(1, Math.min(pendingExpiryMs(v.sev),
-          v.expires - now) / 1000),
+        ttlSec: ttlSecUntil(v.expires, now),
         data: { type: "alert", alertId,
-          ...eventData(eventId, ["bmd_cap"], v.place, v.placeId),
+          ...eventData(eventId, ["bmd_cap"], v.place, v.placeId, meta),
           sev: String(v.sev), title, body, ts: String(now) },
         tag: "bmd_cap",
       }).catch(() => ({ ok: false }));
@@ -5853,14 +6136,15 @@ async function calendarTickInner(env, now) {
       eventId: alertId, key: "calendar_reminder",
       keys: ["calendar_reminder"], type: "calendar_reminder",
       eventKey: d.key, important: d.e.important ? 1 : 0,
-      title, body, sev: 2, createdAt: now,
+      title, body, sev: 2, createdAt: now, hazard: "reminder",
       lastPushAt: now, allowLongExpiry: true,
       expiresAt: d.start + 3600000 }).catch(() => false);
     const r = await sendPush(env, token, { title, body,
-      ttlSec: Math.max(3600, Math.min(7 * 24 * 3600,
-        Math.floor((d.start + 3600000 - now) / 1000))),
+      ttlSec: ttlSecUntil(d.start + 3600000, now),
       data: { type: "calendar_reminder", alertId,
-        eventId: alertId, eventKey: d.key,
+        eventId: alertId, eventKey: d.key, hazard: "reminder",
+        createdAt: String(now),
+        expiresAt: String(d.start + 3600000),
         sev: "2", important: d.e.important ? "1" : "0",
         title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
@@ -5887,18 +6171,19 @@ async function calendarTickInner(env, now) {
     const eventKey = hday.sentKey;
     tickSends++;
     const holExpiry = Date.parse(hday.date +
-      "T23:59:00+06:00");
+      "T23:59:59.999+06:00");
     const kept = await pendingStore({ alertId,
       eventId: alertId, key: "calendar_holiday",
       keys: ["calendar_holiday"], type: "calendar_holiday",
       eventKey, title, body, sev: 2, createdAt: now,
+      hazard: "holiday",
       lastPushAt: now, allowLongExpiry: true,
       expiresAt: holExpiry }).catch(() => false);
     const r = await sendPush(env, token, { title, body,
-      ttlSec: Math.max(3600, Math.min(7 * 24 * 3600,
-        Math.floor((holExpiry - now) / 1000))),
+      ttlSec: ttlSecUntil(holExpiry, now),
       data: { type: "calendar_holiday", alertId,
-        eventId: alertId, eventKey,
+        eventId: alertId, eventKey, hazard: "holiday",
+        createdAt: String(now), expiresAt: String(holExpiry),
         sev: "2", title, body, ts: String(now) }, tag: alertId })
       .catch(() => ({ ok: false }));
     if (r && r.ok && kept) {
@@ -5939,6 +6224,15 @@ async function deliveryStats(req, env) {
 }
 
 async function sendPush(env, token, msg) {
+  const earlyData = msg.data || {};
+  let earlyTtlSec = msg.ttlSec == null ? 3600 : Math.floor(msg.ttlSec);
+  const earlyExpiresAt = Number(earlyData.expiresAt || 0);
+  if (earlyExpiresAt > 0)
+    earlyTtlSec = Math.min(earlyTtlSec,
+      ttlSecUntil(earlyExpiresAt, Date.now()));
+  if (!Number.isFinite(earlyTtlSec) || earlyTtlSec <= 0)
+    return { ok: false, status: 0, expired: true,
+      error: "expired before FCM send" };
   if (!env.FCM_PROJECT_ID || !env.FCM_CLIENT_EMAIL || !env.FCM_PRIVATE_KEY)
     return { ok: false, error: "FCM secrets not set" };
   if (token && deadTokenHashes.has(tokenHashPure(token)))
@@ -5961,7 +6255,9 @@ async function sendPush(env, token, msg) {
   // v4.54: normal weather only — one collapse key, so FCM
   // keeps only the latest while the phone is offline.
   const normalWeather = data.type === "alert" &&
-    isNormalWeatherNotif(msg.title || data.title, sev);
+    isNormalWeatherNotif(msg.title || data.title, sev,
+      data.hazard, data.key, data.keys,
+      data.nonNormal === "1");
   const collapseKey = msg.collapseKey ||
     (data.type === "loc" ? "loc"
       : (data.type === "server_down" || data.type === "server_ok")
@@ -5974,9 +6270,10 @@ async function sendPush(env, token, msg) {
     ? "weather-normal-notify" : collapseKey;
   const displayTitle = data.type === "alert"
     ? emergencyDisplayTitle(msg.title, sev) : msg.title;
+  const ttlSec = Math.min(earlyTtlSec, 28 * 24 * 3600);
   const message = { token, data,
     android: { priority: high ? "HIGH" : "NORMAL",
-      ttl: (msg.ttlSec ? msg.ttlSec : 3600) + "s",
+      ttl: ttlSec + "s",
       ...(singleCollapseKey
         ? { collapse_key: singleCollapseKey } : {}) } };
   if (msg.title) {
@@ -6197,6 +6494,20 @@ function tafDayHourMs(dd, hh, nowMs) {
   }
   return best;
 }
+function tafValidToMs(rawTaf, nowMs) {
+  try {
+    const tok = String(rawTaf || "").trim().split(/\s+/);
+    for (const t of tok) {
+      if (/^[0-9]{4}\/[0-9]{4}$/.test(t)) {
+        let from = tafDayHourMs(+t.slice(0, 2), +t.slice(2, 4), nowMs);
+        let to = tafDayHourMs(+t.slice(5, 7), +t.slice(7, 9), nowMs);
+        if (to <= from) to += 24 * 3600 * 1000;
+        return to;
+      }
+    }
+  } catch {}
+  return 0;
+}
 function tafDenseFogSoon(rawTaf, nowMs, lat, lon) {
   try {
     if (!rawTaf || distKm(lat, lon, VGHS_LAT, VGHS_LON) > 60) return false;
@@ -6368,6 +6679,9 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   mergeCalendarSets, canonicalCalendarEvent, tokenDeadActive,
   priorityBudgetOk, calendarDownloadPage, calendarEventsVersion,
   calendarFcmText, truncateUtf8, calParkAt, thunderConfirmed,
-  thunderVote, tafDenseFogSoon, calendarChunks,
+  thunderVote, tafDenseFogSoon, tafValidToMs, hazardForKey,
+  hazardFromText, hazardExpiryMs, bundleMeta, ttlSecUntil,
+  stripDuplicateAdvice, actionLineHazard, bodyWithAction,
+  nonNormalKeys, isNormalWeatherNotif, calendarChunks,
   calendarChunkKey, pruneSentKeys, controlRetryDue,
   controlFailBackoffMs, dhakaDayKey, cleanTombstones };

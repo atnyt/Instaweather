@@ -3,6 +3,9 @@ import android.Manifest;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
@@ -43,7 +46,7 @@ public class MainActivity extends Activity{
 
     SharedPreferences pr;
     LinearLayout root, content;
-    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv, pushStatusTv, appSecretStatusTv;
+    TextView statusTv, rainbowStatusTv, weatherApiStatusTv, openWeatherStatusTv, waqiStatusTv, barikoiStatusTv, xweatherStatusTv, googleStatusTv, pushStatusTv, appSecretStatusTv;
     Button updateBtn;
     LocationListener listener;
     boolean setupOpen=false;
@@ -108,6 +111,9 @@ public class MainActivity extends Activity{
     Runnable liveRunnable;
     static final java.util.Map<String,Typeface> TF_CACHE=new java.util.HashMap<>();
     TextView popupTv; final Handler popupHandler=new Handler(Looper.getMainLooper());
+    int syntheticSeq=0; String retentionTimeline="";
+    final java.util.Map<Integer,String> retentionBySeq=
+        new java.util.HashMap<>(); TextView retentionTv;
     Runnable popupHide;
     // Small readable popup, auto-hides after 2 seconds. B/W premium pill.
     void showPopup(String msg){
@@ -1442,6 +1448,346 @@ public class MainActivity extends Activity{
         showPanel(pendingScroll);
         refreshPendingStatus();
     }
+    // Step 1 phone proof only: same notification path as a
+    // real alert, but control id + test body + nonNormal keep
+    // it out of pending, dedupe and normal-weather replace.
+    void syntheticWeatherTest(String hazard,int id,
+            String body,long expiryMs){
+        syntheticWeatherTest("Weather suddenly changed",
+            hazard,id,body,expiryMs);
+    }
+    void syntheticWeatherTest(String title,String hazard,
+            final int id,String body,long expiryMs){
+        try{
+            NotificationManager nm=(NotificationManager)
+                getSystemService(NOTIFICATION_SERVICE);
+            if(nm!=null&&Build.VERSION.SDK_INT>=23){
+                for(android.service.notification.StatusBarNotification sbn:
+                        nm.getActiveNotifications()){
+                    String tag=sbn.getTag();
+                    if(tag!=null&&tag.startsWith(
+                            "control:synthetic-weather:")){
+                        WeatherEngine.invalidateRetentionSlot(
+                            tag,sbn.getId());
+                        nm.cancel(tag,sbn.getId());
+                    }
+                }
+            }
+        }catch(Throwable ignored){}
+        final long now=System.currentTimeMillis();
+        final int seq=++syntheticSeq;
+        final String controlId="control:synthetic-weather:"
+            +hazard+":"+now;
+        final String expectedTitle=title.equals("BMD warning")
+            ?title:WeatherEngine.titleForHazard(hazard,title);
+        WeatherEngine.AlertMeta meta=new WeatherEngine.AlertMeta(
+            hazard,now,now+expiryMs,true)
+            .explicit(hazard,now+expiryMs);
+        retentionTimeline="#"+seq+" "+expectedTitle
+            +" id="+id+" tag=..."+now+" cb=waiting";
+        WeatherEngine.notifyAlertSevMeta(this,title,
+            body,id,2,controlId,
+            new Runnable(){public void run(){
+                retentionTimeline="#"+seq+" "+expectedTitle
+                    +" id="+id+" tag=..."+now
+                    +" cb=delivered@"
+                    +(System.currentTimeMillis()-now)+"ms";
+                android.util.Log.i("InstaweatherRetention",
+                    retentionTimeline);
+            }},
+            new Runnable(){public void run(){
+                retentionTimeline="#"+seq+" "+expectedTitle
+                    +" id="+id+" tag=..."+now
+                    +" cb=failed@"
+                    +(System.currentTimeMillis()-now)+"ms";
+                android.util.Log.i("InstaweatherRetention",
+                    retentionTimeline);
+            }},now,meta);
+        showPopup(expiryMs<=0
+            ?"Expired synthetic test skipped. No notification posted."
+            :"Synthetic test #"+seq+" sent. Wait for retention result.");
+        if(expiryMs>0){
+            Handler h=new Handler(Looper.getMainLooper());
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,expectedTitle,"500ms");
+            }},500);
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,expectedTitle,"2s");
+            }},2000);
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,expectedTitle,"10s");
+            }},10000);
+        }
+    }
+    void retentionCheck(int seq,String controlId,int id,
+            String expectedTitle,String when){
+        String result;
+        try{
+            NotificationManager nm=(NotificationManager)
+                getSystemService(NOTIFICATION_SERVICE);
+            boolean present=false; int total=0;
+            StringBuilder others=new StringBuilder();
+            if(nm!=null&&Build.VERSION.SDK_INT>=23){
+                android.service.notification.StatusBarNotification[]
+                    act=nm.getActiveNotifications();
+                if(act!=null){
+                    total=act.length;
+                    for(android.service.notification
+                            .StatusBarNotification sbn:act){
+                        if(sbn==null) continue;
+                        if(controlId.equals(sbn.getTag())
+                                &&sbn.getId()==id) present=true;
+                        else if(others.length()<180
+                                &&sbn.getNotification()!=null
+                                &&sbn.getNotification().extras!=null){
+                            CharSequence t=sbn.getNotification()
+                                .extras.getCharSequence(
+                                    Notification.EXTRA_TITLE);
+                            others.append(" [").append(sbn.getId())
+                                .append(" ").append(t).append("]");
+                        }
+                    }
+                }
+            }
+            result=when+"="+(present?"PRESENT":"GONE")
+                +" enabled="+(nm!=null
+                    &&(Build.VERSION.SDK_INT<24
+                    ||nm.areNotificationsEnabled()))
+                +" total="+total+others;
+        }catch(Throwable t){
+            result=when+"=ERROR "+t.getClass().getSimpleName();
+        }
+        String base=retentionBySeq.get(seq);
+        if(base==null) base=retentionTimeline;
+        try{
+            String del=getSharedPreferences(WeatherEngine.PREFS,
+                MODE_PRIVATE).getString("retentionDeletes","");
+            for(String rec:del.split(";")){
+                String[] f=rec.split("\\|");
+                if(f.length==5&&controlId.equals(f[0])
+                        &&base.indexOf("deleted@")<0){
+                    base+=" | deleted@"
+                        +(Long.parseLong(f[3])
+                        -Long.parseLong(f[4]))+"ms";
+                    break;
+                }
+            }
+        }catch(Exception ignored){}
+        try{
+            String rs=getSharedPreferences(WeatherEngine.PREFS,
+                MODE_PRIVATE).getString("retentionReasons","");
+            for(String rec:rs.split(";")){
+                String[] f=rec.split("\\|");
+                if(f.length==5&&controlId.equals(f[0])
+                        &&base.indexOf("reason=")<0){
+                    base+=" | reason="+f[2]
+                        +" removed@"+f[3]+"ms";
+                    break;
+                }
+            }
+            String oc=getSharedPreferences(WeatherEngine.PREFS,
+                MODE_PRIVATE).getString(
+                "retentionOwnCancel","");
+            String[] of=oc.split("\\|");
+            if(of.length==3&&controlId.equals(of[0])
+                    &&base.indexOf("ownCancel")<0)
+                base+=" | ownCancel=true";
+        }catch(Exception ignored){}
+        base+=" | "+result;
+        retentionBySeq.put(seq,base);
+        retentionTimeline=base;
+        android.util.Log.i("InstaweatherRetention",base);
+        String wd=getSharedPreferences(WeatherEngine.PREFS,
+            MODE_PRIVATE).getString("retentionWdStatus","");
+        if(retentionTv!=null) retentionTv.setText(
+            base+(wd.length()>0?"\n"+wd:""));
+    }
+    // Isolated icon-display proof only. Real alerts still use
+    // WeatherEngine.notifyAlertSevMeta unchanged.
+    void syntheticFogIconTest(){
+        long now=System.currentTimeMillis();
+        long expiresAt=now+2*3600*1000L;
+        int id=720011;
+        String controlId="control:synthetic-weather:fog_now:"
+            +"big-picture:"+now;
+        String body="Test alert. Dense fog in Munshiganj now "
+            +"19\u00b0C, Fog.";
+        String action="Visibility low. Drive slowly.";
+        String dispBody=body+"\n"+action;
+        Bitmap bmp=BitmapFactory.decodeResource(getResources(),
+            R.drawable.ic_notif_dense_fog);
+        String bmpInfo=bmp==null?"bitmap=null"
+            :"bitmap="+bmp.getWidth()+"x"+bmp.getHeight();
+        android.util.Log.i("InstaweatherIconTest",
+            "bigpicture "+bmpInfo);
+        try{
+            WeatherEngine.ensureDirectChannels(this);
+            Intent i=new Intent(this,MainActivity.class);
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                |Intent.FLAG_ACTIVITY_CLEAR_TOP
+                |Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.setData(Uri.parse("abohawa://alert/"
+                +Uri.encode(controlId)));
+            PendingIntent pi=PendingIntent.getActivity(this,id,i,
+                PendingIntent.FLAG_UPDATE_CURRENT
+                |PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b=new Notification.Builder(this,
+                WeatherEngine.DIRECT_CHANNEL);
+            b.setSmallIcon(R.drawable.ic_launcher)
+             .setContentTitle("Dense fog")
+             .setContentText(dispBody)
+             .setContentIntent(pi)
+             .setAutoCancel(true)
+             .setPriority(Notification.PRIORITY_HIGH)
+             .setCategory(Notification.CATEGORY_ALARM)
+             .setVisibility(Notification.VISIBILITY_PUBLIC)
+             .setWhen(now)
+             .setShowWhen(true)
+             .setTimeoutAfter(expiresAt-now);
+            if(bmp!=null){
+                Bitmap small=bmp;
+                if(bmp.getWidth()>128||bmp.getHeight()>128)
+                    small=Bitmap.createScaledBitmap(
+                        bmp,128,128,true);
+                b.setLargeIcon(small);
+                Notification.BigPictureStyle style=
+                    new Notification.BigPictureStyle()
+                        .bigPicture(bmp)
+                        .bigLargeIcon(small)
+                        .setBigContentTitle("Dense fog")
+                        .setSummaryText(dispBody);
+                if(Build.VERSION.SDK_INT>=31)
+                    style.showBigPictureWhenCollapsed(true);
+                b.setStyle(style);
+            }
+            b.getExtras().putString("hazard","fog_now");
+            b.getExtras().putLong("createdAt",now);
+            b.getExtras().putLong("expiresAt",expiresAt);
+            b.getExtras().putBoolean("nonNormal",true);
+            b.getExtras().putInt("sev",2);
+            NotificationManager nm=(NotificationManager)
+                getSystemService(NOTIFICATION_SERVICE);
+            if(nm==null) throw new IllegalStateException(
+                "NotificationManager unavailable");
+            WeatherEngine.applyUniqueGroup(b,controlId+":"+id);
+            PushReceiver.recordOwnNotif(this,controlId,id);
+            nm.notify(controlId,id,b.build());
+            showPopup("BigPicture fog test sent. "
+                +bmpInfo+". Pull down notifications.");
+        }catch(Throwable t){
+            android.util.Log.e("InstaweatherIconTest",
+                "post failed "+bmpInfo,t);
+            showPopup("Icon test failed. "+bmpInfo+". "
+                +t.getClass().getSimpleName());
+        }
+    }
+
+    void retentionVariantTest(final String mode){
+        final long clickAt=System.currentTimeMillis();
+        final int seq=++syntheticSeq;
+        final int id="nosound".equals(mode)?720021
+            :"ongoing".equals(mode)?720022
+            :"delayed".equals(mode)?720023:720024;
+        final String controlId="control:synthetic-weather:"
+            +"retention:"+mode+":"+clickAt;
+        Runnable post=new Runnable(){public void run(){
+            long now=System.currentTimeMillis();
+            retentionTimeline="#"+seq+" Retention "+mode
+                +" id="+id+" tag=..."+clickAt
+                +" cb=posted@"+(now-clickAt)+"ms";
+            retentionBySeq.put(seq,retentionTimeline);
+            try{
+                WeatherEngine.ensureDirectChannels(
+                    MainActivity.this);
+                String channel=WeatherEngine.DIRECT_CHANNEL;
+                if("default".equals(mode)
+                        &&Build.VERSION.SDK_INT>=26){
+                    channel="instaweather_retention_default_test";
+                    NotificationManager nm0=(NotificationManager)
+                        getSystemService(NOTIFICATION_SERVICE);
+                    if(nm0!=null&&nm0.getNotificationChannel(
+                            channel)==null){
+                        android.app.NotificationChannel ch=
+                            new android.app.NotificationChannel(
+                            channel,"Retention Default Test",
+                            NotificationManager.IMPORTANCE_DEFAULT);
+                        ch.setSound(null,null);
+                        nm0.createNotificationChannel(ch);
+                    }
+                }
+                Intent i=new Intent(MainActivity.this,
+                    MainActivity.class);
+                i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    |Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    |Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                i.setData(Uri.parse("abohawa://alert/"
+                    +Uri.encode(controlId)));
+                PendingIntent pi=PendingIntent.getActivity(
+                    MainActivity.this,id,i,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                    |PendingIntent.FLAG_IMMUTABLE);
+                Notification.Builder b=
+                    new Notification.Builder(
+                    MainActivity.this,channel);
+                b.setSmallIcon(R.drawable.ic_launcher)
+                 .setContentTitle("Dense fog")
+                 .setContentText("Test alert. Dense fog retention "+mode+".")
+                 .setStyle(new Notification.BigTextStyle()
+                    .bigText("Test alert. Dense fog retention "+mode+"."))
+                 .setContentIntent(pi)
+                 .setAutoCancel(true)
+                 .setPriority("default".equals(mode)
+                    ?Notification.PRIORITY_DEFAULT
+                    :Notification.PRIORITY_HIGH)
+                 .setCategory(Notification.CATEGORY_ALARM)
+                 .setVisibility(Notification.VISIBILITY_PUBLIC)
+                 .setShowWhen(true);
+                if("ongoing".equals(mode)) b.setOngoing(true);
+                WeatherEngine.AlertMeta meta=
+                    new WeatherEngine.AlertMeta("fog_now",now,
+                    now+2*3600*1000L,true)
+                    .explicit("fog_now",now+2*3600*1000L);
+                WeatherEngine.applyUniqueGroup(b,controlId+":"+id);
+                WeatherEngine.applyAlertPresentation(
+                    MainActivity.this,b,meta,2,
+                    "Test alert. Dense fog retention "+mode+".",
+                    now,"Dense fog",
+                    "Test alert. Dense fog retention "+mode
+                    +".\nVisibility low. Drive slowly.");
+                b.getExtras().putInt("sev",2);
+                WeatherEngine.applySyntheticDeleteProbe(
+                    MainActivity.this,b,controlId,id,
+                    "Dense fog",now);
+                NotificationManager nm=(NotificationManager)
+                    getSystemService(NOTIFICATION_SERVICE);
+                PushReceiver.recordOwnNotif(
+                    MainActivity.this,controlId,id);
+                if(nm!=null) nm.notify(controlId,id,b.build());
+            }catch(Throwable t){
+                retentionTimeline+=" | ERROR "
+                    +t.getClass().getSimpleName();
+            }
+            showPopup(retentionTimeline);
+            Handler h=new Handler(Looper.getMainLooper());
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,
+                    "Dense fog","500ms");
+            }},500);
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,
+                    "Dense fog","2s");
+            }},2000);
+            h.postDelayed(new Runnable(){public void run(){
+                retentionCheck(seq,controlId,id,
+                    "Dense fog","10s");
+            }},10000);
+        }};
+        if("delayed".equals(mode)){
+            showPopup("Retention delayed test in 1 second.");
+            new Handler(Looper.getMainLooper())
+                .postDelayed(post,1000);
+        }else post.run();
+    }
     void openListenerTest(){
         showPanel(listenerScroll);
         refreshListenerStatus();
@@ -2375,6 +2721,84 @@ public class MainActivity extends Activity{
         testsBox.addView(menuRow("Pending alert test",new View.OnClickListener(){
             public void onClick(View v){ openPendingTest(); }}));
         testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic fog test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("fog_now",720001,
+                    "Test alert. Dense fog in Munshiganj now 19\u00b0C, Fog. Be careful on the road.",
+                    2*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic bad air test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("bad_air",720002,
+                    "Test alert. Air is very unhealthy. AQI 213.",
+                    3*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic lightning test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("lightning",720003,
+                    "Test alert. Lightning nearby.",
+                    20*60*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic temperature rising test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("temp_rising",720004,
+                    "Test alert. Temperature suddenly risen.",
+                    90*60*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic New Moon test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("new_moon",720005,
+                    "Test alert. New Moon tonight.",
+                    6*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic expiry test (1 min)",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("fog_now",720006,
+                    "Test alert. Dense fog expiry check. "
+                    +"This notification will expire in 1 minute.",
+                    60*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic expired test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("fog_now",720007,
+                    "Test alert. Dense fog already expired.",
+                    -1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic BMD warning test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("BMD warning","bmd_warning",720008,
+                    "Test alert. Dense fog warning for Munshiganj.",
+                    2*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("BigPicture fog test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticFogIconTest();
+            }}));
+        retentionTv=tv("Retention result will show here",13,MUTED,0);
+        retentionTv.setPadding(dp(16),dp(10),dp(16),dp(10));
+        testsBox.addView(retentionTv);
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Retention no-sound test",new View.OnClickListener(){
+            public void onClick(View v){ retentionVariantTest("nosound"); }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Retention ongoing test",new View.OnClickListener(){
+            public void onClick(View v){ retentionVariantTest("ongoing"); }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Retention delayed test",new View.OnClickListener(){
+            public void onClick(View v){ retentionVariantTest("delayed"); }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Retention default channel test",new View.OnClickListener(){
+            public void onClick(View v){ retentionVariantTest("default"); }}));
+
+        testsBox.addView(menuDivider());
         testsBox.addView(menuRow("Listener probe test",new View.OnClickListener(){
             public void onClick(View v){ openListenerTest(); }}));
         testsBox.addView(menuDivider());
@@ -2851,6 +3275,13 @@ public class MainActivity extends Activity{
         ow.setPadding(dp(4),0,0,dp(8));
         cardBox.addView(ow);
         cardBox.addView(menuDivider());
+        final TextView wq=tv(apiKeyStatusText("WAQI","waqiKey","waqiStatus"),12,SUB,1);
+        waqiStatusTv=wq;
+        cardBox.addView(menuRow("WAQI token",new View.OnClickListener(){
+            public void onClick(View v){ showApiKeyDialog(wq,"WAQI","waqiKey","waqiStatus"); }}));
+        wq.setPadding(dp(4),0,0,dp(8));
+        cardBox.addView(wq);
+        cardBox.addView(menuDivider());
         final TextView xw=tv(xweatherStatusText(),12,SUB,1);
         xweatherStatusTv=xw;
         cardBox.addView(menuRow("Xweather Client ID",new View.OnClickListener(){
@@ -3012,7 +3443,7 @@ public class MainActivity extends Activity{
         input.setPadding(dp(16),dp(12),dp(16),dp(12));
         android.app.AlertDialog.Builder b=new android.app.AlertDialog.Builder(this);
         b.setTitle(label+" API key");
-        b.setMessage("Optional. Helps Fog/Cloudy accuracy. It stays on this phone only and is never uploaded.");
+        b.setMessage("WAQI".equals(label)?"Optional. Ground-station AQI shadow test. It stays on this phone only and is never uploaded.":"Optional. Helps Fog/Cloudy accuracy. It stays on this phone only and is never uploaded.");
         final android.app.AlertDialog[] holder=new android.app.AlertDialog[1];
         b.setView(keyDialogView(input,pref,label,
             new Runnable(){public void run(){ SecretStore.remove(pr,pref); pr.edit().remove(statusPref).remove("extraVoteAt").remove("extraVoteCache").apply(); status.setText(apiKeyStatusText(label,pref,statusPref)); showPopup(label+" key removed"); }},holder));

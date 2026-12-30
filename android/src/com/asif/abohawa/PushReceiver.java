@@ -558,7 +558,7 @@ public class PushReceiver extends BroadcastReceiver {
         // with identical title/body must not suppress each
         // other through the 30-min text-hash gate; only the
         // same controlId dedupes.
-        boolean ok = WeatherEngine.notifyAlertSev(app,
+        boolean ok = WeatherEngine.notifyAlertSevMeta(app,
             fTitle == null || fTitle.length() == 0
                 ? "Instaweather" : fTitle,
             fBody == null ? "" : fBody, nid, 1,
@@ -583,7 +583,11 @@ public class PushReceiver extends BroadcastReceiver {
                     catch (Exception ignored) {}
                 }
             }}, fEntryAt>0?fEntryAt
-                :System.currentTimeMillis());
+                :System.currentTimeMillis(),
+            new WeatherEngine.AlertMeta(
+                fType.equals("server_down")
+                    ?"source_problem":"source_back",
+                fServerTs>0?fServerTs:fEntryAt,0));
         if (!ok && !WeatherEngine.wasLastNotifyDeferred()) {
             // Main-thread async path reports through the
             // callbacks above; off-main failure already ran
@@ -820,8 +824,7 @@ public class PushReceiver extends BroadcastReceiver {
                 String lk = q.optString("localKeys", "");
                 if (lk.length() == 0) continue;
                 long created = q.optLong("createdAt", 0);
-                if (PendingAlerts.pendingExpired(created,
-                        q.optInt("sev", 1), now)) continue;
+                if (PendingAlerts.pendingExpiredEntry(q,now)) continue;
                 boolean covers = true;
                 for (String k : localKeys) {
                     boolean found = false;
@@ -1513,7 +1516,18 @@ public class PushReceiver extends BroadcastReceiver {
                 // v5.01-A shown only on confirmed delivery;
                 // failure releases the claim so the phone
                 // catch-up / a resend can still deliver.
-                WeatherEngine.notifyAlertSev(ctx,
+                long cCreated=now,cExpires=0;
+                try{cCreated=normalizeTsMs(Long.parseLong(
+                    firstOf(intent,"createdAt","ts","sentAt")),now);}
+                catch(Exception ignored){}
+                try{cExpires=Long.parseLong(
+                    firstOf(intent,"expiresAt"));}
+                catch(Exception ignored){}
+                String cHazard=firstOf(intent,"hazard");
+                if(cHazard==null||cHazard.length()==0)
+                    cHazard=normType.equals("calendar_holiday")
+                        ?"holiday":"reminder";
+                WeatherEngine.notifyAlertSevMeta(ctx,
                     cTitle == null || cTitle.length() == 0
                         ? "Calendar" : cTitle,
                     cBody == null ? "" : cBody,
@@ -1525,7 +1539,8 @@ public class PushReceiver extends BroadcastReceiver {
                             .confirmRunnable(ctx, eventKey),
                     eventKey == null || eventKey.length() == 0
                         ? null : CalendarReminderReceiver
-                            .releaseRunnable(ctx, eventKey), now);
+                            .releaseRunnable(ctx, eventKey), now,
+                    new WeatherEngine.AlertMeta(cHazard,cCreated,cExpires));
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -1641,7 +1656,7 @@ public class PushReceiver extends BroadcastReceiver {
                     // text-hash suppression between distinct
                     // watchdogs; same controlId still dedupes
                     // via controlSuppress above.
-                    WeatherEngine.notifyAlertSev(ctx, title, body,
+                    WeatherEngine.notifyAlertSevMeta(ctx, title, body,
                         nid, 1,
                         fControlId != null
                             && fControlId.length() > 0
@@ -1650,7 +1665,11 @@ public class PushReceiver extends BroadcastReceiver {
                             public void run() {
                                 recordControlBuzz(capp,
                                     fControlId, fType, fNow);
-                            }});
+                            }},null,fNow,
+                        new WeatherEngine.AlertMeta(
+                            fType.equals("server_down")
+                                ?"source_problem":"source_back",
+                            fNow,0));
                     // Note: control ack below is receipt-only;
                     // shown-state is the control dedupe set.
                 }
@@ -1759,10 +1778,33 @@ public class PushReceiver extends BroadcastReceiver {
                 .putString("fcmLastAlertKey",
                     serverType == null ? "alert" : serverType)
                 .apply(); } catch (Exception ignored) {}
+            long pushExpiresAt=0;
+            try{pushExpiresAt=Long.parseLong(
+                firstOf(intent,"expiresAt"));}
+            catch(Exception ignored){}
+            String rawPushHazard=firstOf(intent,"hazard");
+            String pushHazard=rawPushHazard;
+            if(pushHazard==null||pushHazard.length()==0)
+                pushHazard=WeatherEngine.hazardFromKeys(
+                    bundleKeys,sev,body);
+            if(pushHazard==null||pushHazard.length()==0)
+                pushHazard=WeatherEngine.hazardForKey(
+                    serverType,sev,body);
+            boolean pushNonNormal="1".equals(
+                    firstOf(intent,"nonNormal"))
+                ||WeatherEngine.nonNormalKeys(bundleKeys)
+                ||WeatherEngine.nonNormalKeys(serverType)
+                ||"BMD warning".equals(WeatherEngine.plainTitle(title));
+            WeatherEngine.AlertMeta pushMeta=
+                WeatherEngine.resolveMeta(
+                    new WeatherEngine.AlertMeta(pushHazard,
+                        pushCreatedAt,pushExpiresAt,pushNonNormal)
+                        .explicit(rawPushHazard,pushExpiresAt),
+                    title,body,sev,pushCreatedAt,alertId);
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
-            PendingAlerts.enqueueServer(ctx, alertId, serverType,
+            PendingAlerts.enqueueServerResultMeta(ctx, alertId, serverType,
                 bundleKeys, eventId, title, body, sev,
-                pushCreatedAt, false);
+                pushCreatedAt, false,pushMeta);
             android.os.PowerManager pm=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
             int shownNow = PendingAlerts.flushLocal(ctx, now, PendingAlerts.interactive(ctx));
             boolean delivered = (alertId != null && alertId.length() > 0)

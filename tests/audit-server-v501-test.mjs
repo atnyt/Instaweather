@@ -150,6 +150,82 @@ const v2 = w.validateBmdCap(capXml, 22.0, 89.0, now,
 ok(v2.ok && v2.placeId === 'second',
   'BMD secondary attribution when primary outside');
 
+
+// Step 1 typed hazard/expiry/FCM TTL.
+ok(w.hazardForKey('fog', 2, 'Dense fog.') === 'fog_now',
+  'step1 server fog hazard');
+ok(w.hazardForKey('aqi', 3, 'Air is hazardous.') === 'bad_air',
+  'step1 server aqi hazard');
+ok(w.hazardForKey('temp_change', 2,
+    'Temperature suddenly risen.') === 'temp_rising',
+  'step1 server temp rising hazard');
+ok(w.hazardFromText('New Moon tonight', '') === 'new_moon',
+  'step1 server new moon before moon');
+ok(w.hazardExpiryMs('lightning', 3) === 20 * 60000 &&
+   w.hazardExpiryMs('fog_now', 2) === 2 * 3600000 &&
+   w.hazardExpiryMs('bad_air', 2) ===
+     w.hazardExpiryMs('bad_air', 3) &&
+   w.hazardExpiryMs('strong_wind', 2) ===
+     w.hazardExpiryMs('strong_wind', 3),
+  'step1 server hazard expiry table');
+const step1Meta = w.bundleMeta([
+  { key: 'fog', sev: 2, text: 'Dense fog.' },
+  { key: 'rain_stop', sev: 1, text: 'Rain has stopped.' },
+], now);
+ok(step1Meta.hazard === 'fog_now' &&
+   step1Meta.title === 'Dense fog' &&
+   step1Meta.expiresAt === now + 30 * 60000,
+  'step1 server bundle primary earliest expiry');
+const step1Emerg = w.bundleMeta([
+  { key: 'heavy_rain', sev: 3, text: 'Heavy rain falling.' },
+  { key: 'thunder', sev: 3, text: 'Thunderstorm happening now.' },
+], now);
+ok(step1Emerg.hazard === 'thunderstorm_now' &&
+   step1Emerg.expiresAt === now + 45 * 60000,
+  'step1 server bundle urgency primary');
+ok(w.ttlSecUntil(now + 1500, now) === 1 &&
+   w.ttlSecUntil(now - 1, now) <= 0,
+  'step1 FCM TTL floor and expired');
+ok(w.stripDuplicateAdvice(
+    'Rain is coming. Take an umbrella.') === 'Rain is coming.',
+  'step1 server duplicate advice stripped');
+ok(w.tafValidToMs(tafFog, now) > now,
+  'step1 TAF validTo parsed');
+
+
+ok(w.hazardForKey('alert', 2, 'Dense fog.') === '',
+  'step1 server unknown key empty hazard');
+ok(w.hazardFromText('', 'Thunderstorm with strong wind.') ===
+    'thunderstorm_now',
+  'step1 server thunderstorm before wind');
+ok(w.hazardFromText('', 'Window train scold latest.') === '',
+  'step1 server word boundary no false hazard');
+ok(!w.isNormalWeatherNotif('BMD warning', 2, 'fog_now',
+    'bmd_cap', 'bmd_cap', false),
+  'step1 server BMD sev2 never normal');
+ok(!w.isNormalWeatherNotif('Strong wind', 2, 'strong_wind',
+    'route_departure', 'route_departure', false),
+  'step1 server route sev2 never normal');
+ok(w.isNormalWeatherNotif('Dense fog', 2, 'fog_now',
+    'fog', 'fog', false),
+  'step1 server fog sev2 normal');
+const routeMeta = w.bundleMeta([
+  { key: 'route_departure', sev: 2,
+    text: 'Strong wind on your route.',
+    expiresAt: now + 3600000 },
+], now);
+ok(routeMeta.nonNormal === true,
+  'step1 server route bundle nonNormal');
+ok(w.bodyWithAction(
+    'Lightning nearby. Stay indoors, away from open fields, trees and water.',
+    { hazard: 'lightning' }, 3) ===
+    'Lightning nearby.\nStay indoors, away from open fields, trees and water.',
+  'step1 server lightning action trees water once');
+ok(w.bodyWithAction('Dense fog. Be careful on the road.',
+    { hazard: 'fog_now' }, 2) ===
+    'Dense fog.\nVisibility low. Drive slowly.',
+  'step1 server fog action in tray body');
+
 // Source guards for wired paths.
 const src = fs.readFileSync(
   'server-push/worker/src/index.js', 'utf8');
@@ -183,6 +259,19 @@ ok(gs.includes('downCompanionOk') &&
   'apps script pair tracking + oauth cache + config');
 ok(!gs.includes("t.indexOf('UNREGISTERED')"),
   'apps script dead-token not substring');
+ok(src.includes('"hazard TEXT"') &&
+   src.includes('hazard: meta.hazard') &&
+   (src.includes('expiresAt: String(meta.expiresAt)') ||
+    src.includes('...metaData(meta)')),
+  'step1 pending hazard column and push meta wired');
+ok(src.includes('expired before FCM send') &&
+   src.includes('28 * 24 * 3600'),
+  'step1 FCM expired skip and 28d cap wired');
+ok(src.includes('? a.expiresAt') &&
+   !src.includes('Math.min(a.expiresAt, (a.createdAt || now)'),
+  'step1 pending source expiry uncapped');
+ok(src.includes('nonNormal: row.nonNormal }),'),
+  'step1 server repush nonNormal wired');
 console.log(fails ? 'AUDIT_V501_FAILED ' + fails
   : 'AUDIT_V501_OK');
 process.exit(fails ? 1 : 0);

@@ -89,6 +89,76 @@ public class PendingAlerts {
     static boolean pendingExpired(long createdAt, int sev, long now) {
         return createdAt <= 0 || now - createdAt > expiryMs(sev);
     }
+    static String chooseKeys(String keys,String key,
+            String localKeys){
+        if(keys!=null&&keys.trim().length()>0) return keys;
+        if(key!=null&&key.trim().length()>0) return key;
+        return localKeys==null?"":localKeys;
+    }
+    static String entryKeys(JSONObject a){
+        return a==null?"":chooseKeys(a.optString("keys",""),
+            a.optString("key",""),a.optString("localKeys",""));
+    }
+    static boolean pendingExpiredEntry(JSONObject a,long now){
+        if(a==null) return true;
+        long exp=a.optLong("expiresAt",0);
+        if(exp>0) return exp<=now;
+        String hz=a.optString("hazard","");
+        if(hz.length()==0)
+            hz=WeatherEngine.hazardFromKeys(entryKeys(a),
+                a.optInt("sev",1),a.optString("body",""));
+        if(hz.length()==0)
+            hz=WeatherEngine.hazardFromText(
+                a.optString("title",""),a.optString("body",""));
+        long created=a.optLong("createdAt",0);
+        if(hz.length()>0&&created>0)
+            return created+WeatherEngine.hazardExpiryMs(hz,
+                a.optInt("sev",1))<=now;
+        return pendingExpired(created,a.optInt("sev",1),now);
+    }
+    static WeatherEngine.AlertMeta mergeMetaValues(
+            String oldHazard,long oldExpiresAt,boolean oldNonNormal,
+            String explicitHazard,long explicitExpiresAt,
+            WeatherEngine.AlertMeta incoming){
+        String hazard=explicitHazard!=null
+                &&explicitHazard.trim().length()>0
+            ?explicitHazard.trim()
+            :(oldHazard!=null&&oldHazard.length()>0
+                ?oldHazard:(incoming==null?"":incoming.hazard));
+        long expiresAt=explicitExpiresAt>0?explicitExpiresAt
+            :(oldExpiresAt>0?oldExpiresAt
+                :(incoming==null?0:incoming.expiresAt));
+        boolean nonNormal=oldNonNormal
+            ||(incoming!=null&&incoming.nonNormal);
+        return new WeatherEngine.AlertMeta(hazard,
+            incoming==null?0:incoming.createdAt,expiresAt,nonNormal);
+    }
+    static boolean isNormalEntry(JSONObject a){
+        if(a==null||a.optBoolean("nonNormal",false)) return false;
+        String keys=entryKeys(a);
+        return WeatherEngine.isNormalWeather(
+            a.optString("title",""),a.optInt("sev",1),
+            a.optString("hazard",""),keys);
+    }
+    static WeatherEngine.AlertMeta metaFromEntry(JSONObject a){
+        String hz=a.optString("hazard","");
+        String keys=entryKeys(a);
+        if(hz.length()==0)
+            hz=WeatherEngine.hazardFromKeys(keys,
+                a.optInt("sev",1),a.optString("body",""));
+        boolean nn=a.optBoolean("nonNormal",false)
+            ||WeatherEngine.nonNormalKeys(keys)
+            ||"BMD warning".equals(WeatherEngine.plainTitle(a.optString("title","")));
+        return WeatherEngine.resolveMeta(
+            new WeatherEngine.AlertMeta(hz,
+                a.optLong("createdAt",0),
+                a.optLong("expiresAt",0),nn)
+                .explicit(a.optString("hazard",""),
+                    a.optLong("expiresAt",0)),
+            a.optString("title",""),a.optString("body",""),
+            a.optInt("sev",1),a.optLong("createdAt",0),
+            a.optString("alertId",""));
+    }
     // Screen-on catch-up only when data is stale and the last
     // catch-up was not just now (SCREEN_ON + USER_PRESENT pair
     // must count once).
@@ -457,16 +527,11 @@ public class PendingAlerts {
                 // normals may now be dropped+acked, never
                 // before this confirmation.
                 if (deliveredEntry!=null
-                        && WeatherEngine.isNormalWeather(
-                            deliveredEntry.optString("title",""),
-                            deliveredEntry.optInt("sev",1))) {
+                        && isNormalEntry(deliveredEntry)) {
                     JSONArray keep2=new JSONArray();
                     for (int i=0;i<keep.length();i++) {
                         JSONObject x=keep.optJSONObject(i);
-                        if (x!=null&&WeatherEngine
-                                .isNormalWeather(
-                                    x.optString("title",""),
-                                    x.optInt("sev",1))
+                        if (x!=null&&isNormalEntry(x)
                                 && x.optLong("createdAt",0)
                                     <= deliveredEntry
                                         .optLong("createdAt",0)) {
@@ -824,7 +889,24 @@ public class PendingAlerts {
                 if (alertId.length() == 0) continue;
                 int sev = PushReceiver.clampSev(a.optInt("sev", 1));
                 long createdAt = a.has("createdAt")?PushReceiver.normalizeTsMs(a.optLong("createdAt",0),now):0;
-                if (pendingExpired(createdAt, sev, now)) {
+                String rawFetchHazard=a.optString("hazard","");
+                String fetchHazard=rawFetchHazard;
+                if(fetchHazard.length()==0)
+                    fetchHazard=WeatherEngine.hazardFromKeys(
+                        entryKeys(a),sev,a.optString("body",""));
+                boolean fetchNonNormal=a.optBoolean(
+                        "nonNormal",false)
+                    ||WeatherEngine.nonNormalKeys(entryKeys(a))
+                    ||"BMD warning".equals(WeatherEngine.plainTitle(a.optString("title","")));
+                WeatherEngine.AlertMeta meta=new WeatherEngine.AlertMeta(
+                    fetchHazard,createdAt,
+                    a.optLong("expiresAt",0),fetchNonNormal)
+                    .explicit(rawFetchHazard,
+                        a.optLong("expiresAt",0));
+                meta=WeatherEngine.resolveMeta(meta,
+                    a.optString("title",""),a.optString("body",""),
+                    sev,createdAt,alertId);
+                if (meta.expiresAt<=now) {
                     ackAlertAsync(app, alertId); // drop stale
                     continue;
                 }
@@ -843,13 +925,13 @@ public class PendingAlerts {
                     ackAlertAsync(app, alertId);
                     continue;
                 }
-                EnqueueResult er = enqueueServerResult(app,
+                EnqueueResult er = enqueueServerResultMeta(app,
                         alertId, a.optString("key", "alert"),
                         a.optString("keys", ""),
                         a.optString("eventId", ""),
                         a.optString("title", "Instaweather"),
                         a.optString("body", ""), sev, createdAt,
-                        hold);
+                        hold,meta);
                 if (er == EnqueueResult.QUEUED) queued++;
                 else if (er == EnqueueResult.TERMINAL_RECORD_ACK) {
                     // Terminal dedupe (event/local/tray already
@@ -955,6 +1037,14 @@ public class PendingAlerts {
             String alertId, String key, String keys,
             String eventId, String title, String body, int sev,
             long createdAt, boolean hold) {
+        return enqueueServerResultMeta(app,alertId,key,keys,eventId,
+            title,body,sev,createdAt,hold,null);
+    }
+    static EnqueueResult enqueueServerResultMeta(Context app,
+            String alertId, String key, String keys,
+            String eventId, String title, String body, int sev,
+            long createdAt, boolean hold,
+            WeatherEngine.AlertMeta meta0) {
         synchronized (SHOW_LOCK) {
             try {
                 long now = System.currentTimeMillis();
@@ -962,7 +1052,24 @@ public class PendingAlerts {
                 createdAt=PushReceiver.normalizeTsMs(createdAt,now);
                 if(title!=null&&title.length()>120)title=title.substring(0,120);
                 if(body!=null&&body.length()>1000)body=body.substring(0,1000);
-                if (pendingExpired(createdAt, sev, now))
+                String explicitHazard=meta0!=null
+                    ?meta0.explicitHazard:"";
+                long explicitExpiresAt=meta0!=null
+                    ?meta0.explicitExpiresAt:0;
+                boolean enqueueNonNormal=(meta0!=null
+                        &&meta0.nonNormal)
+                    ||WeatherEngine.nonNormalKeys(keys)
+                    ||WeatherEngine.nonNormalKeys(key)
+                    ||"BMD warning".equals(WeatherEngine.plainTitle(title));
+                WeatherEngine.AlertMeta meta=
+                    WeatherEngine.resolveMeta(meta0!=null?meta0
+                        :new WeatherEngine.AlertMeta(
+                            WeatherEngine.hazardForKey(key,sev,body),
+                            createdAt,0,enqueueNonNormal)
+                            .explicit("",0),
+                        title,body,sev,createdAt,alertId);
+                meta.nonNormal=meta.nonNormal||enqueueNonNormal;
+                if (meta.expiresAt<=now)
                     return EnqueueResult.TERMINAL_ACK_ONLY;
                 SharedPreferences pr = prefs(app);
                 if (alertId != null && alertId.length() > 0
@@ -996,8 +1103,7 @@ public class PendingAlerts {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject a = arr.optJSONObject(i);
                     if (a == null) continue;
-                    if (pendingExpired(a.optLong("createdAt", 0),
-                            a.optInt("sev", 1), now)) continue;
+                    if (pendingExpiredEntry(a,now)) continue;
                     if (alertId != null && alertId.length() > 0
                             && alertId.equals(
                                 a.optString("alertId", ""))) {
@@ -1023,13 +1129,21 @@ public class PendingAlerts {
                             a.put("title", title);
                         if (body != null && body.length() > 0)
                             a.put("body", body);
+                        WeatherEngine.AlertMeta merged=
+                            mergeMetaValues(
+                                a.optString("hazard",""),
+                                a.optLong("expiresAt",0),
+                                a.optBoolean("nonNormal",false),
+                                explicitHazard,explicitExpiresAt,
+                                meta);
+                        a.put("hazard",merged.hazard);
+                        a.put("expiresAt",merged.expiresAt);
+                        a.put("nonNormal",merged.nonNormal);
                         keep.put(a);
                         // keep remaining non-expired entries
                         for (int j = i + 1; j < arr.length(); j++) {
                             JSONObject x = arr.optJSONObject(j);
-                            if (x != null && !pendingExpired(
-                                    x.optLong("createdAt", 0),
-                                    x.optInt("sev", 1), now))
+                            if (x != null && !pendingExpiredEntry(x,now))
                                 keep.put(x);
                         }
                         pr.edit().putString("localPending",
@@ -1050,6 +1164,9 @@ public class PendingAlerts {
                     ? (alertId.hashCode() & Integer.MAX_VALUE) % 90000
                     : 1098));
                 a.put("createdAt", createdAt);
+                a.put("hazard",meta.hazard);
+                a.put("expiresAt",meta.expiresAt);
+                a.put("nonNormal",meta.nonNormal);
                 a.put("queuedAt", now);
                 a.put("hold", hold && sev < 3);
                 // Severity-aware cap: sev3 evicts sev1/2, never
@@ -1247,11 +1364,10 @@ public class PendingAlerts {
                     long createdAt = a.optLong("createdAt", 0);
                     long queuedAt = a.optLong("queuedAt",
                         createdAt);
-                    if (pendingExpired(createdAt, sev, now)) {
+                    if (pendingExpiredEntry(a,now)) {
                         String id = a.optString("alertId", "");
                         if (id.length() > 0) ackAlertAsync(app, id);
-                        if (WeatherEngine.isNormalWeather(
-                                a.optString("title", ""), sev))
+                        if (isNormalEntry(a))
                             newestExpiredNormal = Math.max(
                                 newestExpiredNormal, createdAt);
                         continue;
@@ -1319,14 +1435,10 @@ public class PendingAlerts {
                 java.util.List<JSONObject> allNormals=
                     new java.util.ArrayList<>();
                 for (JSONObject a : claim)
-                    if (WeatherEngine.isNormalWeather(
-                            a.optString("title",""),
-                            a.optInt("sev",1))) allNormals.add(a);
+                    if (isNormalEntry(a)) allNormals.add(a);
                 for (int i=0;i<keep.length();i++) {
                     JSONObject a=keep.optJSONObject(i);
-                    if (a!=null&&WeatherEngine.isNormalWeather(
-                            a.optString("title",""),
-                            a.optInt("sev",1))) allNormals.add(a);
+                    if (a!=null&&isNormalEntry(a)) allNormals.add(a);
                 }
                 for (JSONObject a : allNormals) {
                     if (latestNormal==null
@@ -1366,10 +1478,7 @@ public class PendingAlerts {
                         new java.util.ArrayList<>();
                     for (JSONObject a : claim)
                         if (a!=latestNormal
-                                && WeatherEngine
-                                    .isNormalWeather(
-                                        a.optString("title",""),
-                                        a.optInt("sev",1)))
+                                && isNormalEntry(a))
                             wait.add(a);
                     claim.removeAll(wait);
                     for (JSONObject a : wait) keep.put(a);
@@ -1389,14 +1498,8 @@ public class PendingAlerts {
                     public int compare(JSONObject x, JSONObject y) {
                         int d=y.optInt("sev",1)-x.optInt("sev",1);
                         if (d!=0) return d;
-                        boolean xn=WeatherEngine
-                            .isNormalWeather(
-                                x.optString("title",""),
-                                x.optInt("sev",1));
-                        boolean yn=WeatherEngine
-                            .isNormalWeather(
-                                y.optString("title",""),
-                                y.optInt("sev",1));
+                        boolean xn=isNormalEntry(x);
+                        boolean yn=isNormalEntry(y);
                         if (xn&&yn) {
                             long t=y.optLong("createdAt",0)
                                 -x.optLong("createdAt",0);
@@ -1432,8 +1535,7 @@ public class PendingAlerts {
             try {
                 int sev=a.optInt("sev",1);
                 String alertId=a.optString("alertId","");
-                boolean normal=WeatherEngine.isNormalWeather(
-                    a.optString("title",""),sev);
+                boolean normal=isNormalEntry(a);
                 if (normal&&normalDelivered) {
                     // Latest confirmed: collapsed elder may
                     // now be removed+acked.
@@ -1511,11 +1613,11 @@ public class PendingAlerts {
                         ?a.optLong("createdAt",0)
                         :a.optLong("queuedAt",
                             a.optLong("createdAt",0));
-                    delivered=WeatherEngine.notifyAlertSev(
+                    delivered=WeatherEngine.notifyAlertSevMeta(
                         app,a.optString("title","Instaweather"),
                         a.optString("body",""),
                         a.optInt("nid",1098),sev,alertId,null,
-                        null,eventTs);
+                        null,eventTs,metaFromEntry(a));
                 } catch (Exception ignored) {
                     delivered=false;
                 }
@@ -1652,6 +1754,11 @@ public class PendingAlerts {
     // caller must not burn dedupe for a lost alert.
     static boolean storeLocal(Context ctx, String title, String body,
             int sev, int nid, boolean hold, String localKeys) {
+        return storeLocalMeta(ctx,title,body,sev,nid,hold,localKeys,null);
+    }
+    static boolean storeLocalMeta(Context ctx, String title, String body,
+            int sev, int nid, boolean hold, String localKeys,
+            WeatherEngine.AlertMeta meta0) {
         synchronized (SHOW_LOCK) {
             try {
                 SharedPreferences pr = prefs(ctx);
@@ -1666,9 +1773,7 @@ public class PendingAlerts {
                     long now0=System.currentTimeMillis();
                     for(int i=0;i<arr.length();i++){
                         JSONObject q=arr.optJSONObject(i);
-                        if(q!=null&&!pendingExpired(
-                                q.optLong("createdAt",0),
-                                q.optInt("sev",1),now0))
+                        if(q!=null&&!pendingExpiredEntry(q,now0))
                             alive.put(q);
                     }
                     arr=alive;
@@ -1695,6 +1800,18 @@ public class PendingAlerts {
                         if(!hold||sev>=3) q.put("hold",false);
                         if(localKeys!=null&&localKeys.length()>0)
                             q.put("localKeys",localKeys);
+                        if(meta0!=null){
+                            WeatherEngine.AlertMeta merged=
+                                mergeMetaValues(
+                                    q.optString("hazard",""),
+                                    q.optLong("expiresAt",0),
+                                    q.optBoolean("nonNormal",false),
+                                    meta0.explicitHazard,
+                                    meta0.explicitExpiresAt,meta0);
+                            q.put("hazard",merged.hazard);
+                            q.put("expiresAt",merged.expiresAt);
+                            q.put("nonNormal",merged.nonNormal);
+                        }
                         pr.edit().putString("localPending",
                             arr.toString()).commit();
                         return true;
@@ -1704,7 +1821,16 @@ public class PendingAlerts {
                 a.put("title", title); a.put("body", body);
                 a.put("sev", sev); a.put("nid", nid);
                 long now = System.currentTimeMillis();
-                a.put("createdAt", now); a.put("queuedAt", now);
+                WeatherEngine.AlertMeta meta=
+                    WeatherEngine.resolveMeta(meta0,title,body,sev,
+                        meta0!=null&&meta0.createdAt>0
+                            ?meta0.createdAt:now,null);
+                if(meta.expiresAt<=now) return false;
+                a.put("createdAt", meta.createdAt);
+                a.put("hazard",meta.hazard);
+                a.put("expiresAt",meta.expiresAt);
+                a.put("nonNormal",meta.nonNormal);
+                a.put("queuedAt", now);
                 a.put("hold", hold&&sev<3);
                 if(localKeys!=null&&localKeys.length()>0)
                     a.put("localKeys",localKeys);

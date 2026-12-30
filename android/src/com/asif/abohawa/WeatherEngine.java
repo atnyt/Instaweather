@@ -21,6 +21,7 @@ public class WeatherEngine {
     // host queue bypass. Old sounding channels stay as fallback.
     public static final String DIRECT_CHANNEL="weather_alerts_direct_v1";
     public static final String EMERGENCY_DIRECT_CHANNEL="emergency_direct_v1";
+    public static final String RETENTION_DEFAULT_CHANNEL="instaweather_retention_default_test";
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
     // Single shared condition naming table: long (alerts/UI
@@ -1422,8 +1423,276 @@ public class WeatherEngine {
         if(t.startsWith(RED_DOT.trim())) t=t.substring(RED_DOT.trim().length()).trim();
         return t;
     }
+
+    // Step 1 typed alert identity. Hazard drives title/icon/
+    // action/expiry; severity only drives sound/channel.
+    static class AlertMeta{
+        String hazard; long createdAt; long expiresAt;
+        boolean nonNormal;
+        // Raw source values for strict pending merge. Fallback
+        // hazard/expiry in hazard/expiresAt must not replace an
+        // older explicit value.
+        String explicitHazard=""; long explicitExpiresAt=0;
+        AlertMeta(String h,long c,long e){
+            hazard=h;createdAt=c;expiresAt=e;
+            explicitHazard=h==null?"":h;explicitExpiresAt=e;
+        }
+        AlertMeta(String h,long c,long e,boolean nn){
+            hazard=h;createdAt=c;expiresAt=e;nonNormal=nn;
+            explicitHazard=h==null?"":h;explicitExpiresAt=e;
+        }
+        AlertMeta explicit(String h,long e){
+            explicitHazard=h==null?"":h;explicitExpiresAt=e;
+            return this;
+        }
+    }
+    static boolean nonNormalKeys(String keysCsv){
+        if(keysCsv==null) return false;
+        for(String part:keysCsv.toLowerCase(Locale.US).split("[,+]")){
+            String k=part.trim();
+            int colon=k.indexOf(':');
+            if(colon>0) k=k.substring(0,colon);
+            if(k.equals("bmd_cap")||k.startsWith("route_"))
+                return true;
+        }
+        return false;
+    }
+    static String hazardForKey(String key,int sev,String text){
+        String k=key==null?"":key.toLowerCase(Locale.US);
+        String t=text==null?"":text.toLowerCase(Locale.US);
+        if(k.equals("lightning")) return "lightning";
+        if(k.equals("thunder")||k.equals("dual_thunder"))
+            return sev>=3?"thunderstorm_now":"thunderstorm_coming";
+        if(k.equals("rain_start")||k.equals("dual_rain_start"))
+            return "rain_coming";
+        if(k.equals("rain_now")) return "rain_started";
+        if(k.equals("rain_stop")) return "rain_stopped";
+        if(k.equals("heavy_rain")||k.equals("dual_heavy_rain"))
+            return "heavy_rain";
+        if(k.equals("temp_change"))
+            return t.contains("risen")||t.contains("rising")
+                ?"temp_rising":"temp_falling";
+        if(k.equals("temp_swing"))
+            return t.contains("rise")||t.contains("rising")
+                ?"temp_rising_forecast":"temp_falling_forecast";
+        if(k.equals("heat")) return "extreme_heat";
+        if(k.equals("wind")) return "strong_wind";
+        if(k.equals("fog")) return "fog_now";
+        if(k.equals("fog_taf")) return "fog_forecast";
+        if(k.equals("aqi")) return "bad_air";
+        if(k.equals("route_departure")||k.equals("route_emergency")){
+            return hazardFromText("",text);
+        }
+        if(k.equals("bmd_cap")) return "bmd_warning";
+        if(k.equals("source_down")) return "source_problem";
+        if(k.equals("source_ok")) return "source_back";
+        if(k.equals("calendar_reminder")) return "reminder";
+        if(k.equals("calendar_holiday")) return "holiday";
+        if(k.contains("test")) return "test";
+        return "";
+    }
+
+    static String hazardFromKeys(String keysCsv,int sev,String text){
+        if(keysCsv==null||keysCsv.trim().length()==0) return "";
+        String best=""; int bestUrgency=99;
+        for(String part:keysCsv.split("[,+]")){
+            String hz=hazardForKey(part.trim(),sev,text);
+            int urg=hazardUrgency(hz);
+            if(hz.length()>0&&urg<bestUrgency){
+                best=hz; bestUrgency=urg;
+            }
+        }
+        return best;
+    }
+    static boolean hasWord(String t,String regex){
+        return java.util.regex.Pattern.compile(
+            "\\b(?:"+regex+")\\b").matcher(t).find();
+    }
+    static String hazardFromText(String title,String body){
+        String t=((title==null?"":title)+" "+(body==null?"":body))
+            .toLowerCase(Locale.US);
+        if(t.contains("new moon")) return "new_moon";
+        if(t.contains("full moon")) return "full_moon";
+        if(t.contains("lightning")) return "lightning";
+        if(t.contains("heavy rain")) return "heavy_rain";
+        if(t.contains("rain has stopped")||t.contains("rain stopped"))
+            return "rain_stopped";
+        if(t.contains("rain has started")||t.contains("rain started"))
+            return "rain_started";
+        if(t.contains("rain is coming")||t.contains("rain coming"))
+            return "rain_coming";
+        if(t.contains("thunderstorm may")||t.contains("thunderstorm coming"))
+            return "thunderstorm_coming";
+        if(t.contains("thunderstorm"))
+            return "thunderstorm_now";
+        if(t.contains("dense fog is forecast")||t.contains("fog forecast"))
+            return "fog_forecast";
+        if(t.contains("fog")) return "fog_now";
+        if(t.contains("air is hazardous")||t.contains("air is very unhealthy")
+                ||t.contains("air quality")||t.contains("bad air")
+                ||t.contains("poor air")) return "bad_air";
+        if(t.contains("extreme heat")||t.contains("heat suddenly")
+                ||t.contains("heat wave")||t.contains("heatwave"))
+            return "extreme_heat";
+        if(t.contains("strong wind")||t.contains("stormy wind")
+                ||hasWord(t,"wind|winds")) return "strong_wind";
+        if(t.contains("temperature suddenly risen")
+                ||t.contains("temperature rising")) return "temp_rising";
+        if(t.contains("temperature will suddenly rise"))
+            return "temp_rising_forecast";
+        if(t.contains("temperature will suddenly drop"))
+            return "temp_falling_forecast";
+        if(t.contains("temperature")||hasWord(t,"cold"))
+            return "temp_falling";
+        if(t.contains("bmd warning")) return "bmd_warning";
+        if(t.contains("source problem")||t.contains("server problem"))
+            return "source_problem";
+        if(t.contains("source back")||t.contains("server back"))
+            return "source_back";
+        if(t.contains("govt holiday")||t.contains("holiday"))
+            return "holiday";
+        if(t.contains("update available")) return "update";
+        if(t.contains("reminder")||t.contains("calendar"))
+            return "reminder";
+        if(hasWord(t,"test|tests|testing")) return "test";
+        if(hasWord(t,"rain|rainfall")) return "rain_coming";
+        return "";
+    }
+    static long hazardExpiryMs(String hazard,int sev){
+        String h=hazard==null?"":hazard;
+        if(h.equals("lightning")) return 20*60*1000L;
+        if(h.equals("thunderstorm_now")) return 45*60*1000L;
+        if(h.equals("heavy_rain")||h.equals("rain_started"))
+            return 60*60*1000L;
+        if(h.equals("rain_stopped")||h.equals("source_back")
+                ||h.equals("test")) return 30*60*1000L;
+        if(h.equals("thunderstorm_coming")||h.equals("rain_coming")
+                ||h.equals("fog_now")||h.equals("fog_forecast"))
+            return 2*3600*1000L;
+        if(h.equals("strong_wind")||h.equals("temp_falling")
+                ||h.equals("temp_rising")) return 90*60*1000L;
+        if(h.equals("extreme_heat")||h.equals("bad_air")
+                ||h.equals("source_problem")
+                ||h.equals("temp_falling_forecast")
+                ||h.equals("temp_rising_forecast"))
+            return 3*3600*1000L;
+        if(h.equals("full_moon")||h.equals("new_moon"))
+            return 6*3600*1000L;
+        if(h.equals("update")) return 24*3600*1000L;
+        if(h.equals("reminder")) return 60*60*1000L;
+        return (sev>=3?6:sev==2?3:1)*3600*1000L;
+    }
+    static long holidayExpiryAt(long createdAt){
+        try{
+            Calendar c=Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("Asia/Dhaka"));
+            c.setTimeInMillis(createdAt);
+            c.set(Calendar.HOUR_OF_DAY,23);
+            c.set(Calendar.MINUTE,59);
+            c.set(Calendar.SECOND,59);
+            c.set(Calendar.MILLISECOND,999);
+            return c.getTimeInMillis();
+        }catch(Exception e){return createdAt+12*3600*1000L;}
+    }
+    static AlertMeta resolveMeta(AlertMeta meta,String title,
+            String body,int sev,long eventTs,String canonicalId){
+        long now=System.currentTimeMillis();
+        long created=meta!=null&&meta.createdAt>0?meta.createdAt
+            :(eventTs>0?eventTs:now);
+        if(created>now+5*60*1000L) created=now;
+        String hazard=meta!=null&&meta.hazard!=null
+            ?meta.hazard.trim().toLowerCase(Locale.US):"";
+        if(hazard.length()==0&&canonicalId!=null){
+            if(canonicalId.startsWith("calendar:")) hazard="reminder";
+            else if(canonicalId.startsWith("moon:1")) hazard="full_moon";
+            else if(canonicalId.startsWith("moon:2")) hazard="new_moon";
+            else if(canonicalId.startsWith("control:"))
+                hazard=hazardFromText(title,body);
+        }
+        if(hazard.length()==0) hazard=hazardFromText(title,body);
+        long expires=meta!=null?meta.expiresAt:0;
+        if(expires<=0){
+            expires="holiday".equals(hazard)
+                ?holidayExpiryAt(created)
+                :created+hazardExpiryMs(hazard,sev);
+        }
+        boolean nonNormal=(meta!=null&&meta.nonNormal)
+            ||"BMD warning".equals(plainTitle(title))
+            ||"bmd_warning".equals(hazard);
+        return new AlertMeta(hazard,created,expires,nonNormal)
+            .explicit(meta==null?"":meta.explicitHazard,
+                meta==null?0:meta.explicitExpiresAt);
+    }
+    static String titleForHazard(String hazard,String fallback){
+        String h=hazard==null?"":hazard;
+        if(h.equals("lightning")) return "Lightning nearby";
+        if(h.equals("thunderstorm_now")) return "Thunderstorm now";
+        if(h.equals("thunderstorm_coming")) return "Thunderstorm coming";
+        if(h.equals("heavy_rain")) return "Heavy rain";
+        if(h.equals("rain_started")) return "Rain started";
+        if(h.equals("rain_coming")) return "Rain coming";
+        if(h.equals("rain_stopped")) return "Rain stopped";
+        if(h.equals("fog_now")||h.equals("fog_forecast"))
+            return "Dense fog";
+        if(h.equals("strong_wind")) return "Strong wind";
+        if(h.equals("extreme_heat")) return "Extreme heat";
+        if(h.equals("bad_air")) return "Bad air";
+        if(h.equals("temp_falling")||h.equals("temp_falling_forecast"))
+            return "Temperature falling";
+        if(h.equals("temp_rising")||h.equals("temp_rising_forecast"))
+            return "Temperature rising";
+        if(h.equals("bmd_warning")) return "BMD warning";
+        if(h.equals("source_problem")) return "Weather source problem";
+        if(h.equals("source_back")) return "Weather source back";
+        if(h.equals("full_moon")) return "Full Moon tonight";
+        if(h.equals("new_moon")) return "New Moon tonight";
+        if(h.equals("update")) return "Instaweather update available";
+        if(h.equals("holiday")) return fallback!=null
+            &&fallback.length()>0?fallback:"Govt holiday";
+        return fallback;
+    }
+    static boolean isNormalHazard(String hazard){
+        String h=hazard==null?"":hazard;
+        return h.equals("thunderstorm_coming")||h.equals("rain_coming")
+            ||h.equals("rain_started")||h.equals("rain_stopped")
+            ||h.equals("fog_now")||h.equals("fog_forecast")
+            ||h.equals("strong_wind")||h.equals("extreme_heat")
+            ||h.equals("bad_air")||h.startsWith("temp_")
+            ||h.equals("dual_place");
+    }
+    static String stripDuplicateAdvice(String body,String hazard){
+        String b=body==null?"":body;
+        String[] drop={
+            " Take an umbrella."," Roads may flood, move carefully.",
+            " Drink water, avoid the sun."," Be careful on the road.",
+            " Stay indoors if you can."," Wear a mask outside.",
+            " A mask is a good idea outside.",
+            " Stay indoors, away from open fields, trees and water.",
+            " If you are outside, go to a safe place."};
+        for(String d:drop) b=b.replace(d,"");
+        return b.trim();
+    }
     static boolean isNormalWeather(String title,int sev){
-        return sev<3&&"Weather suddenly changed".equals(plainTitle(title));
+        if(sev>=3) return false;
+        String t=plainTitle(title);
+        if("BMD warning".equals(t)) return false;
+        return "Weather suddenly changed".equals(t)
+            ||isNormalHazard(hazardFromText(t,""));
+    }
+    static boolean isNormalWeather(String title,int sev,String hazard){
+        return isNormalWeather(title,sev,hazard,false);
+    }
+    static boolean isNormalWeather(String title,int sev,
+            String hazard,boolean nonNormal){
+        if(sev>=3||nonNormal||"bmd_warning".equals(hazard))
+            return false;
+        return isNormalHazard(hazard)
+            ||isNormalWeather(title,sev);
+    }
+    static boolean isNormalWeather(String title,int sev,
+            String hazard,String keysCsv){
+        return isNormalWeather(title,sev,hazard,
+            nonNormalKeys(keysCsv));
     }
     static boolean isEmergencyNotif(String title,int sev){
         String t=plainTitle(title);
@@ -1437,9 +1706,195 @@ public class WeatherEngine {
         String t=plainTitle(title);
         return RED_DOT+(t.length()>0?t:"Emergency");
     }
+    static void applySyntheticDeleteProbe(Context ctx,
+            Notification.Builder b,String canonicalId,int id,
+            String title,long nowMs){
+        if(canonicalId==null||!canonicalId.startsWith(
+                "control:synthetic-weather:")) return;
+        Intent di=new Intent(ctx,AlarmReceiver.class);
+        di.setAction("com.asif.abohawa.RETENTION_DELETE");
+        di.setData(Uri.parse("abohawa://delete/"
+            +Uri.encode(canonicalId)));
+        di.putExtra("retention_tag",canonicalId);
+        di.putExtra("retention_id",id);
+        di.putExtra("retention_title",title);
+        di.putExtra("retention_at",nowMs);
+        b.setDeleteIntent(PendingIntent.getBroadcast(ctx,
+            id+90000,di,PendingIntent.FLAG_UPDATE_CURRENT
+            |PendingIntent.FLAG_IMMUTABLE));
+    }
     // Cancel every older normal-weather notification still in
     // the tray (own posts + server tray copies), so only the
     // latest normal weather change remains visible.
+
+    private static final java.util.concurrent.ScheduledExecutorService
+        RETENTION_WD=java.util.concurrent.Executors
+        .newSingleThreadScheduledExecutor(
+        new java.util.concurrent.ThreadFactory(){
+            public Thread newThread(Runnable r){
+                Thread t=new Thread(r,"iw-retention-wd");
+                t.setDaemon(true); return t;
+            }});
+    private static final java.util.concurrent.atomic.AtomicLong
+        RETENTION_SEQ=new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.Map<String,Long>
+        RETENTION_SLOT_GEN=new java.util.LinkedHashMap<String,Long>(
+        64,0.75f,true){
+            protected boolean removeEldestEntry(
+                    java.util.Map.Entry<String,Long> e){
+                return size()>128;
+            }};
+    private static String retentionSlotKey(String tag,int id){
+        return (tag==null?"<null>":"T:"+tag)+"#"+id;
+    }
+    public static void invalidateRetentionSlot(String tag,int id){
+        synchronized(WeatherEngine.class){
+            RETENTION_SLOT_GEN.remove(retentionSlotKey(tag,id));
+        }
+    }
+    static int retentionLastReason(Context ctx,String tag){
+        try{
+            String rs=p(ctx).getString("retentionReasons","");
+            int reason=-1;
+            for(String rec:rs.split(";")){
+                String[] f=rec.split("\\|");
+                if(f.length==5&&f[0].equals(tag))
+                    reason=Integer.parseInt(f[2]);
+            }
+            return reason;
+        }catch(Exception e){ return -1; }
+    }
+    static boolean shouldRetentionRepost(boolean gone500,
+            boolean present,boolean alreadyReposted,
+            boolean expired,boolean supersededOrCancelled,
+            boolean stopped,boolean notificationsEnabled){
+        return gone500&&!present&&!alreadyReposted&&!expired
+            &&!supersededOrCancelled&&!stopped
+            &&notificationsEnabled;
+    }
+    private static boolean activeNotifPresent(
+            NotificationManager nm,String tag,int id){
+        if(nm==null||Build.VERSION.SDK_INT<23) return true;
+        android.service.notification.StatusBarNotification[] act=
+            nm.getActiveNotifications();
+        if(act==null) return true;
+        for(android.service.notification.StatusBarNotification sbn:act){
+            if(sbn==null||sbn.getId()!=id) continue;
+            String st=sbn.getTag();
+            if(tag==null?st==null:tag.equals(st)) return true;
+        }
+        return false;
+    }
+    private static void scheduleRetentionWatchdog(Context ctx,
+            final Notification.Builder silentBuilder,
+            final String tag,final int id,final long expiresAt,
+            final long postedAt,final long eventTs,final int sev,
+            final boolean testAlert){
+        if(silentBuilder==null||Build.VERSION.SDK_INT<23) return;
+        if(expiresAt<=postedAt) return;
+        final Context app=ctx.getApplicationContext();
+        final String slot=retentionSlotKey(tag,id);
+        final long gen;
+        synchronized(WeatherEngine.class){
+            gen=RETENTION_SEQ.incrementAndGet();
+            RETENTION_SLOT_GEN.put(slot,gen);
+        }
+        final java.util.concurrent.atomic.AtomicBoolean gone500=
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicInteger reposted=
+            new java.util.concurrent.atomic.AtomicInteger(0);
+        long[] delays=new long[]{500L,2000L,4000L,10000L};
+        final String[] labels=new String[]{"500ms","2s","4s","10s"};
+        for(int i=0;i<delays.length;i++){
+            final String label=labels[i];
+            final boolean isLast=(i==delays.length-1);
+            RETENTION_WD.schedule(new Runnable(){
+                public void run(){
+                    synchronized(WeatherEngine.class){
+                    try{
+                        Long cur=RETENTION_SLOT_GEN.get(slot);
+                        if(cur==null||cur.longValue()!=gen){
+                            android.util.Log.i("InstaweatherRetention",
+                                "wd "+label
+                                +" SKIP_SUPERSEDED_OR_CANCELLED tag="
+                                +tag+" id="+id);
+                            return;
+                        }
+                        long now=System.currentTimeMillis();
+                        boolean expired=expiresAt<=now;
+                        boolean stopped=!testAlert
+                            &&DirectSound.suppressedByStopPure(
+                            sev,eventTs,
+                            EmergencyCoordinator.stopAt(app));
+                        NotificationManager nm=(NotificationManager)
+                            app.getSystemService(
+                            Context.NOTIFICATION_SERVICE);
+                        boolean enabled=nm!=null
+                            &&(Build.VERSION.SDK_INT<24
+                            ||nm.areNotificationsEnabled());
+                        boolean present=activeNotifPresent(nm,tag,id);
+                        String wdStatus="wd "+label+"="
+                            +(present?"PRESENT":"GONE")
+                            +" reposted="+reposted.get()
+                            +" tag="+tag+" id="+id;
+                        p(app).edit().putString(
+                            "retentionWdStatus",wdStatus).commit();
+                        android.util.Log.i("InstaweatherRetention",
+                            wdStatus);
+                        if(present&&isLast){
+                            RETENTION_SLOT_GEN.remove(slot);
+                            return;
+                        }
+                        if(!present&&label.equals("500ms"))
+                            gone500.set(true);
+                        if(!shouldRetentionRepost(gone500.get(),
+                                present,reposted.get()>=3,expired,
+                                false,stopped,enabled)){
+                            if(isLast) RETENTION_SLOT_GEN.remove(slot);
+                            return;
+                        }
+                        // User swipe/click (reason 1/2/3) must
+                        // never bounce back; only group-cancel
+                        // 12/13 or unknown early loss reposts.
+                        int lastReason=retentionLastReason(app,tag);
+                        if(lastReason==1||lastReason==2
+                                ||lastReason==3){
+                            RETENTION_SLOT_GEN.remove(slot);
+                            return;
+                        }
+                        int attempt=reposted.incrementAndGet();
+                        {
+                            if(Build.VERSION.SDK_INT>=26)
+                                silentBuilder.setTimeoutAfter(
+                                    expiresAt-now);
+                            silentBuilder.setOngoing(false)
+                                .setAutoCancel(true)
+                                .setOnlyAlertOnce(true);
+                            Notification repost=silentBuilder.build();
+                            if(tag!=null&&tag.length()>0){
+                                PushReceiver.recordOwnNotif(app,tag,id);
+                                nm.notify(tag,id,repost);
+                            }else nm.notify(id,repost);
+                            String rep="wd "+label
+                                +"=GONE reposted="+attempt+" default at="
+                                +(now-postedAt)+"ms tag="+tag
+                                +" id="+id;
+                            p(app).edit().putString(
+                                "retentionWdStatus",rep).commit();
+                            android.util.Log.i(
+                                "InstaweatherRetention",rep);
+                        }
+                    }catch(Throwable t){
+                        android.util.Log.e("InstaweatherRetention",
+                            "wd "+label+"=ERROR "
+                            +t.getClass().getSimpleName()
+                            +" tag="+tag+" id="+id);
+                    }
+                    }
+                }
+            },delays[i],java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+    }
     static void cancelOlderNormalWeather(Context ctx,
             NotificationManager nm,String keepTag,int keepId){
         try{
@@ -1449,6 +1904,9 @@ public class WeatherEngine {
             if(act==null) return;
             for(android.service.notification.StatusBarNotification sbn:act){
                 if(sbn==null||sbn.getNotification()==null) continue;
+                String sbnTag=sbn.getTag();
+                if(sbnTag!=null&&sbnTag.startsWith("control:"))
+                    continue;
                 // v4.92 untagged keep must not cancel itself
                 if(sbn.getId()==keepId&&((keepTag==null
                         &&sbn.getTag()==null)||(keepTag!=null
@@ -1460,8 +1918,18 @@ public class WeatherEngine {
                 // never be cancelled as "older normal weather".
                 int sev=sbn.getNotification().extras.getInt("sev",-1);
                 if(sev<0) sev=isEmergencyNotif(t==null?"":t.toString(),1)?3:1;
-                if(t!=null&&isNormalWeather(t.toString(),sev))
+                String hz=sbn.getNotification().extras
+                    .getString("hazard","");
+                boolean nn=sbn.getNotification().extras
+                    .getBoolean("nonNormal",false);
+                if(isNormalWeather(t==null?"":t.toString(),sev,hz,nn)){
+                    android.util.Log.i("InstaweatherRetention",
+                        "cancelOlder tag="+sbn.getTag()
+                        +" id="+sbn.getId()+" sev="+sev
+                        +" hz="+hz+" nn="+nn+" title="+t);
                     nm.cancel(sbn.getTag(),sbn.getId());
+                    invalidateRetentionSlot(sbn.getTag(),sbn.getId());
+                }
             }
         }catch(Exception ignored){}
     }
@@ -1510,6 +1978,18 @@ public class WeatherEngine {
         if(r!=null) try{ r.run(); }catch(Exception ignored){}
     }
     public static boolean notifyAlertSev(final Context ctx,final String title,final String body,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final Runnable onFailed,final long eventTs0){
+        return notifyAlertSevMeta(ctx,title,body,id,sev,canonicalId,
+            onDelivered,onFailed,eventTs0,null);
+    }
+    public static boolean notifyAlertSevMeta(final Context ctx,final String title0,final String body0,final int id,final int sev,final String canonicalId,final Runnable onDelivered,final Runnable onFailed,final long eventTs0,final AlertMeta meta0){
+        final AlertMeta meta=resolveMeta(meta0,title0,body0,sev,
+            eventTs0,canonicalId);
+        String hazardTitle=titleForHazard(meta.hazard,title0);
+        final String title=title0!=null
+                &&(title0.equals("BMD warning")
+                ||title0.endsWith(": "+hazardTitle))
+            ?title0:hazardTitle;
+        final String body=stripDuplicateAdvice(body0,meta.hazard);
         // eventTs=0 means "requested now": stamp the ENTRY
         // instant, so a call queued (main-thread hop, lock
         // wait) before an Emergency Stop is suppressed by
@@ -1526,13 +2006,13 @@ public class WeatherEngine {
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
             final Context app=ctx.getApplicationContext();
             new Thread(new Runnable(){public void run(){
-                boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId,eventTs);
+                boolean ok=notifyAlertSevInner(app,title,body,id,sev,canonicalId,eventTs,meta);
                 settleNotify(app,title,body,canonicalId,ok,
                     onDelivered,onFailed,true);
             }}).start();
             return false;
         }
-        boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs);
+        boolean ok=notifyAlertSevInner(ctx,title,body,id,sev,canonicalId,eventTs,meta);
         settleNotify(ctx.getApplicationContext(),title,body,
             canonicalId,ok,onDelivered,onFailed,false);
         // Deferred = posted but NOT yet heard: return false
@@ -1600,78 +2080,146 @@ public class WeatherEngine {
         }else runQuiet(onFailed);
     }
 
-    // Notification large icon by hazard title. Fail-safe.
+    // Notification large icon by typed hazard. Fail-safe.
     static void applyLargeIcon(Context ctx,
             Notification.Builder b,String title,int sev){
+        applyLargeIconHazard(ctx,b,
+            hazardFromText(title,""),sev,"",title,"");
+    }
+    static void applyLargeIconHazard(Context ctx,
+            Notification.Builder b,String hazard,int sev,
+            String body,String displayTitle,String dispBody){
         try{
-            String t=title==null?"":title.toLowerCase(Locale.US);
+            String h=hazard==null?"":hazard;
+            if(h.equals("bmd_warning"))
+                h=hazardFromText("",body);
             int res=0;
-            if(sev>=3&&(t.contains("thunder")||t.contains("lightning")
-                    ||t.contains("storm")))
+            if(h.equals("thunderstorm_now")&&sev>=3)
                 res=R.drawable.ic_notif_emerg_thunder;
-            else if(t.contains("lightning"))
+            else if(h.equals("lightning"))
                 res=R.drawable.ic_notif_lightning;
-            else if(t.contains("thunder")||t.contains("storm"))
+            else if(h.equals("thunderstorm_now")
+                    ||h.equals("thunderstorm_coming"))
                 res=R.drawable.ic_notif_thunderstorm;
-            else if(t.contains("heavy rain"))
+            else if(h.equals("heavy_rain"))
                 res=R.drawable.ic_notif_heavy_rain;
-            else if(t.contains("fog"))
+            else if(h.equals("fog_now")||h.equals("fog_forecast"))
                 res=R.drawable.ic_notif_dense_fog;
-            else if(t.contains("wind"))
+            else if(h.equals("strong_wind"))
                 res=R.drawable.ic_notif_strong_wind;
-            else if(t.contains("heat")||t.contains("hot"))
+            else if(h.equals("extreme_heat"))
                 res=R.drawable.ic_notif_extreme_heat;
-            else if(t.contains("bad air")||t.contains("poor air"))
+            else if(h.equals("bad_air"))
                 res=R.drawable.ic_notif_bad_air;
-            else if(t.contains("rain stopped")
-                    ||t.contains("rain has stopped"))
+            else if(h.equals("rain_stopped"))
                 res=R.drawable.ic_notif_rain_stopped;
-            else if(t.contains("rain"))
+            else if(h.equals("rain_coming")||h.equals("rain_started"))
                 res=R.drawable.ic_notif_rain_coming;
-            else if(t.contains("temperature")
-                    ||t.contains("falling")||t.contains("cold"))
+            else if(h.equals("temp_falling")
+                    ||h.equals("temp_falling_forecast"))
                 res=R.drawable.ic_notif_temp_falling;
-            else if(t.contains("moon"))
+            else if(h.equals("full_moon"))
                 res=R.drawable.ic_notif_full_moon;
-            else if(t.contains("reminder")
-                    ||t.contains("calendar"))
+            else if(h.equals("new_moon"))
+                res=R.drawable.ic_notif_new_moon;
+            else if(h.equals("reminder")||h.equals("holiday"))
                 res=R.drawable.ic_notif_reminder;
-            else if(t.contains("update"))
+            else if(h.equals("update"))
                 res=R.drawable.ic_notif_update;
             if(res!=0){
                 android.graphics.Bitmap bmp=
                     android.graphics.BitmapFactory.decodeResource(
                         ctx.getResources(),res);
-                if(bmp!=null) b.setLargeIcon(bmp);
+                if(bmp!=null){
+                    // HarmonyOS container ignores the standard
+                    // large-icon slot; BigPicture thumbnail is
+                    // phone-proven. Cap decoded pixels at 128.
+                    int w=bmp.getWidth(),hgt=bmp.getHeight();
+                    if(w>128||hgt>128){
+                        double scale=Math.min(128.0/w,128.0/hgt);
+                        bmp=android.graphics.Bitmap
+                            .createScaledBitmap(bmp,
+                                Math.max(1,(int)Math.round(w*scale)),
+                                Math.max(1,(int)Math.round(hgt*scale)),
+                                true);
+                    }
+                    b.setLargeIcon(bmp);
+                    Notification.BigPictureStyle style=
+                        new Notification.BigPictureStyle()
+                            .bigPicture(bmp)
+                            .bigLargeIcon(bmp)
+                            .setBigContentTitle(displayTitle)
+                            .setSummaryText(dispBody);
+                    if(Build.VERSION.SDK_INT>=31)
+                        style.showBigPictureWhenCollapsed(true);
+                    b.setStyle(style);
+                }
             }
         }catch(Throwable ignored){}
     }
-
-    // Notification action line by hazard. No invented numbers.
     static String actionLine(String title,int sev){
-        String t=title==null?"":title.toLowerCase(Locale.US);
-        if(t.contains("lightning")||t.contains("thunder")
-                ||t.contains("storm"))
+        return actionLineHazard(hazardFromText(title,""),sev,"");
+    }
+    static String actionLineHazard(String hazard,int sev,
+            String body){
+        String h=hazard==null?"":hazard;
+        if(h.equals("bmd_warning")) h=hazardFromText("",body);
+        if(h.equals("lightning"))
+            return "Stay indoors, away from open fields, trees and water.";
+        if(h.equals("thunderstorm_now")
+                ||h.equals("thunderstorm_coming"))
             return "Move indoors and avoid open ground.";
-        if(t.contains("heavy rain"))
+        if(h.equals("heavy_rain"))
             return "Water may collect. Move carefully.";
-        if(t.contains("rain stopped"))
-            return "Roads may stay wet.";
-        if(t.contains("rain"))
+        if(h.equals("rain_stopped")) return "Roads may stay wet.";
+        if(h.equals("rain_coming")||h.equals("rain_started"))
             return "Keep an umbrella ready.";
-        if(t.contains("fog"))
+        if(h.equals("fog_now")||h.equals("fog_forecast"))
             return "Visibility low. Drive slowly.";
-        if(t.contains("wind"))
-            return "Secure light objects.";
-        if(t.contains("heat")||t.contains("hot"))
+        if(h.equals("strong_wind")) return "Secure light objects.";
+        if(h.equals("extreme_heat"))
             return "Drink water and avoid direct sun.";
-        if(t.contains("bad air")||t.contains("poor air"))
+        if(h.equals("bad_air"))
             return sev>=2?"Wear a mask outdoors.":"";
-        if(t.contains("temperature falling")||t.contains("cold"))
+        if(h.equals("temp_falling")
+                ||h.equals("temp_falling_forecast"))
             return "Wear warm clothing.";
         return "";
     }
-    static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs){
+    // Unique singleton group: container auto-bundle summary
+    // cancel (reason=12, phone-proven 2026-12-30) must not
+    // cascade-delete the real alert. No summary is posted.
+    static void applyUniqueGroup(Notification.Builder b,
+            String uniqueId){
+        try{
+            if(Build.VERSION.SDK_INT>=20)
+                b.setGroup("iw:"+(uniqueId==null?"alert"
+                    :uniqueId));
+            if(Build.VERSION.SDK_INT>=26)
+                b.setGroupAlertBehavior(
+                    Notification.GROUP_ALERT_CHILDREN);
+        }catch(Throwable ignored){}
+    }
+    static void applyAlertPresentation(Context ctx,
+            Notification.Builder b,AlertMeta meta,int sev,
+            String body,long nowMs,String displayTitle,
+            String dispBody){
+        long remaining=meta.expiresAt-nowMs;
+        b.setWhen(meta.createdAt).setShowWhen(true);
+        if(Build.VERSION.SDK_INT>=26&&remaining>0)
+            b.setTimeoutAfter(remaining);
+        // Default text style; BigPicture replaces it only
+        // when a supported hazard icon actually decodes.
+        b.setStyle(new Notification.BigTextStyle()
+            .bigText(dispBody));
+        applyLargeIconHazard(ctx,b,meta.hazard,sev,body,
+            displayTitle,dispBody);
+        b.getExtras().putString("hazard",meta.hazard);
+        b.getExtras().putLong("createdAt",meta.createdAt);
+        b.getExtras().putLong("expiresAt",meta.expiresAt);
+        b.getExtras().putBoolean("nonNormal",meta.nonNormal);
+    }
+    static synchronized boolean notifyAlertSevInner(Context ctx,String title,String body,int id,int sev,String canonicalId,long eventTs,AlertMeta meta){
         LAST_DEFERRED.set(Boolean.FALSE);
         try{
         boolean emerg=sev>=3;
@@ -1698,6 +2246,7 @@ public class WeatherEngine {
         String hash=alertHashFor(title,body,canonicalId);
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
+        if(meta.expiresAt<=nowMs) return true; // expired: terminal, never post
         // v5.01-A pre-Stop sev1/2 (queued/created at or
         // before the Stop instant, e.g. a pending entry
         // dequeued just before Stop) is terminally
@@ -1750,9 +2299,11 @@ public class WeatherEngine {
         // failed post still buzzed and the retry buzzed
         // again. A definite play failure reposts the same
         // tag/id on the sounding fallback channel below.
-        String act=actionLine(title,sev);
-        String dispBody=(body==null?"":body)
-            +(act.length()>0?"\n"+act:"");
+        String act=actionLineHazard(meta.hazard,sev,body);
+        String dispBody=act.length()>0
+            &&!(body!=null&&body.contains(act))
+            ?act+"\n"+(body==null?"":body)
+            :(body==null?"":body);
         String channelId=directId;
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) b=new Notification.Builder(ctx,channelId);
@@ -1780,11 +2331,12 @@ public class WeatherEngine {
                  "calendar reminders missed"))
              ?Notification.VISIBILITY_PRIVATE
              :Notification.VISIBILITY_PUBLIC)
-         .setWhen(oldEmerg?eventTs:nowMs)
          .setShowWhen(true);
-        applyLargeIcon(ctx,b,title,sev);
+        applyUniqueGroup(b,canonicalId+":"+id);
+        applyAlertPresentation(ctx,b,meta,sev,body,nowMs,
+            displayTitle(title,sev),dispBody);
         if(emergNotif) b.setSortKey(oldEmerg?"2-emergency-old":"0-emergency");
-        else if(isNormalWeather(title,sev)) b.setSortKey("1-weather-normal");
+        else if(isNormalWeather(title,sev,meta.hazard,meta.nonNormal)) b.setSortKey("1-weather-normal");
         if(emerg){
             // Stop action: sound thame, monitoring chole.
             Intent stopI=new Intent(ctx,AlarmReceiver.class);
@@ -1804,16 +2356,22 @@ public class WeatherEngine {
         // the listener never cancels this own notification
         // thinking it is the tray copy (same tag, other nid).
         b.getExtras().putInt("sev",sev);
+        applySyntheticDeleteProbe(ctx,b,canonicalId,id,
+            displayTitle(title,sev),nowMs);
         if(canonicalId!=null&&canonicalId.length()>0){
             PushReceiver.recordOwnNotif(ctx,canonicalId,id);
             nm.notify(canonicalId,id,b.build());
         }
         else nm.notify(id,b.build());
+        scheduleRetentionWatchdog(ctx,b,
+            canonicalId!=null&&canonicalId.length()>0
+                ?canonicalId:null,
+            id,meta.expiresAt,nowMs,eventTs,sev,testAlert);
         // v4.54: latest normal weather replaces every older
         // normal weather notification still in the tray.
         // AFTER posting: cancelling first lost the older alert
         // when this post then failed.
-        if(isNormalWeather(title,sev))
+        if(isNormalWeather(title,sev,meta.hazard,meta.nonNormal))
             cancelOlderNormalWeather(ctx,nm,
                 canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
         // Confirmed posted: now the direct sound, same
@@ -1859,8 +2417,8 @@ public class WeatherEngine {
                 RingtoneManager.TYPE_NOTIFICATION);
             fb.setSmallIcon(R.drawable.ic_launcher)
              .setContentTitle(displayTitle(title,sev))
-             .setContentText(body)
-             .setStyle(new Notification.BigTextStyle().bigText(body))
+             .setContentText(dispBody)
+             .setStyle(new Notification.BigTextStyle().bigText(dispBody))
              .setContentIntent(pi)
              .setAutoCancel(true)
              .setPriority(emergNotif&&!oldEmerg
@@ -1873,16 +2431,18 @@ public class WeatherEngine {
                      "calendar reminders missed"))
                  ?Notification.VISIBILITY_PRIVATE
                  :Notification.VISIBILITY_PUBLIC)
-             .setWhen(oldEmerg?eventTs:nowMs)
              .setShowWhen(true)
              .setSound(sound)
              .setVibrate(emerg?new long[]{0,400,150,400}
                  :new long[]{0,250,120,250})
              .setDefaults(Notification.DEFAULT_SOUND
                  |Notification.DEFAULT_VIBRATE);
+            applyUniqueGroup(fb,canonicalId+":"+id);
+            applyAlertPresentation(ctx,fb,meta,sev,body,nowMs,
+                displayTitle(title,sev),dispBody);
             if(emergNotif) fb.setSortKey(
                 oldEmerg?"2-emergency-old":"0-emergency");
-            else if(isNormalWeather(title,sev))
+            else if(isNormalWeather(title,sev,meta.hazard,meta.nonNormal))
                 fb.setSortKey("1-weather-normal");
             if(emerg){
                 // Fallback emergency keeps the Stop action:
@@ -1903,6 +2463,8 @@ public class WeatherEngine {
                     "Stop",stopPi2);
             }
             fb.getExtras().putInt("sev",sev);
+            applySyntheticDeleteProbe(ctx,fb,canonicalId,id,
+                displayTitle(title,sev),nowMs);
             // Fallback channel blocked (importance NONE /
             // notifications off): the repost would neither
             // show nor sound. Do not claim delivery; the
@@ -2411,7 +2973,21 @@ public class WeatherEngine {
         return String.format(Locale.US,"%.4f, %.4f",lat,lon);
     }
 
-    static class Alert{String key;int sev;String text;Alert(String k,int s,String t){key=k;sev=s;text=t;}}
+    static class Alert{String key;int sev;String text;String hazard;
+        long expiresAt;String titlePlace="";
+        Alert(String k,int s,String t){key=k;sev=s;text=t;
+            hazard=hazardForKey(k,s,t);
+            if(k!=null&&k.startsWith("dual_")){
+                int c=t==null?-1:t.indexOf(':');
+                if(c>0) titlePlace=t.substring(0,c).trim();
+            }
+            if(k!=null&&k.startsWith("route_")){
+                hazard=hazardFromText("",t);
+                if(k.equals("route_departure")
+                        &&hazard.equals("thunderstorm_now"))
+                    hazard="thunderstorm_coming";
+            }
+        }}
 
 
     // ---- v3.3: route destination (priority emergency updates) ----
@@ -3017,11 +3593,16 @@ public class WeatherEngine {
                 pr.edit().putString("routeCache",cache.toString()).apply();
             }catch(Exception e){}
         }
-        if(emerg) out.add(new Alert("route_emergency",3,worst));
+        if(emerg){ Alert ra=new Alert("route_emergency",3,worst);
+            if(departAt>0) ra.expiresAt=departAt+30*60*1000L;
+            out.add(ra); }
         // One departure alert per set departure time (dedupe in check()
         // also applies). Recorded only via alert timestamps after delivery.
         if(departWhy!=null&&pr.getLong("departAlertFor",0)!=departAt)
-            out.add(0,new Alert("route_departure",3,departWhy));
+            { Alert ra=new Alert("route_departure",3,departWhy);
+              if(departAt>0)
+                  ra.expiresAt=departAt+30*60*1000L;
+              out.add(0,ra); }
         return out;
     }
     // Offline: last cached emergency (home or route) still alerts once,
@@ -3033,31 +3614,76 @@ public class WeatherEngine {
             long loa=pr.getLong("lastOfflineAlert",0); if(loa>0&&now>=loa&&now-loa<2*3600*1000L) return;
             if(PushReceiver.serverSuppresses(
                     pr.getLong("serverAlertAt",0),now)) return;
-            String body=null;
+            String body=null; long sourceAt=now;
             String rc=routeExpired(pr,now)?"":pr.getString("routeCache","");
             if(rc.length()>0){
                 JSONObject c=new JSONObject(rc);
-                if(c.optBoolean("emergency",false)&&now>=c.optLong("at",0)&&now-c.optLong("at",0)<6*3600*1000L)
+                if(c.optBoolean("emergency",false)&&now>=c.optLong("at",0)&&now-c.optLong("at",0)<6*3600*1000L){
                     body=c.optString("why","")+" (offline, last update)";
+                    sourceAt=c.optLong("at",now);
+                }
             }
             if(body==null){
                 String uiS=pr.getString("uiData","");
                 if(uiS.length()>0){
                     JSONObject ui=new JSONObject(uiS);
-                    if(ui.optBoolean("emergency",false)&&now>=ui.optLong("fetchedAt",0)&&now-ui.optLong("fetchedAt",0)<6*3600*1000L)
+                    if(ui.optBoolean("emergency",false)&&now>=ui.optLong("fetchedAt",0)&&now-ui.optLong("fetchedAt",0)<6*3600*1000L){
                         body="Emergency weather at "+ui.optString("place","your place")
                             +": "+conditionBn(ui.optInt("code",3))+", "
                             +Math.round(ui.optDouble("temp",0))+"°C. (offline, last update)";
+                        sourceAt=ui.optLong("fetchedAt",now);
+                    }
                 }
             }
             if(body!=null&&body.length()>10){
-                if(notifyAlertSev(ctx,"Emergency",body,1099,3))
+                String offlineHazard=hazardFromText("",body);
+                if(notifyAlertSevMeta(ctx,"Emergency",body,1099,3,
+                        null,null,null,sourceAt,
+                        new AlertMeta(offlineHazard,sourceAt,0)))
                     pr.edit().putLong("lastOfflineAlert",now)
                         .putLong("lastAlertAt",now).putString("lastAlertText",body).apply();
             }
         }catch(Exception e){}
     }
 
+
+    static int hazardUrgency(String h){
+        String[] order={"lightning","thunderstorm_now","heavy_rain",
+            "strong_wind","extreme_heat","bad_air","fog_now",
+            "rain_started","thunderstorm_coming","rain_coming",
+            "fog_forecast","temp_falling","temp_rising",
+            "temp_falling_forecast","temp_rising_forecast",
+            "rain_stopped"};
+        for(int i=0;i<order.length;i++) if(order[i].equals(h)) return i;
+        return 99;
+    }
+    static AlertMeta bundleMeta(List<Alert> alerts,long createdAt){
+        Alert primary=null; long earliest=Long.MAX_VALUE;
+        boolean nonNormal=false;
+        for(Alert a:alerts){
+            if(nonNormalKeys(a.key)) nonNormal=true;
+            long exp=a.expiresAt>0?a.expiresAt
+                :createdAt+hazardExpiryMs(a.hazard,a.sev);
+            earliest=Math.min(earliest,exp);
+            if(primary==null||a.sev>primary.sev
+                    ||(a.sev==primary.sev
+                    &&hazardUrgency(a.hazard)
+                        <hazardUrgency(primary.hazard)))
+                primary=a;
+        }
+        if(primary==null)
+            return new AlertMeta("",createdAt,0,nonNormal);
+        return new AlertMeta(primary.hazard,createdAt,
+            earliest==Long.MAX_VALUE?0:earliest,nonNormal);
+    }
+    static String bundleTitle(List<Alert> alerts,AlertMeta meta){
+        for(Alert a:alerts)
+            if(a.hazard.equals(meta.hazard)
+                    &&a.titlePlace.length()>0)
+                return a.titlePlace+": "
+                    +titleForHazard(meta.hazard,"Weather");
+        return titleForHazard(meta.hazard,"Weather");
+    }
     // Returns status string for UI. Notifies ONLY on sudden change.
     public static String check(Context ctx){ return check(ctx,false); }
     // In-flight dedupe: pull-refresh + location update + auto-refresh
@@ -3209,6 +3835,36 @@ public class WeatherEngine {
                 if(acur!=null&&!acur.isNull("pm2_5")) pmBox[0]=acur.optDouble("pm2_5",-1);
             }catch(Exception e){}
         }}); aqiThread.start();
+        // WAQI shadow only: nearest ground station vs model AQI.
+        // Never changes displayed AQI or alerts in this phase.
+        final int[] waqiBox={-1}; final double[] waqiDistBox={-1};
+        Thread waqiThread=new Thread(new Runnable(){public void run(){
+            try{
+                String key=SecretStore.get(p(fCtx),"waqiKey");
+                if(key.length()==0) return;
+                String wurl="https://api.waqi.info/feed/geo:"+fLat+";"+fLon+"/?token="
+                    +java.net.URLEncoder.encode(key,"UTF-8");
+                JSONObject root=new JSONObject(httpGet(wurl));
+                if(!"ok".equals(root.optString("status",""))){
+                    p(fCtx).edit().putString("waqiStatus","401")
+                        .putLong("waqiStatusAt",System.currentTimeMillis()).apply();
+                    return;
+                }
+                JSONObject d=root.optJSONObject("data");
+                if(d==null||d.isNull("aqi")) return;
+                waqiBox[0]=d.optInt("aqi",-1);
+                JSONObject city=d.optJSONObject("city");
+                org.json.JSONArray geo=city==null?null:city.optJSONArray("geo");
+                String station=city==null?"":city.optString("name","");
+                if(geo!=null&&geo.length()>=2)
+                    waqiDistBox[0]=distKm(fLat,fLon,geo.optDouble(0),geo.optDouble(1));
+                p(fCtx).edit().putString("waqiStatus","ok")
+                    .putLong("waqiStatusAt",System.currentTimeMillis())
+                    .putInt("waqiShadowAqi",waqiBox[0])
+                    .putFloat("waqiShadowDistKm",(float)waqiDistBox[0])
+                    .putString("waqiShadowStation",station).apply();
+            }catch(Exception e){}
+        }}); waqiThread.start();
         final double[][] blendBox=new double[1][];
         Thread blendThread=new Thread(new Runnable(){public void run(){
             try{ blendBox[0]=modelBlend(fCtx,fLat,fLon); }catch(Exception e){}
@@ -3467,6 +4123,19 @@ public class WeatherEngine {
                 :pr.getLong("lastAqiAt",0);
             if(aqi<0) aqi=pr.getInt("lastAqi",-1);
             if(pm25<0) pm25=pr.getFloat("lastPm25",-1);
+            // WAQI shadow aggregate only (no raw archive).
+            try{
+                boolean waqiJoined=joinUntil(waqiThread,
+                    Math.min(deadline,System.currentTimeMillis()+1000));
+                if(waqiJoined&&waqiBox[0]>=0&&aqi>=0&&aqiAt>0
+                        &&System.currentTimeMillis()-aqiAt<5*60*1000L){
+                    int wn=pr.getInt("waqiShadowN",0)+1;
+                    float wdiff=pr.getFloat("waqiShadowAbsDiff",0)
+                        +Math.abs(waqiBox[0]-aqi);
+                    pr.edit().putInt("waqiShadowN",wn)
+                        .putFloat("waqiShadowAbsDiff",wdiff).apply();
+                }
+            }catch(Throwable ignored){}
 
             // Previous state
             boolean hasPrev=pr.contains("lastTemp");
@@ -3560,7 +4229,10 @@ public class WeatherEngine {
             if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
             // TAF dense-fog forecast (nearest station): warn hours ahead.
             if(joinUntil(tafThread,deadline)&&tafBox[0]){
-                alerts.add(new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road."));
+                { Alert fa=new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road.");
+                  if(ShadowProof.tafValidTo>System.currentTimeMillis())
+                      fa.expiresAt=ShadowProof.tafValidTo;
+                  alerts.add(fa); }
                 // Fog forecast source: TAF dense-fog forecast.
                 try{ long nowMs=System.currentTimeMillis();
                     long ttl=ShadowProof.tafValidTo>nowMs
@@ -3626,7 +4298,7 @@ public class WeatherEngine {
             ui.put("precip",precip); ui.put("cloudCover",cloudCover); ui.put("aqi",aqi); ui.put("pm25",pm25); ui.put("aqiAt",aqiAt);
             ui.put("updated",updated); ui.put("curTime",curTime);
             boolean emergNow=isThunder(code)||thunderNext||code==65||code==82
-                ||gustNext>=40||Math.abs(tempIn3h-temp)>=6.0;
+                ||gustNext>=40;
             ui.put("emergency",emergNow);
             ui.put("fetchedAt",System.currentTimeMillis());
             ui.put("rainBuckets",rainBuckets);
@@ -3752,8 +4424,11 @@ public class WeatherEngine {
                 // eventTs = check start (now): a check that
                 // began before an Emergency Stop must not
                 // buzz after it. Deferred returns false now.
-                delivered=mayBuzz?notifyAlertSev(ctx,anyEmerg?"Emergency":"Weather suddenly changed",body.toString(),nid,maxSev0,null,null,null,
-                        checkStartedAt>0?checkStartedAt:now):false;
+                long bundleCreated=checkStartedAt>0?checkStartedAt:now;
+                AlertMeta bundleMeta=bundleMeta(fresh,bundleCreated);
+                String bundleTitle=bundleTitle(fresh,bundleMeta);
+                delivered=mayBuzz?notifyAlertSevMeta(ctx,bundleTitle,body.toString(),nid,maxSev0,null,null,null,
+                        bundleCreated,bundleMeta):false;
                 boolean deferredLocal=mayBuzz&&!delivered
                     &&wasLastNotifyDeferred()
                     &&!"stopped".equals(
@@ -3776,14 +4451,13 @@ public class WeatherEngine {
                         lk.append(a.key).append(":").append(a.sev);
                     }
                     heldStored=(!mayBuzz||deferredLocal)
-                        &&PendingAlerts.storeLocal(ctx,
-                        anyEmerg?"Emergency":"Weather suddenly changed",
-                        body.toString(),maxSev,nid,
-                        !mayBuzz,lk.toString());
+                        &&PendingAlerts.storeLocalMeta(ctx,
+                        bundleTitle,body.toString(),maxSev,nid,
+                        !mayBuzz,lk.toString(),bundleMeta);
                     if(!mayBuzz&&!heldStored)
-                        PendingAlerts.storeLocal(ctx,
-                            anyEmerg?"Emergency":"Weather suddenly changed",
-                            body.toString(),maxSev,nid,false);
+                        PendingAlerts.storeLocalMeta(ctx,
+                            bundleTitle,body.toString(),maxSev,nid,
+                            false,"",bundleMeta);
                 }
                 // Local emergency (sev 3, already deduped above:
                 // server-suppressed and repeat alerts never reach
@@ -3795,7 +4469,7 @@ public class WeatherEngine {
                 // and the dedupe timestamps below are not burned
                 // when undelivered, so the alert can still fire.
                 if(anyEmerg){
-                    try{ EmergencyCoordinator.onSev3(ctx,alertHash(anyEmerg?"Emergency":"Weather suddenly changed",body.toString()),"local"); }
+                    try{ EmergencyCoordinator.onSev3(ctx,alertHash(bundleTitle,stripDuplicateAdvice(body.toString(),bundleMeta.hazard)),"local"); }
                     catch(Exception ignored){}
                 }
             }

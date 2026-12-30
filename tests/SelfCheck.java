@@ -651,6 +651,221 @@ public class SelfCheck{
         ok(!(Boolean)pexp.invoke(null,pt0,3,pt0+5*3600*1000L),"pending sev3 alive at 5h");
         ok((Boolean)pexp.invoke(null,pt0,3,pt0+7*3600*1000L),"pending sev3 expired at 7h");
         ok((Boolean)pexp.invoke(null,pt0,1,pt0+2*3600*1000L),"pending sev1 expired at 2h");
+
+        // Step 1 typed hazard: title/icon/action/expiry source.
+        Method hfk=we.getDeclaredMethod("hazardForKey",
+            String.class,int.class,String.class);
+        hfk.setAccessible(true);
+        ok("fog_now".equals(hfk.invoke(null,"fog",2,"Dense fog.")),
+           "step1 fog key hazard");
+        ok("bad_air".equals(hfk.invoke(null,"aqi",2,"Air is hazardous.")),
+           "step1 aqi key hazard");
+        ok("temp_rising".equals(hfk.invoke(null,"temp_change",2,
+            "Temperature suddenly risen.")),
+           "step1 temp rising hazard");
+        ok("thunderstorm_now".equals(hfk.invoke(null,
+            "route_emergency",3,"Thunderstorm on your route.")),
+           "step1 route hazard from text");
+        Method hft=we.getDeclaredMethod("hazardFromText",
+            String.class,String.class);
+        hft.setAccessible(true);
+        ok("new_moon".equals(hft.invoke(null,"New Moon tonight",
+            "Tonight is the new moon.")),
+           "step1 new moon before moon fallback");
+        ok("bad_air".equals(hft.invoke(null,"Weather suddenly changed",
+            "Air is hazardous. AQI 320.")),
+           "step1 old payload bad air fallback");
+        Method hexp=we.getDeclaredMethod("hazardExpiryMs",
+            String.class,int.class);
+        hexp.setAccessible(true);
+        ok(((Long)hexp.invoke(null,"lightning",3))==20*60*1000L,
+           "step1 lightning expiry 20m");
+        ok(((Long)hexp.invoke(null,"fog_now",2))==2*3600*1000L,
+           "step1 fog expiry 2h");
+        ok(((Long)hexp.invoke(null,"bad_air",2))
+            .equals((Long)hexp.invoke(null,"bad_air",3)),
+           "step1 bad air sev2 sev3 same expiry");
+        ok(((Long)hexp.invoke(null,"strong_wind",2))
+            .equals((Long)hexp.invoke(null,"strong_wind",3)),
+           "step1 wind sev2 sev3 same expiry");
+        Method thz=we.getDeclaredMethod("titleForHazard",
+            String.class,String.class);
+        thz.setAccessible(true);
+        ok("Dense fog".equals(thz.invoke(null,"fog_now","x")),
+           "step1 fog title");
+        ok("Bad air".equals(thz.invoke(null,"bad_air","x")),
+           "step1 bad air title");
+        ok("Temperature rising".equals(
+            thz.invoke(null,"temp_rising","x")),
+           "step1 temp rising title");
+        Method act=we.getDeclaredMethod("actionLineHazard",
+            String.class,int.class,String.class);
+        act.setAccessible(true);
+        ok("Visibility low. Drive slowly.".equals(
+            act.invoke(null,"fog_now",2,"")),
+           "step1 fog action");
+        ok("Wear a mask outdoors.".equals(
+            act.invoke(null,"bad_air",2,"")),
+           "step1 bad air action");
+        ok("".equals(act.invoke(null,"temp_rising",2,"")),
+           "step1 temp rising no warm action");
+        ok("".equals(act.invoke(null,"source_problem",2,"")),
+           "step1 source no action");
+        Method strip=we.getDeclaredMethod("stripDuplicateAdvice",
+            String.class,String.class);
+        strip.setAccessible(true);
+        ok("Rain is coming suddenly. Chance 80%.".equals(
+            strip.invoke(null,
+              "Rain is coming suddenly. Chance 80%. Take an umbrella.",
+              "rain_coming")),
+           "step1 duplicate advice stripped");
+        Method holExp=we.getDeclaredMethod("holidayExpiryAt",long.class);
+        holExp.setAccessible(true);
+        long holCreated=java.time.Instant
+            .parse("2026-12-30T05:54:00Z").toEpochMilli();
+        ok(((Long)holExp.invoke(null,holCreated))
+            ==java.time.Instant.parse("2026-12-30T17:59:59.999Z")
+                .toEpochMilli(),
+           "step1 holiday Asia Dhaka day end");
+        Class<?> alertCls=Class.forName(
+            "com.asif.abohawa.WeatherEngine$Alert");
+        Constructor<?> alertCtor=alertCls.getDeclaredConstructor(
+            String.class,int.class,String.class);
+        alertCtor.setAccessible(true);
+        Method bundle=we.getDeclaredMethod("bundleMeta",
+            java.util.List.class,long.class);
+        bundle.setAccessible(true);
+        java.util.List<Object> bundleAlerts=new java.util.ArrayList<>();
+        bundleAlerts.add(alertCtor.newInstance("fog",2,"Dense fog."));
+        bundleAlerts.add(alertCtor.newInstance("rain_stop",1,
+            "Rain has stopped."));
+        Object meta=bundle.invoke(null,bundleAlerts,pt0);
+        Field metaHazard=meta.getClass().getDeclaredField("hazard");
+        Field metaExpires=meta.getClass().getDeclaredField("expiresAt");
+        metaHazard.setAccessible(true); metaExpires.setAccessible(true);
+        ok("fog_now".equals(metaHazard.get(meta))
+            &&((Long)metaExpires.get(meta))==pt0+30*60*1000L,
+           "step1 bundle primary hazard earliest expiry");
+        java.util.List<Object> emergAlerts=new java.util.ArrayList<>();
+        emergAlerts.add(alertCtor.newInstance("heavy_rain",3,
+            "Heavy rain falling."));
+        emergAlerts.add(alertCtor.newInstance("thunder",3,
+            "Thunderstorm happening now."));
+        Object emergMeta=bundle.invoke(null,emergAlerts,pt0);
+        ok("thunderstorm_now".equals(metaHazard.get(emergMeta))
+            &&((Long)metaExpires.get(emergMeta))==pt0+45*60*1000L,
+           "step1 bundle urgency primary");
+
+
+        // Step 1 review edge cases.
+        ok("".equals(hfk.invoke(null,"alert",2,"Dense fog.")),
+           "step1 unknown key empty hazard");
+        ok("thunderstorm_now".equals(hft.invoke(null,"",
+            "Thunderstorm with strong wind.")),
+           "step1 thunderstorm before wind");
+        ok("".equals(hft.invoke(null,"",
+            "Window train scold latest.")),
+           "step1 word boundary no false hazard");
+        Method normal=we.getDeclaredMethod("isNormalWeather",
+            String.class,int.class,String.class,String.class);
+        normal.setAccessible(true);
+        ok(!(Boolean)normal.invoke(null,"BMD warning",2,
+            "fog_now","bmd_cap"),
+           "step1 BMD sev2 never normal");
+        ok(!(Boolean)normal.invoke(null,"Strong wind",2,
+            "strong_wind","route_departure"),
+           "step1 route sev2 never normal");
+        ok((Boolean)normal.invoke(null,"Dense fog",2,
+            "fog_now","fog"),
+           "step1 fog sev2 normal");
+        ok("Stay indoors, away from open fields, trees and water."
+            .equals(act.invoke(null,"lightning",3,"")),
+           "step1 lightning action trees water");
+        java.util.List<Object> routeAlerts=new java.util.ArrayList<>();
+        routeAlerts.add(alertCtor.newInstance("route_departure",2,
+            "Strong wind on your route."));
+        Object routeMeta=bundle.invoke(null,routeAlerts,pt0);
+        Field metaNonNormal=routeMeta.getClass()
+            .getDeclaredField("nonNormal");
+        metaNonNormal.setAccessible(true);
+        ok((Boolean)metaNonNormal.get(routeMeta),
+           "step1 route bundle nonNormal");
+
+
+        ok("extreme_heat".equals(hft.invoke(null,"",
+            "Heat wave warning.")),
+           "step1 heat wave hazard");
+        ok("extreme_heat".equals(hft.invoke(null,"",
+            "Heatwave warning.")),
+           "step1 heatwave hazard");
+        Class<?> pendingCls=Class.forName(
+            "com.asif.abohawa.PendingAlerts");
+        Class<?> metaCls=Class.forName(
+            "com.asif.abohawa.WeatherEngine$AlertMeta");
+        java.lang.reflect.Constructor<?> metaCtor=
+            metaCls.getDeclaredConstructor(String.class,
+                long.class,long.class,boolean.class);
+        metaCtor.setAccessible(true);
+        Method merge=pendingCls.getDeclaredMethod("mergeMetaValues",
+            String.class,long.class,boolean.class,
+            String.class,long.class,metaCls);
+        merge.setAccessible(true);
+        Field mergeHazard=metaCls.getDeclaredField("hazard");
+        Field mergeExpires=metaCls.getDeclaredField("expiresAt");
+        Field mergeNonNormal=metaCls.getDeclaredField("nonNormal");
+        mergeHazard.setAccessible(true);
+        mergeExpires.setAccessible(true);
+        mergeNonNormal.setAccessible(true);
+        Object incomingEmpty=metaCtor.newInstance(
+            "fog_now",pt0,pt0+3600000L,false);
+        Object mergedKeep=merge.invoke(null,"strong_wind",
+            pt0+7200000L,true,"",0L,incomingEmpty);
+        ok("strong_wind".equals(mergeHazard.get(mergedKeep))
+            &&mergeExpires.getLong(mergedKeep)==pt0+7200000L
+            &&mergeNonNormal.getBoolean(mergedKeep),
+           "step1 merge empty zero false preserves old");
+        Object incomingExplicit=metaCtor.newInstance(
+            "fog_now",pt0,pt0+3600000L,false);
+        Object mergedReplace=merge.invoke(null,"strong_wind",
+            pt0+7200000L,true,"fog_now",pt0+3600000L,
+            incomingExplicit);
+        ok("fog_now".equals(mergeHazard.get(mergedReplace))
+            &&mergeExpires.getLong(mergedReplace)==pt0+3600000L
+            &&mergeNonNormal.getBoolean(mergedReplace),
+           "step1 merge explicit replaces nonNormal stays");
+
+
+        Method chooseKeys=pendingCls.getDeclaredMethod(
+            "chooseKeys",String.class,String.class,String.class);
+        chooseKeys.setAccessible(true);
+        ok("route_departure".equals(chooseKeys.invoke(null,
+            "","route_departure","")),
+           "step1 empty keys falls back to key");
+        ok("fog,wind".equals(chooseKeys.invoke(null,
+            "fog,wind","route_departure","")),
+           "step1 non-empty keys win");
+        Method explicit=metaCls.getDeclaredMethod("explicit",
+            String.class,long.class);
+        explicit.setAccessible(true);
+        Object fallbackMeta=metaCtor.newInstance(
+            "fog_now",pt0,pt0+3600000L,false);
+        explicit.invoke(fallbackMeta,"",0L);
+        Method resolve=we.getDeclaredMethod("resolveMeta",
+            metaCls,String.class,String.class,int.class,
+            long.class,String.class);
+        resolve.setAccessible(true);
+        Object resolvedFallback=resolve.invoke(null,fallbackMeta,
+            "Dense fog","Dense fog.",2,pt0,"alert-1");
+        Field explicitHazardField=metaCls.getDeclaredField(
+            "explicitHazard");
+        Field explicitExpiresField=metaCls.getDeclaredField(
+            "explicitExpiresAt");
+        explicitHazardField.setAccessible(true);
+        explicitExpiresField.setAccessible(true);
+        ok("".equals(explicitHazardField.get(resolvedFallback))
+            &&explicitExpiresField.getLong(resolvedFallback)==0,
+           "step1 fallback meta explicit stays empty");
+
         Method scu=pa.getDeclaredMethod("shouldCatchUp",long.class,long.class,long.class);
         scu.setAccessible(true);
         ok((Boolean)scu.invoke(null,pt0,pt0,pt0+10*60*1000L),"catchup stale data fires");

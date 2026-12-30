@@ -1412,9 +1412,22 @@ public class BdCalendar{
                     pending.remove(date); changed=true; continue;
                 }
                 boolean delivered=false;
-                try{ delivered=WeatherEngine.notifyAlertSev(ctx,
+                long holExpires=0;
+                try{
+                    java.text.SimpleDateFormat hf=new java.text
+                        .SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS",
+                            Locale.ENGLISH);
+                    hf.setTimeZone(java.util.TimeZone
+                        .getTimeZone("Asia/Dhaka"));
+                    hf.setLenient(false);
+                    holExpires=hf.parse(date+" 23:59:59.999")
+                        .getTime();
+                }catch(Exception ignored){}
+                try{ delivered=WeatherEngine.notifyAlertSevMeta(ctx,
                     "Govt holiday",displayHoliday(name)+" \u00b7 "+date,
-                    730000+Math.abs(date.hashCode()%9000),2); }
+                    730000+Math.abs(date.hashCode()%9000),2,null,null,
+                    null,now,new WeatherEngine.AlertMeta(
+                        "holiday",now,holExpires)); }
                 catch(Exception ignored){}
                 if(delivered){
                     markShown(ctx,key);
@@ -1847,9 +1860,11 @@ public class BdCalendar{
                     sb.append(" +").append(overflowTitles.size()-5)
                         .append(" more");
                 boolean delivered=false;
-                try{ delivered=WeatherEngine.notifyAlertSev(ctx,
+                long missNow=System.currentTimeMillis();
+                try{ delivered=WeatherEngine.notifyAlertSevMeta(ctx,
                     overflowKeys.size()+" calendar reminders missed",
-                    sb.toString(),729999,2); }
+                    sb.toString(),729999,2,null,null,null,missNow,
+                    new WeatherEngine.AlertMeta("reminder",missNow,0)); }
                 catch(Exception ignored){}
                 // Only mark shown when the summary actually
                 // delivered; else next reschedule retries.

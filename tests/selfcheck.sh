@@ -318,7 +318,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/gen/com/asif/abohawa"
 cat > "$TMP/gen/com/asif/abohawa/R.java" <<'JAVA'
 package com.asif.abohawa;
-public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; public static final int ic_notif_emerg_thunder=10; public static final int ic_notif_lightning=11; public static final int ic_notif_thunderstorm=12; public static final int ic_notif_heavy_rain=13; public static final int ic_notif_dense_fog=14; public static final int ic_notif_strong_wind=15; public static final int ic_notif_extreme_heat=16; public static final int ic_notif_bad_air=17; public static final int ic_notif_rain_stopped=18; public static final int ic_notif_rain_coming=19; public static final int ic_notif_temp_falling=20; public static final int ic_notif_full_moon=21; public static final int ic_notif_reminder=22; public static final int ic_notif_update=23; } public static final class raw{ public static final int alert_tone=2; } }
+public final class R{ public static final class drawable{ public static final int ic_launcher=1; public static final int calendar_base=3; public static final int ic_notif_emerg_thunder=10; public static final int ic_notif_lightning=11; public static final int ic_notif_thunderstorm=12; public static final int ic_notif_heavy_rain=13; public static final int ic_notif_dense_fog=14; public static final int ic_notif_strong_wind=15; public static final int ic_notif_extreme_heat=16; public static final int ic_notif_bad_air=17; public static final int ic_notif_rain_stopped=18; public static final int ic_notif_rain_coming=19; public static final int ic_notif_temp_falling=20; public static final int ic_notif_full_moon=21; public static final int ic_notif_reminder=22; public static final int ic_notif_update=23; public static final int ic_notif_new_moon=24; } public static final class raw{ public static final int alert_tone=2; } }
 JAVA
 find android/src -name '*.java' > "$TMP/sources.txt"
 echo "$TMP/gen/com/asif/abohawa/R.java" >> "$TMP/sources.txt"
@@ -484,7 +484,7 @@ done
 for pat in 'serverThread.start()' 'maybeAutoUpdateLocation(app)' 'flushServer(app, "screen-on", false)'; do
   grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v3.60 pending missing: $pat"; exit 1; }
 done
-grep -qF 'PendingAlerts.enqueueServer(ctx, alertId, serverType,' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.63 push pre-delivery missing"; exit 1; }
+grep -qF 'PendingAlerts.enqueueServerResultMeta(ctx, alertId, serverType,' android/src/com/asif/abohawa/PushReceiver.java || { echo "FAIL v3.63 push pre-delivery missing"; exit 1; }
 if grep -rq 'createWifiLock\|WIFI_MODE' android/src/; then echo "FAIL WifiLock present (excluded)"; exit 1; fi
 echo "PASS smooth v3.60 wiring present, no WifiLock"
 # Always-on auto-off v3.61 wiring: hard deadline, no revival
@@ -1145,6 +1145,81 @@ for pat in 'weather-normal' 'isNormalWeatherNotif' 'emergencyDisplayTitle'; do
   grep -qF "$pat" server-push/worker/src/index.js || { echo "FAIL v4.54 server notif: $pat"; exit 1; }
 done
 echo "PASS v4.54 notification rules present"
+# Step 1 typed hazard presentation: main + sound fallback +
+# calendar important/plain share icon/action/timeout helper.
+for pat in 'class AlertMeta' 'hazardForKey' 'actionLineHazard' \
+           'applyLargeIconHazard' 'setTimeoutAfter(remaining)' \
+           'b.setWhen(meta.createdAt)' 'ic_notif_new_moon' \
+           'meta.expiresAt<=nowMs'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL step1 typed hazard: $pat"; exit 1; }
+done
+[ "$(grep -c 'applyAlertPresentation(ctx,b,meta' android/src/com/asif/abohawa/WeatherEngine.java)" -ge 1 ] \
+  || { echo "FAIL step1 main presentation"; exit 1; }
+[ "$(grep -c 'applyAlertPresentation(ctx,fb,meta' android/src/com/asif/abohawa/WeatherEngine.java)" -ge 1 ] \
+  || { echo "FAIL step1 fallback presentation"; exit 1; }
+[ "$(grep -c 'applyAlertPresentation(ctx,' android/src/com/asif/abohawa/CalendarReminderReceiver.java)" -ge 2 ] \
+  || { echo "FAIL step1 calendar presentation parity"; exit 1; }
+[ -f android/res/drawable-nodpi/ic_notif_new_moon.jpg ] \
+  || { echo "FAIL step1 new moon icon missing"; exit 1; }
+echo "PASS step1 typed hazard presentation present"
+for pat in 'Synthetic fog test' 'Synthetic bad air test' \
+           'Synthetic lightning test' \
+           'Synthetic temperature rising test' \
+           'Synthetic New Moon test' \
+           'Synthetic expiry test (1 min)' \
+           'Synthetic expired test' \
+           'Synthetic BMD warning test' \
+           'Be careful on the road.' \
+           'control:synthetic-weather:'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL step1 synthetic test: $pat"; exit 1; }
+done
+echo "PASS step1 synthetic weather tests present"
+grep -qF 'Math.min(128.0/w,128.0/hgt)' \
+  android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL step1 large icon 128 scale"; exit 1; }
+echo "PASS step1 large icon scaled for HarmonyOS limit"
+for pat in 'BigPicture fog test' '720011' \
+           'showBigPictureWhenCollapsed' \
+           'bitmap=null' 'control:synthetic-weather:fog_now:'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL step1 icon display test: $pat"; exit 1; }
+done
+echo "PASS step1 BigPicture fog test present"
+for pat in 'BigPictureStyle' 'SDK_INT>=31' \
+           'String displayTitle,String dispBody' \
+           'setSummaryText(dispBody)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL step1 BigPicture wiring: $pat"; exit 1; }
+done
+echo "PASS step1 BigPicture hazard wiring present"
+for pat in 'InstaweatherRetention' 'getActiveNotifications' \
+           'retentionCheck' 'cb=delivered' 'cb=failed'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL step1 retention probe: $pat"; exit 1; }
+done
+echo "PASS step1 retention probe present"
+for pat in 'startsWith("control:")' 'cancelOlder tag=' \
+           'RETENTION_DELETE' 'applySyntheticDeleteProbe'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    android/src/com/asif/abohawa/AlarmReceiver.java \
+    || { echo "FAIL step1 retention2: $pat"; exit 1; }
+done
+echo "PASS step1 retention guard present"
+for pat in 'Retention no-sound test' 'Retention ongoing test' \
+           'Retention delayed test' 'Retention default channel test'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL step1 retention variant: $pat"; exit 1; }
+done
+echo "PASS step1 retention variants present"
+for pat in 'scheduleRetentionWatchdog' 'invalidateRetentionSlot' \
+           'setOnlyAlertOnce(true)' 'reposted.incrementAndGet()'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL step1 retention watchdog: $pat"; exit 1; }
+done
+echo "PASS step1 retention watchdog present"
+
 
 # Calendar glass v4.55: pure round glass circle, glass tabs/agenda,
 # plus/dot no glass, Next holiday grey govt-only never Fri/Sat.

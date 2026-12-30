@@ -17,6 +17,33 @@ public class AlarmReceiver extends BroadcastReceiver{
         return interactive?screenOnToggle:screenOffToggle;
     }
     public void onReceive(Context ctx,Intent intent){
+        if(intent!=null&&"com.asif.abohawa.RETENTION_DELETE"
+                .equals(intent.getAction())){
+            long at=System.currentTimeMillis();
+            String rec=intent.getStringExtra("retention_tag")
+                +"|"+intent.getIntExtra("retention_id",0)
+                +"|"+intent.getStringExtra("retention_title")
+                +"|"+at+"|"
+                +intent.getLongExtra("retention_at",0);
+            SharedPreferences rp=ctx.getSharedPreferences(
+                WeatherEngine.PREFS,Context.MODE_PRIVATE);
+            String old=rp.getString("retentionDeletes","");
+            String all=(old.length()>0?old+";":"")+rec;
+            String[] parts=all.split(";");
+            if(parts.length>20){
+                StringBuilder sb=new StringBuilder();
+                for(int i=parts.length-20;i<parts.length;i++){
+                    if(sb.length()>0) sb.append(';');
+                    sb.append(parts[i]);
+                }
+                all=sb.toString();
+            }
+            rp.edit().putString("retentionDeletes",all)
+                .putString("retentionDelete",rec).commit();
+            android.util.Log.i("InstaweatherRetention",
+                "deleted "+rec);
+            return;
+        }
         // v3.72 emergency Stop action: sound thame, monitoring chole.
         if(intent!=null&&EmergencyCoordinator.ACTION_STOP
                 .equals(intent.getAction())){

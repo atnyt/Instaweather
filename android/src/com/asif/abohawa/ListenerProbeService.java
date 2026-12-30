@@ -658,20 +658,20 @@ public class ListenerProbeService extends NotificationListenerService {
                     // Delayed stale companion (newer opposite
                     // control already landed): cancel it,
                     // never buzz/record the old episode.
-                    try { cancelNotification(sbn.getKey()); }
+                    markOwnCancel(tag,sbn.getId()); try { cancelNotification(sbn.getKey()); }
                     catch (Exception ignored) {}
                 } else if (PushReceiver.fallbackClaimed(pr, tag, cnow)) {
                     // Fallback already claimed/rendered this
                     // control: cancel the late companion so
                     // it cannot double-sound.
-                    try { cancelNotification(sbn.getKey()); }
+                    markOwnCancel(tag,sbn.getId()); try { cancelNotification(sbn.getKey()); }
                     catch (Exception ignored) {}
                 } else if (PushReceiver.controlSuppress(
                         pr, controlType, tag, cnow)) {
                     PushReceiver.refreshControlSeen(
                         getApplicationContext(), tag,
                         controlType, cnow);
-                    try { cancelNotification(sbn.getKey()); }
+                    markOwnCancel(tag,sbn.getId()); try { cancelNotification(sbn.getKey()); }
                     catch (Exception ignored) {}
                 } else {
                     // Buzz stamped with the server ts when
@@ -709,7 +709,7 @@ public class ListenerProbeService extends NotificationListenerService {
                     && !tag.startsWith("pushtest-")) {
                 long tnow = System.currentTimeMillis();
                 if (PushReceiver.recentAlertSeen(pr, tag, tnow)) {
-                    try { cancelNotification(sbn.getKey()); }
+                    markOwnCancel(tag,sbn.getId()); try { cancelNotification(sbn.getKey()); }
                     catch (Exception ignored) {}
                 } else {
                     PushReceiver.recordTrayAlert(
@@ -732,6 +732,58 @@ public class ListenerProbeService extends NotificationListenerService {
         } catch (Exception ignored) {}
     }
 
+
+    // Diagnostic only (2026-12-30): marker before own
+    // cancelNotification so reason=10 can be attributed.
+    private void markOwnCancel(String tag,int id){
+        try{
+            long now=System.currentTimeMillis();
+            prefs(getApplicationContext()).edit()
+                .putString("retentionOwnCancel",
+                    tag+"|"+id+"|"+now).commit();
+            android.util.Log.i("InstaweatherRetention",
+                "ownCancel=true tag="+tag+" id="+id);
+        }catch(Exception ignored){}
+    }
+    @Override public void onNotificationRemoved(
+            StatusBarNotification sbn,
+            RankingMap rankingMap,int reason){
+        try{
+            if(sbn!=null&&getPackageName()
+                    .equals(sbn.getPackageName())){
+                String tag=PushReceiver
+                    .canonicalControlId(sbn.getTag());
+                if(tag!=null&&tag.length()>0){
+                    long now=System.currentTimeMillis();
+                    String rec=tag+"|"+sbn.getId()+"|"+reason
+                        +"|"+(now-sbn.getPostTime())+"|"+now;
+                    SharedPreferences pr=prefs(
+                        getApplicationContext());
+                    String old=pr.getString(
+                        "retentionReasons","");
+                    String all=old.length()==0?rec
+                        :old+";"+rec;
+                    String[] parts=all.split(";");
+                    if(parts.length>20){
+                        StringBuilder sb=new StringBuilder();
+                        for(int i=parts.length-20;
+                                i<parts.length;i++){
+                            if(sb.length()>0)sb.append(";");
+                            sb.append(parts[i]);
+                        }
+                        all=sb.toString();
+                    }
+                    pr.edit().putString("retentionReasons",all)
+                        .commit();
+                    android.util.Log.i("InstaweatherRetention",
+                        "removed reason="+reason+" tag="+tag
+                        +" id="+sbn.getId()+" afterMs="
+                        +(now-sbn.getPostTime()));
+                }
+            }
+        }catch(Exception ignored){}
+        onNotificationRemoved(sbn);
+    }
     @Override public void onNotificationRemoved(
             StatusBarNotification sbn) {
         // Privacy: other apps nothing read/stored. Own app
@@ -857,8 +909,9 @@ public class ListenerProbeService extends NotificationListenerService {
         if(nm==null) return;
         // Own registry first so the listener never treats
         // this repost as another tray copy.
+        WeatherEngine.applyUniqueGroup(nb,tag+":"+sbn.getId());
         PushReceiver.recordOwnNotif(app,tag,sbn.getId());
-        try{ cancelNotification(sbn.getKey()); }
+        markOwnCancel(tag,sbn.getId()); try{ cancelNotification(sbn.getKey()); }
         catch(Exception ignored){}
         nm.notify(tag,sbn.getId(),nb.build());
     }

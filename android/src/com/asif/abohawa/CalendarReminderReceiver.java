@@ -199,16 +199,21 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
             if(intent!=null&&intent.getBooleanExtra("test",false)){
                 boolean imp=intent.getBooleanExtra("testImportant",false);
                 ensurePrivateChannels(ctx);
+                long testNow=System.currentTimeMillis();
+                WeatherEngine.AlertMeta testMeta=
+                    new WeatherEngine.AlertMeta("test",testNow,0);
                 if(imp){
                     if(!notifyImportant(ctx,"Test Important alarm",
-                            "Important alarm test from Calendar",710002))
-                        WeatherEngine.notifyAlertSev(ctx,
+                            "Important alarm test from Calendar",710002,
+                            null,testMeta))
+                        WeatherEngine.notifyAlertSevMeta(ctx,
                             "Test Important alarm",
                             "Important alarm test from Calendar",
-                            710002,2,"calendar:test-important",null);
-                }else WeatherEngine.notifyAlertSev(ctx,"Test reminder",
+                            710002,2,"calendar:test-important",null,
+                            null,testNow,testMeta);
+                }else WeatherEngine.notifyAlertSevMeta(ctx,"Test reminder",
                     "Normal reminder test from Calendar",710003,2,
-                    "calendar:test-normal",null);
+                    "calendar:test-normal",null,null,testNow,testMeta);
                 return;
             }
             long id=intent!=null?intent.getLongExtra("id",0):0;
@@ -244,9 +249,12 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                 ?"  \u00b7  "+ev.optString("note"):"");
             int notifId=stableNid(eventKey);
             String title=ev.optString("title","Event");
+            WeatherEngine.AlertMeta reminderMeta=
+                new WeatherEngine.AlertMeta("reminder",claimAt,
+                    start>0?start+3600000L:0);
             if(ev.optBoolean("important")||ev.optBoolean("importantDay")){
                 boolean posted=notifyImportant(ctx,title,body,
-                    notifId,"calendar:"+eventKey);
+                    notifId,"calendar:"+eventKey,reminderMeta);
                 if(posted) confirmShown(ctx,eventKey);
                 else{
                     // Fallback notification always: important
@@ -254,23 +262,27 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                     // lose the reminder entirely. Shown only
                     // on confirmed delivery; failure releases
                     // the claim for the server backup.
-                    WeatherEngine.notifyAlertSev(ctx,title,body,
+                    WeatherEngine.notifyAlertSevMeta(ctx,title,body,
                         notifId,2,"calendar:"+eventKey,
                         confirmRunnable(ctx,eventKey),
-                        releaseRunnable(ctx,eventKey),claimAt);
+                        releaseRunnable(ctx,eventKey),claimAt,
+                        reminderMeta);
                 }
-            } else WeatherEngine.notifyAlertSev(ctx,
+            } else WeatherEngine.notifyAlertSevMeta(ctx,
                 title,body,notifId,2,"calendar:"+eventKey,
                 confirmRunnable(ctx,eventKey),
-                releaseRunnable(ctx,eventKey),claimAt);
+                releaseRunnable(ctx,eventKey),claimAt,reminderMeta);
             // Rearm EXCLUDING this occurrence (next repeat).
             BdCalendar.rescheduleAll(ctx,eventKey);
         }catch(Exception ignored){}
     }
     static boolean notifyImportant(Context ctx,String title,String body,int id){
-        return notifyImportant(ctx,title,body,id,null);
+        return notifyImportant(ctx,title,body,id,null,null);
     }
     static boolean notifyImportant(Context ctx,String title,String body,int id,String tag){
+        return notifyImportant(ctx,title,body,id,tag,null);
+    }
+    static boolean notifyImportant(Context ctx,String title,String body,int id,String tag,WeatherEngine.AlertMeta meta0){
         try{
             NotificationManager nm=(NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -307,6 +319,13 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
             boolean fsi=android.os.Build.VERSION.SDK_INT<34
                 ||nm.canUseFullScreenIntent();
             if(fsi) b.setFullScreenIntent(pi,true);
+            long nowMs=System.currentTimeMillis();
+            WeatherEngine.AlertMeta meta=WeatherEngine.resolveMeta(
+                meta0,title,body,2,nowMs,tag);
+            if(meta.expiresAt<=nowMs) return true;
+            WeatherEngine.applyUniqueGroup(b,tag+":"+id);
+            WeatherEngine.applyAlertPresentation(ctx,b,meta,2,body,
+                nowMs,title,body);
             try{
                 if(tag!=null) nm.notify(tag,id,b.build());
                 else nm.notify(id,b.build());
@@ -323,6 +342,9 @@ public class CalendarReminderReceiver extends BroadcastReceiver{
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setContentIntent(pi)
                     .setAutoCancel(true);
+                WeatherEngine.applyUniqueGroup(plain,tag+":"+id);
+                WeatherEngine.applyAlertPresentation(ctx,plain,meta,2,
+                    body,nowMs,title,body);
                 if(tag!=null) nm.notify(tag,id,plain.build());
                 else nm.notify(id,plain.build());
             }

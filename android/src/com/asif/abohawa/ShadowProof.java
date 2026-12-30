@@ -405,6 +405,15 @@ final class ShadowProof {
               .append(metarSnap != null ? "present" : "null")
               .append(" synop=").append(synopSnap != null ? "present" : "null")
               .append(" radar=").append(radarSnap != null ? "present" : "null");
+            int waqiN = pr.getInt("waqiShadowN", 0);
+            sb.append("\nWAQI shadow: n=").append(waqiN)
+              .append(" station=").append(pr.getString("waqiShadowStation", "none"))
+              .append(" aqi=").append(pr.getInt("waqiShadowAqi", -1))
+              .append(" distKm=").append(String.format(Locale.US, "%.1f",
+                  pr.getFloat("waqiShadowDistKm", -1)))
+              .append(" meanAbsDiff=").append(waqiN == 0 ? "N/A"
+                  : String.format(Locale.US, "%.1f",
+                      pr.getFloat("waqiShadowAbsDiff", 0) / waqiN));
             List<String> keys = new ArrayList<>();
             for (String k : pr.getAll().keySet())
                 if (k.startsWith("shadow_c_")) keys.add(k);
