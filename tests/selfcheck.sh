@@ -1592,7 +1592,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=237'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=238'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1788,5 +1788,19 @@ for pat in 'cleanupOrphanScopes' 'activeListStrict' \
     || { echo "FAIL defer server: $pat"; exit 1; }
 done
 echo "PASS defer guards present"
+
+# Step 2 synthetic test: each alert press is a new
+# episode id (a fixed id is tombstone-blocked for 6h
+# after cancel, so the button silently posted nothing).
+grep -qF 'step2TestEventId' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL step2 test episode id"; exit 1; }
+grep -qF 'step2TestSeq' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL step2 test unique episode"; exit 1; }
+grep -qF 'eventId.startsWith("control:")' \
+  android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL step2 sweep skips control"; exit 1; }
+echo "PASS step2 test episode guards present"
 
 echo ALL_SELFCHECKS_OK

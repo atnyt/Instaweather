@@ -1522,19 +1522,46 @@ public class MainActivity extends Activity{
     // Step 2 phone proof: post -> silent update in place ->
     // cancel removes the tray alert. Same eventId throughout.
     void syntheticStep2Test(String action){
-        final String eventId="control:synthetic-weather:step2";
-        final String controlId=eventId;
         final int id=720010;
         final long now=System.currentTimeMillis();
+        // Each alert press is a NEW episode: reusing one
+        // fixed eventId meant the cancel tombstone (6h
+        // floor for non-local ids) silently blocked every
+        // later test alert. Update/cancel act on the
+        // stored current episode.
+        SharedPreferences pr=getSharedPreferences(
+            WeatherEngine.PREFS,MODE_PRIVATE);
+        String stored=pr.getString("step2TestEventId",
+            "control:synthetic-weather:step2");
         if("cancel".equals(action)){
             boolean known=WeatherEngine.cancelEventTray(
-                this,eventId,null,now+3600*1000L);
+                this,stored,null,now+3600*1000L);
             showPopup(known
                 ?"Step 2 cancel sent. Tray alert removed."
                 :"Step 2 cancel sent. No active test alert.");
             return;
         }
         boolean update="update".equals(action);
+        // Update with no live episode (never posted, or
+        // already cancelled) would be tombstone-blocked
+        // and post nothing: send a fresh alert instead.
+        if(update&&WeatherEngine.activeEvent(this,stored)
+                ==null) update=false;
+        final String eventId;
+        if(update){
+            eventId=stored;
+        }else{
+            // Clear any previous test episode first so
+            // test alerts never stack in the tray.
+            WeatherEngine.cancelEventTray(
+                this,stored,null,now+3600*1000L);
+            int seq=pr.getInt("step2TestSeq",0)+1;
+            eventId="control:synthetic-weather:step2:"
+                +now+"-"+seq;
+            pr.edit().putString("step2TestEventId",eventId)
+                .putInt("step2TestSeq",seq).apply();
+        }
+        final String controlId=eventId;
         // Update arrives under a NEW tag/id like a real
         // server send; it must reuse the recorded slot.
         String postTag=controlId; int postId=id;

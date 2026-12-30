@@ -2840,6 +2840,11 @@ public class WeatherEngine {
                 if(o==null) continue;
                 String hazard=o.optString("hazard","");
                 if(hazard.equals("bmd_warning")) continue;
+                // Synthetic test episodes are not weather:
+                // the sweep must never cancel/tombstone
+                // them (that blocked the Step 2 test
+                // button for 6h).
+                if(eventId.startsWith("control:")) continue;
                 if(!step2LocalScope(eventId,
                         o.optString("placeId",""))) continue;
                 String[] keys=o.optString("keys","")
