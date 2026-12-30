@@ -2778,6 +2778,13 @@ public class MainActivity extends Activity{
                     2*3600*1000L);
             }}));
         testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic extreme heat test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticWeatherTest("extreme_heat",720009,
+                    "Test alert. Extreme heat in Munshiganj now 41\u00b0C.",
+                    3*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
         testsBox.addView(menuRow("BigPicture fog test",new View.OnClickListener(){
             public void onClick(View v){
                 syntheticFogIconTest();

@@ -1160,7 +1160,7 @@ done
   || { echo "FAIL step1 fallback presentation"; exit 1; }
 [ "$(grep -c 'applyAlertPresentation(ctx,' android/src/com/asif/abohawa/CalendarReminderReceiver.java)" -ge 2 ] \
   || { echo "FAIL step1 calendar presentation parity"; exit 1; }
-[ -f android/res/drawable-nodpi/ic_notif_new_moon.jpg ] \
+[ -f android/res/drawable-nodpi/ic_notif_new_moon.png ] \
   || { echo "FAIL step1 new moon icon missing"; exit 1; }
 echo "PASS step1 typed hazard presentation present"
 for pat in 'Synthetic fog test' 'Synthetic bad air test' \
