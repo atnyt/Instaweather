@@ -1592,7 +1592,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=238'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=239'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1713,7 +1713,7 @@ for pat in 'prevAlertId TEXT' 'scopeKind TEXT' \
   grep -qF "$pat" server-push/worker/src/index.js \
     || { echo "FAIL gemini server: $pat"; exit 1; }
 done
-grep -qF '"all_clear".equals(fetchAction)' \
+grep -qF 'isCancelActionPure(fetchAction)' \
   android/src/com/asif/abohawa/PendingAlerts.java \
   || { echo "FAIL gemini fetch all_clear"; exit 1; }
 if grep -qF 'alertId: active.alertId || "",' \
@@ -1737,6 +1737,31 @@ done
 node tests/step2-pure-test.mjs \
   || { echo "FAIL audit2 step2 pure"; exit 1; }
 echo "PASS audit remainder fixes present"
+
+# Step 3: copy polish + quiet info channel, Calendar
+# never quiet, Step 2 update-silent channel untouched.
+for pat in 'polishBodyPure' 'quietInfoPure' \
+           'weather_info_quiet_v1' 'ensureQuietChannel'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL step3 app: $pat"; exit 1; }
+done
+for pat in 'polishBody' 'quietInfoPure' \
+           'weather_info_quiet_v1'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL step3 server: $pat"; exit 1; }
+done
+grep -qF 'WeatherEngine.ensureQuietChannel(this)' \
+  android/src/com/asif/abohawa/MainActivity.java \
+  || { echo "FAIL step3 quiet startup"; exit 1; }
+grep -qF 'channelForPure(quiet,emerg)' \
+  android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL step3 quiet ternary"; exit 1; }
+node tests/step3-pure-test.mjs \
+  || { echo "FAIL step3 pure"; exit 1; }
+echo "PASS step3 copy quiet present"
+node tests/audit-server-v501-test.mjs \
+  || { echo "FAIL audit v501 server"; exit 1; }
+echo "PASS audit v501 server present"
 
 
 # Step 2 server remainder wiring.

@@ -99,6 +99,48 @@ public class PendingAlerts {
         return a==null?"":chooseKeys(a.optString("keys",""),
             a.optString("key",""),a.optString("localKeys",""));
     }
+    // Step 3 fail-safe sev for flush/meta callers:
+    // missing/garbage sev buzzes at sev2; only an exact
+    // stored sev1 can ever go quiet.
+    static int flushSevPure(int rawSev){
+        return PushReceiver.clampSev(rawSev);
+    }
+    // Exact sev parse (pure, server sevExactPure parity):
+    // only exact 1/2/3 (number or "1"/"2"/"3") count.
+    // 1.9 / "1.9" / "1abc" / missing / boolean are
+    // invalid (0), never truncated into quiet sev1 by
+    // optInt. Fetch/flush pass a.opt("sev"), not optInt.
+    static int sevExactPure(Object v){
+        if(v instanceof Number){
+            double d=((Number)v).doubleValue();
+            if(d==1.0) return 1;
+            if(d==2.0) return 2;
+            if(d==3.0) return 3;
+            return 0;
+        }
+        if(v instanceof String){
+            String t=((String)v).trim();
+            if(t.equals("1")) return 1;
+            if(t.equals("2")) return 2;
+            if(t.equals("3")) return 3;
+        }
+        return 0;
+    }
+    static int flushSevPure(Object rawSev){
+        return PushReceiver.clampSev(sevExactPure(rawSev));
+    }
+    // Guard union of one entry: keys+key+localKeys+type
+    // +scopeKind (+ stored guardCsv from a merge).
+    static String entryGuardCsv(JSONObject a){
+        if(a==null) return "";
+        return WeatherEngine.guardUnionPure(
+            WeatherEngine.guardUnionPure(
+                a.optString("keys",""),a.optString("key",""),
+                a.optString("localKeys",""),
+                a.optString("type",""),
+                a.optString("scopeKind","")),
+            a.optString("guardCsv",""),"","","");
+    }
     static boolean pendingExpiredEntry(JSONObject a,long now){
         if(a==null) return true;
         long exp=a.optLong("expiresAt",0);
@@ -268,9 +310,10 @@ public class PendingAlerts {
     static WeatherEngine.AlertMeta metaFromEntry(JSONObject a){
         String hz=a.optString("hazard","");
         String keys=entryKeys(a);
+        int sev=flushSevPure(a.opt("sev"));
         if(hz.length()==0)
             hz=WeatherEngine.hazardFromKeys(keys,
-                a.optInt("sev",1),a.optString("body",""));
+                sev,a.optString("body",""));
         boolean nn=a.optBoolean("nonNormal",false)
             ||WeatherEngine.nonNormalKeys(keys)
             ||"BMD warning".equals(WeatherEngine.plainTitle(a.optString("title","")));
@@ -282,12 +325,13 @@ public class PendingAlerts {
                     a.optLong("expiresAt",0))
                 .event(a.optString("eventId",""),
                     a.optString("action",""),
-                    a.optString("keys",""))
+                    keys)
                 .place(a.optString("placeId",""))
                 .prev(a.optString("prevAlertId",""))
-                .scope(a.optString("scopeKind","")),
+                .scope(a.optString("scopeKind",""))
+                .guard(entryGuardCsv(a)),
             a.optString("title",""),a.optString("body",""),
-            a.optInt("sev",1),entryTime(a),
+            sev,entryTime(a),
             a.optString("alertId",""));
     }
     // Screen-on catch-up only when data is stale and the last
@@ -647,7 +691,7 @@ public class PendingAlerts {
                     if (alertId.equals(a.optString("alertId", ""))) {
                         deliveredEntry = a;
                         key = a.optString("key", "alert");
-                        keys = a.optString("keys", "");
+                        keys = entryKeys(a);
                         eventId = a.optString("eventId", "");
                         continue; // delivered: drop local copy
                     }
@@ -1018,7 +1062,7 @@ public class PendingAlerts {
                 if (a == null) continue;
                 String alertId = a.optString("alertId", "");
                 if (alertId.length() == 0) continue;
-                int sev = PushReceiver.clampSev(a.optInt("sev", 1));
+                int sev = flushSevPure(a.opt("sev"));
                 long createdAt = a.has("createdAt")?PushReceiver.normalizeTsMs(a.optLong("createdAt",0),now):0;
                 String rawFetchHazard=a.optString("hazard","");
                 String fetchHazard=rawFetchHazard;
@@ -1030,14 +1074,12 @@ public class PendingAlerts {
                     ||WeatherEngine.nonNormalKeys(entryKeys(a))
                     ||"BMD warning".equals(WeatherEngine.plainTitle(a.optString("title","")));
                 String fetchAction=a.optString("action","");
-                if ("cancel".equals(fetchAction)
-                        || "all_clear".equals(fetchAction)
-                        || "all-clear".equals(fetchAction)) {
+                if (WeatherEngine.isCancelActionPure(fetchAction)) {
                     WeatherEngine.cancelEventTray(app,
                         a.optString("eventId",""),
                         a.optString("prevAlertId",""),
                         a.optLong("expiresAt",0),
-                        a.optString("keys",""),
+                        entryKeys(a),
                         a.optString("placeId",""),
                         a.optString("scopeKind",""));
                     removePendingByEvent(app,
@@ -1051,10 +1093,11 @@ public class PendingAlerts {
                     .explicit(rawFetchHazard,
                         a.optLong("expiresAt",0))
                     .event(a.optString("eventId",""),
-                        fetchAction, a.optString("keys",""));
+                        fetchAction, entryKeys(a));
                 meta.place(a.optString("placeId",""))
                     .prev(a.optString("prevAlertId",""))
-                    .scope(a.optString("scopeKind",""));
+                    .scope(a.optString("scopeKind",""))
+                    .guard(entryGuardCsv(a));
                 meta=WeatherEngine.resolveMeta(meta,
                     a.optString("title",""),a.optString("body",""),
                     sev,createdAt,alertId);
@@ -1072,7 +1115,7 @@ public class PendingAlerts {
                     continue;
                 }
                 if (sev >= 2
-                        && !fetchAction.startsWith("update")
+                        && !WeatherEngine.isUpdateActionPure(fetchAction)
                         && PushReceiver.trayAlertSeen(pr,
                             alertId, now)) {
                     // Tray track already buzzed: ack, no repeat.
@@ -1080,20 +1123,20 @@ public class PendingAlerts {
                     // CANCEL, drop local duplicate tray.
                     WeatherEngine.adoptTraySlot(app,
                         a.optString("eventId",""),alertId,sev,
-                        fetchHazard,a.optString("keys",""),
+                        fetchHazard,entryKeys(a),
                         a.optLong("expiresAt",0),
                         a.optString("placeId",""),
                         a.optString("scopeKind",""));
                     PushReceiver.recordServerAlert(app, alertId,
                         a.optString("key", "alert"),
-                        a.optString("keys", ""),
+                        entryKeys(a),
                         a.optString("eventId", ""), now, true);
                     ackAlertAsync(app, alertId);
                     continue;
                 }
                 EnqueueResult er = enqueueServerResultMeta(app,
                         alertId, a.optString("key", "alert"),
-                        a.optString("keys", ""),
+                        entryKeys(a),
                         a.optString("eventId", ""),
                         a.optString("title", "Instaweather"),
                         a.optString("body", ""), sev, createdAt,
@@ -1106,14 +1149,14 @@ public class PendingAlerts {
                     // does not renew suppression windows.
                     long stamp = PushReceiver.localBuzzAt(pr,
                         PushReceiver.bundleLocalKeys(
-                            a.optString("keys", ""),
+                            entryKeys(a),
                             a.optString("key", "alert")),
                         a.optString("eventId", ""), now);
                     if (stamp <= 0) stamp = PushReceiver.idSetAt(
                         pr.getString("trayAlertIds", ""), alertId);
                     PushReceiver.recordServerAlert(app, alertId,
                         a.optString("key", "alert"),
-                        a.optString("keys", ""),
+                        entryKeys(a),
                         a.optString("eventId", ""), now, true,
                         stamp > 0 ? stamp : now);
                     ackAlertAsync(app, alertId);
@@ -1360,7 +1403,12 @@ public class PendingAlerts {
                         // Union: a narrower re-send never
                         // drops keys the episode covers.
                         a.put("keys", unionKeysCsv(
-                            a.optString("keys", ""), keys));
+                            unionKeysCsv(entryKeys(a), keys),
+                            key));
+                        a.put("guardCsv",
+                            WeatherEngine.guardUnionPure(
+                                entryGuardCsv(a),keys,key,
+                                meta.guardCsv,meta.scopeKind));
                         if (eventId != null && eventId.length() > 0)
                             a.put("eventId", eventId);
                         // Merge action: equal-sev incoming
@@ -1431,6 +1479,10 @@ public class PendingAlerts {
                     ? "" : meta.prevAlertId);
                 a.put("scopeKind", meta.scopeKind == null
                     ? "" : meta.scopeKind);
+                a.put("guardCsv",
+                    WeatherEngine.guardUnionPure(
+                        keys,key,"",meta.guardCsv,
+                        meta.scopeKind));
                 a.put("queuedAt", now);
                 a.put("hold", hold && sev < 3);
                 // Severity-aware cap: sev3 evicts sev1/2, never
@@ -1912,7 +1964,7 @@ public class PendingAlerts {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject a = arr.optJSONObject(i);
                     if (a == null) continue;
-                    int sev = a.optInt("sev", 1);
+                    int sev = flushSevPure(a.opt("sev"));
                     long createdAt = a.optLong("createdAt", 0);
                     long queuedAt = a.optLong("queuedAt",
                         createdAt);
@@ -1959,12 +2011,12 @@ public class PendingAlerts {
                                         pr, qAlertId, now)))) {
                         PushReceiver.recordServerAlert(app,
                             qAlertId, a.optString("key", "alert"),
-                            a.optString("keys", ""),
+                            entryKeys(a),
                             a.optString("eventId", ""), now, true,
                             PushReceiver.originalBuzzStamp(pr,
                                 qAlertId,
                                 PushReceiver.bundleLocalKeys(
-                                    a.optString("keys", ""),
+                                    entryKeys(a),
                                     a.optString("key", "alert")),
                                 a.optString("eventId", ""), now));
                         ackAlertAsync(app, qAlertId);
@@ -2100,7 +2152,7 @@ public class PendingAlerts {
         for (JSONObject a : claim) {
             boolean supersededRetry=false;
             try {
-                int sev=a.optInt("sev",1);
+                int sev=flushSevPure(a.opt("sev"));
                 String alertId=a.optString("alertId","");
                 boolean normal=isNormalEntry(a);
                 if (normal&&normalDelivered) {
@@ -2130,7 +2182,7 @@ public class PendingAlerts {
                         a.optString("eventId",""),
                         a.optString("prevAlertId",""),
                         a.optLong("expiresAt",0),
-                        a.optString("keys",""),
+                        entryKeys(a),
                         a.optString("placeId",""),
                         a.optString("scopeKind",""));
                     removePendingByEvent(app,
@@ -2152,7 +2204,7 @@ public class PendingAlerts {
                     if (alertId.length()>0) {
                         PushReceiver.recordServerAlert(app,
                             alertId,a.optString("key","alert"),
-                            a.optString("keys",""),
+                            entryKeys(a),
                             a.optString("eventId",""),
                             System.currentTimeMillis(),true);
                         ackAlertAsync(app,alertId);
@@ -2182,12 +2234,12 @@ public class PendingAlerts {
                     long rNow=System.currentTimeMillis();
                     PushReceiver.recordServerAlert(app,alertId,
                         a.optString("key","alert"),
-                        a.optString("keys",""),
+                        entryKeys(a),
                         a.optString("eventId",""),rNow,true,
                         PushReceiver.originalBuzzStamp(
                             prefs(app),alertId,
                             PushReceiver.bundleLocalKeys(
-                                a.optString("keys",""),
+                                entryKeys(a),
                                 a.optString("key","alert")),
                             a.optString("eventId",""),rNow));
                     if (normal) normalDelivered=true;
@@ -2388,7 +2440,7 @@ public class PendingAlerts {
                     if (alertId.length()>0) {
                         PushReceiver.recordServerAlert(app,
                             alertId,a.optString("key","alert"),
-                            a.optString("keys",""),
+                            entryKeys(a),
                             a.optString("eventId",""),dNow,true);
                         ackAlertAsync(app,alertId);
                     }
@@ -2540,6 +2592,13 @@ public class PendingAlerts {
                         q.put("localKeys",unionLocalKeys(
                             q.optString("localKeys",""),
                             localKeys));
+                        q.put("guardCsv",
+                            WeatherEngine.guardUnionPure(
+                                entryGuardCsv(q),localKeys,
+                                meta0==null?"":meta0.keysCsv,
+                                meta0==null?"":meta0.guardCsv,
+                                meta0==null?""
+                                    :meta0.scopeKind));
                         if(meta0!=null){
                             WeatherEngine.AlertMeta merged=
                                 mergeMetaValues(
@@ -2557,7 +2616,7 @@ public class PendingAlerts {
                                     &&meta0.eventId.length()>0)
                                 q.put("eventId",meta0.eventId);
                             q.put("keys",unionKeysCsv(
-                                q.optString("keys",""),
+                                entryKeys(q),
                                 meta0.keysCsv));
                             q.put("action",WeatherEngine
                                 .mergeActionPure(
@@ -2614,6 +2673,10 @@ public class PendingAlerts {
                 a.put("placeId",meta.placeId);
                 a.put("prevAlertId",meta.prevAlertId);
                 a.put("scopeKind",meta.scopeKind);
+                a.put("guardCsv",
+                    WeatherEngine.guardUnionPure(
+                        meta.keysCsv,"",localKeys,
+                        meta.guardCsv,meta.scopeKind));
                 a.put("hold", hold&&sev<3);
                 if(localKeys!=null&&localKeys.length()>0)
                     a.put("localKeys",localKeys);

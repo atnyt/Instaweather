@@ -737,6 +737,10 @@ public class MainActivity extends Activity{
         super.onCreate(saved);
         pr=getSharedPreferences(WeatherEngine.PREFS,MODE_PRIVATE);
         WeatherEngine.ensureChannel(this);
+        // Step 3: pre-create the quiet info channel at
+        // startup so it exists (and is user-visible in
+        // settings) before the first sev1 info post.
+        WeatherEngine.ensureQuietChannel(this);
         PushReceiver.ensureChannel(this);
         if(pr.getString("fcmToken","").length()==0) PushReceiver.register(this);
         else PushReceiver.syncAsync(this,false,false); // app open -> server

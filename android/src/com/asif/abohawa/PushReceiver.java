@@ -1540,7 +1540,8 @@ public class PushReceiver extends BroadcastReceiver {
                     eventKey == null || eventKey.length() == 0
                         ? null : CalendarReminderReceiver
                             .releaseRunnable(ctx, eventKey), now,
-                    new WeatherEngine.AlertMeta(cHazard,cCreated,cExpires));
+                    new WeatherEngine.AlertMeta(cHazard,cCreated,cExpires)
+                        .identity(normType,"",type));
                 return;
             }
             // v3.56 push wake: any push jagale pending flush too
@@ -1669,7 +1670,12 @@ public class PushReceiver extends BroadcastReceiver {
                         new WeatherEngine.AlertMeta(
                             fType.equals("server_down")
                                 ?"source_problem":"source_back",
-                            fNow,0));
+                            fNow,0)
+                            .event(fControlId != null
+                                && fControlId.length() > 0
+                                ? "control:" + fControlId
+                                : "control:" + fType,
+                                "", fType).identity(fType,"",type));
                     // Note: control ack below is receipt-only;
                     // shown-state is the control dedupe set.
                 }
@@ -1685,10 +1691,7 @@ public class PushReceiver extends BroadcastReceiver {
             // Emergency (sev 3: thunder/heavy rain/lightning/route):
             // Always-on auto-on for a bounded window, auto-off after.
             String sevS = firstOf(intent, "sev", "severity");
-            int sev = 1;
-            try { sev = Integer.parseInt(sevS == null ? "1" : sevS); }
-            catch (Exception ignored) {}
-            sev=clampSev(sev);
+            int sev = parseSevPure(sevS);
             String title = first(intent, "gcm.notification.title", "title");
             String body = first(intent, "gcm.notification.body", "body");
             String alertId = firstOf(intent, "alertId", "alert_id", "id");
@@ -1897,7 +1900,11 @@ public class PushReceiver extends BroadcastReceiver {
                         .event(eventId, metaAction, bundleKeys)
                         .place(firstOf(intent, "placeId"))
                         .prev(firstOf(intent, "prevAlertId"))
-                        .scope(firstOf(intent, "scopeKind")),
+                        .scope(firstOf(intent, "scopeKind"))
+                        .identity(serverType,
+                            localKeys==null?""
+                                :String.join(",",localKeys),
+                            type),
                     title,body,sev,pushCreatedAt,alertId);
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServerResultMeta(ctx, alertId, serverType,
@@ -1924,7 +1931,15 @@ public class PushReceiver extends BroadcastReceiver {
     // server stays silent). Stored even when the notification
     // could not be shown: the server did send it, and the local
     // path uses the same channel/permission.
-    static int clampSev(int sev){return sev<1?1:Math.min(sev,3);}
+    // Step 3 fail-safe: invalid sev (0/-1/missing/garbage)
+    // must buzz, never clamp into quiet-eligible sev1.
+    // Valid sev1/2/3 unchanged; above 3 clamps to 3.
+    static int clampSev(int sev){return sev<1?2:Math.min(sev,3);}
+    static int parseSevPure(String sevS){
+        if(sevS==null) return 2;
+        try{return clampSev(Integer.parseInt(sevS.trim()));}
+        catch(Exception e){return 2;}
+    }
     static long normalizeTsMs(long ts,long now){
         if(ts<=0) return now;
         if(ts<100000000000L) ts*=1000L;

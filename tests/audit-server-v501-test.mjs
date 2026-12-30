@@ -216,14 +216,16 @@ const routeMeta = w.bundleMeta([
 ], now);
 ok(routeMeta.nonNormal === true,
   'step1 server route bundle nonNormal');
+// Step 3 copy: action first, lead-in repeating the title
+// dropped, duplicate advice not repeated.
 ok(w.bodyWithAction(
     'Lightning nearby. Stay indoors, away from open fields, trees and water.',
     { hazard: 'lightning' }, 3) ===
-    'Lightning nearby.\nStay indoors, away from open fields, trees and water.',
+    'Stay indoors, away from open fields, trees and water.\nLightning nearby.',
   'step1 server lightning action trees water once');
 ok(w.bodyWithAction('Dense fog. Be careful on the road.',
     { hazard: 'fog_now' }, 2) ===
-    'Dense fog.\nVisibility low. Drive slowly.',
+    'Visibility low. Drive slowly.',
   'step1 server fog action in tray body');
 
 // Source guards for wired paths.

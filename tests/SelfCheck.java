@@ -719,6 +719,465 @@ public class SelfCheck{
               "Rain is coming suddenly. Chance 80%. Take an umbrella.",
               "rain_coming")),
            "step1 duplicate advice stripped");
+        // Step 3 copy polish + quiet decision.
+        Method polish=we.getDeclaredMethod("polishBodyPure",
+            String.class,String.class,String.class,
+            String.class,String.class,boolean.class);
+        polish.setAccessible(true);
+        ok("".equals(polish.invoke(null,
+              "Dense fog. Be careful on the road.","fog_now",
+              null,"","",false)),
+           "step3 fog body action-only");
+        ok("Chance of rain in the next 2 hours: 80%.".equals(
+            polish.invoke(null,
+              "Rain is coming suddenly. Chance of rain in the next 2 hours: 80%. Take an umbrella.",
+              "rain_coming",null,"","",false)),
+           "step3 rain detail kept");
+        ok("AQI 320.".equals(polish.invoke(null,
+              "Air is hazardous. AQI 320. Stay indoors if you can.",
+              "bad_air",null,"","",false)),
+           "step3 aqi detail kept");
+        ok("Sky now: Clear.\nMunshiganj - now 18°C, Clear".equals(
+            polish.invoke(null,
+              "Rain has stopped. Sky now: Clear.\nMunshiganj - now 18°C, Clear",
+              "rain_stopped",null,"","",false)),
+           "step3 bundle place kept");
+        ok("Dense fog.\nRain has stopped.".equals(
+            polish.invoke(null,
+              "Dense fog.\nRain has stopped.","fog_now",
+              null,"","",false)),
+           "step3 bundle secondary kept");
+        // Blocker 6: secondary hazard name + detail survive
+        // even when the primary line is polished.
+        ok("Visibility 50 m.\nRain has stopped. Roads are wet.".equals(
+            polish.invoke(null,
+              "Dense fog. Visibility 50 m.\nRain has stopped. Roads are wet.",
+              "fog_now",null,"","",false)),
+           "step3 bundle secondary detail kept");
+        ok("Chance 80%.\nDense fog. Be careful on the road.".equals(
+            polish.invoke(null,
+              "Rain is coming suddenly. Chance 80%.\nDense fog. Be careful on the road.",
+              "rain_coming",null,"","",false)),
+           "step3 bundle secondary line untouched");
+        ok("Munshiganj - now 18°C, Fog".equals(
+            polish.invoke(null,
+              "Dense fog.\nMunshiganj - now 18°C, Fog",
+              "fog_now",null,"","",false)),
+           "step3 single plus place polished");
+        ok("BMD warning text stays.".equals(polish.invoke(null,
+              "BMD warning text stays.","bmd_warning",
+              null,"","",false)),
+           "step3 unknown untouched");
+        // Blocker 2: BMD official text never polished,
+        // even with a derived hazard.
+        ok("Dense fog. Official text.".equals(
+            polish.invoke(null,"Dense fog. Official text.",
+              "fog_now",null,"","bmd_cap",false)),
+           "step3 bmd keys not polished");
+        ok("Dense fog. Official text.".equals(
+            polish.invoke(null,"Dense fog. Official text.",
+              "fog_now",null,"bmd:guid1","",false)),
+           "step3 bmd event not polished");
+        ok("Dense fog. Official text.".equals(
+            polish.invoke(null,"Dense fog. Official text.",
+              "rain_stopped","bmd-guid1","","",false)),
+           "step3 bmd canonical not polished");
+        ok("Dense fog. Official text.".equals(
+            polish.invoke(null,"Dense fog. Official text.",
+              "fog_now",null,"","",true)),
+           "step3 nonNormal not polished");
+        ok("Dense fog. Official text.".equals(
+            polish.invoke(null,"Dense fog. Official text.",
+              "bmd_warning",null,"","",false)),
+           "step3 bmd text not polished");
+        ok("Dense fog. Note text.".equals(
+            polish.invoke(null,"Dense fog. Note text.",
+              "reminder",null,"","",false)),
+           "step3 calendar note not polished");
+        // Blocker 1: quiet channel pre-create entry point
+        // is public static for MainActivity startup.
+        Method eqc=we.getMethod("ensureQuietChannel",
+            android.content.Context.class);
+        ok(Modifier.isPublic(eqc.getModifiers())
+            &&Modifier.isStatic(eqc.getModifiers())
+            &&"weather_info_quiet_v1".equals(
+                we.getField("QUIET_CHANNEL").get(null)),
+           "step3 quiet channel startup entry");
+        Method quiet=we.getDeclaredMethod("quietInfoPure",
+            String.class,int.class,String.class,
+            String.class,String.class,String.class,
+            boolean.class);
+        quiet.setAccessible(true);
+        ok(Boolean.TRUE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","rain_stop",false)),
+           "step3 rain stopped quiet");
+        ok(Boolean.TRUE.equals(quiet.invoke(null,
+              "full_moon",1,"moon:1:1","","","",false)),
+           "step3 moon quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",2,null,"","","rain_stop",false)),
+           "step3 sev2 never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",3,null,"","","rain_stop",false)),
+           "step3 sev3 never quiet");
+        // Blocker 5: invalid sev never quiet (fail-safe).
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",0,null,"","","rain_stop",false)),
+           "step3 sev0 never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",-1,null,"","","rain_stop",false)),
+           "step3 sev-1 never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "reminder",1,"calendar:1:2","","",
+              "calendar_reminder",false)),
+           "step3 calendar never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,"calendar:1:2","","",
+              "rain_stop",false)),
+           "step3 calendar canonical never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","update-silent",
+              "rain_stop",false)),
+           "step3 update untouched");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","route_departure",
+              false)),
+           "step3 route never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "",1,null,"","","",false)),
+           "step3 unknown buzzes");
+        // Blocker 2: BMD official never quiet, even with
+        // a derived info hazard at sev1.
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","bmd_cap",false)),
+           "step3 bmd keys never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"bmd:guid1","","",false)),
+           "step3 bmd event never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,"bmd-guid1","","","",false)),
+           "step3 bmd canonical never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","rain_stop",true)),
+           "step3 nonNormal never quiet");
+        // Blocker 4: calendar/reminder/holiday/test/route
+        // keys and calendar:/control: ids never quiet,
+        // whatever the hazard says.
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","",
+              "calendar_reminder",false)),
+           "step3 calendar key never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","reminder",false)),
+           "step3 reminder key never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","",
+              "calendar_holiday",false)),
+           "step3 holiday key never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","holiday",false)),
+           "step3 holiday key2 never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","test",false)),
+           "step3 test key never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"","","emergency_test",
+              false)),
+           "step3 test key2 never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"calendar:1:2","","",
+              false)),
+           "step3 calendar event never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "source_back",1,null,"control:server_ok","","",
+              false)),
+           "step3 control event never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "source_back",1,"control:server_ok","","","",
+              false)),
+           "step3 control canonical never quiet");
+        ok("Stay indoors. Wear a mask outdoors.".equals(
+            act.invoke(null,"bad_air",3,"")),
+           "step3 aqi sev3 indoors action");
+        // Step 3 audit fixes: bundle primary is the line
+        // whose lead belongs to the primary hazard, even
+        // when it is not first; secondary name/detail and
+        // a place-line-first stay untouched.
+        ok(("Rain has stopped. Roads are wet.\n"
+            +"Visibility 50 m.").equals(polish.invoke(null,
+              "Rain has stopped. Roads are wet.\n"
+              +"Dense fog. Visibility 50 m.","fog_now",
+              null,"","",false)),
+           "step3 bundle primary not first secondary kept");
+        ok(("Munshiganj - now 18°C, Fog\n"
+            +"Rain has stopped. Roads are wet.\n"
+            +"Visibility 50 m.").equals(polish.invoke(null,
+              "Munshiganj - now 18°C, Fog\n"
+              +"Rain has stopped. Roads are wet.\n"
+              +"Dense fog. Visibility 50 m.","fog_now",
+              null,"","",false)),
+           "step3 bundle place first primary not first");
+        ok(("Munshiganj - now 18°C, Clear\n"
+            +"Sky now: Clear.").equals(polish.invoke(null,
+              "Munshiganj - now 18°C, Clear\n"
+              +"Rain has stopped. Sky now: Clear.",
+              "rain_stopped",null,"","",false)),
+           "step3 place first single polished");
+        ok(("Rain has stopped. Roads are wet.\n"
+            +"Strong wind suddenly. Gusts 40.").equals(
+            polish.invoke(null,
+              "Rain has stopped. Roads are wet.\n"
+              +"Strong wind suddenly. Gusts 40.","fog_now",
+              null,"","",false)),
+           "step3 bundle no primary lead untouched");
+        // Missing space after the thunderstorm lead.
+        ok("Visibility 50 m.".equals(polish.invoke(null,
+              "Thunderstorm happening now.Visibility 50 m.",
+              "thunderstorm_now",null,"","",false)),
+           "step3 thunderstorm lead missing space");
+        ok(("May arrive within the next 2 hours. "
+            +"Chance 80%.").equals(polish.invoke(null,
+              "Thunderstorm may arrive within the next "
+              +"2 hours.Chance 80%.","thunderstorm_coming",
+              null,"","",false)),
+           "step3 thunderstorm replacement space joined");
+        // Guard parity: cal/calh, suffixed keys, prefixed
+        // ids, sim/server/control identities never quiet.
+        String[] guardKeys3={"cal","calh","reminder_1",
+            "holiday_2027","bmd_alert","a_test_b","testing",
+            "control_x","server_ok","server_down","sim",
+            "route_x"};
+        for(String gk:guardKeys3)
+            ok(Boolean.FALSE.equals(quiet.invoke(null,
+                  "rain_stopped",1,null,"","",gk,false)),
+               "step3 guard key never quiet "+gk);
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,"ev-calendar-1","","","",
+              false)),
+           "step3 ev-calendar id never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"push:bmd:1","","",
+              false)),
+           "step3 push bmd event never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,null,"cal:42","","",false)),
+           "step3 cal event never quiet");
+        ok(Boolean.FALSE.equals(quiet.invoke(null,
+              "rain_stopped",1,"calh:1","","","",false)),
+           "step3 calh id never quiet");
+        // Cancel/update actions guard case-insensitively.
+        for(String ga:new String[]{"CANCEL","Cancel-silent",
+                "All_Clear"," ALL-CLEAR ","UPDATE-SILENT"})
+            ok(Boolean.FALSE.equals(quiet.invoke(null,
+                  "rain_stopped",1,null,"",ga,"rain_stop",
+                  false)),
+               "step3 action never quiet "+ga.trim());
+        // Guard keys/ids also block polish (holiday and
+        // calendar/control copy stays exact).
+        for(String gk:new String[]{"holiday_2027",
+                "calendar_reminder","reminder_1",
+                "control_x","a_test_b"})
+            ok("Rain has stopped. Meeting at 5.".equals(
+                polish.invoke(null,
+                  "Rain has stopped. Meeting at 5.",
+                  "rain_stopped",null,"",gk,false)),
+               "step3 guard key not polished "+gk);
+        ok("Rain has stopped. Meeting at 5.".equals(
+            polish.invoke(null,
+              "Rain has stopped. Meeting at 5.",
+              "rain_stopped",null,"cal:42","",false)),
+           "step3 cal event not polished");
+        ok("Rain has stopped. Meeting at 5.".equals(
+            polish.invoke(null,
+              "Rain has stopped. Meeting at 5.",
+              "rain_stopped","ev-calendar-1","","",false)),
+           "step3 ev-calendar id not polished");
+        // Guard must not overreach: source_ok stays quiet.
+        ok(Boolean.TRUE.equals(quiet.invoke(null,
+              "source_back",1,null,"","","source_ok",false)),
+           "step3 source_ok still quiet");
+        // Empty-body fallback: bad_air sev1 lead-only
+        // polishes empty and has no action, so the final
+        // body falls back to the original (every hazard).
+        Method finalBody=we.getDeclaredMethod("finalBodyPure",
+            String.class,String.class,String.class,int.class,
+            String.class);
+        finalBody.setAccessible(true);
+        ok("".equals(polish.invoke(null,
+              "Air quality turned unhealthy.","bad_air",
+              null,"","",false)),
+           "step3 bad_air lead-only polishes empty");
+        ok("Air quality turned unhealthy.".equals(
+            finalBody.invoke(null,"",
+              "Air quality turned unhealthy.","bad_air",1,
+              "Bad air")),
+           "step3 bad_air sev1 final body fallback");
+        ok("Temperature suddenly risen.".equals(
+            finalBody.invoke(null,"",
+              "Temperature suddenly risen.","temp_rising",1,
+              "Temperature rising")),
+           "step3 temp rising final body fallback");
+        ok("Bad air".equals(finalBody.invoke(null,"","",
+              "bad_air",1,"Bad air")),
+           "step3 empty original title fallback");
+        ok("".equals(finalBody.invoke(null,"","Dense fog.",
+              "fog_now",2,"Dense fog")),
+           "step3 fog action fills final body");
+        // Quiet ternary wiring, pure channel choice.
+        Method channelFor=we.getDeclaredMethod(
+            "channelForPure",boolean.class,boolean.class);
+        channelFor.setAccessible(true);
+        ok("weather_info_quiet_v1".equals(
+            channelFor.invoke(null,true,false)),
+           "step3 quiet channel wiring");
+        ok("emergency_direct_v1".equals(
+            channelFor.invoke(null,false,true)),
+           "step3 emergency channel wiring");
+        ok("weather_alerts_direct_v1".equals(
+            channelFor.invoke(null,false,false)),
+           "step3 normal channel wiring");
+        // Flush sev fail-safe: missing/garbage (optInt
+        // fallback 0) buzzes at sev2, exact sev1 quiet.
+        Method flushSev=pa.getDeclaredMethod("flushSevPure",
+            int.class);
+        flushSev.setAccessible(true);
+        ok((Integer)flushSev.invoke(null,0)==2,
+           "step3 flush missing sev buzzes");
+        ok((Integer)flushSev.invoke(null,-1)==2,
+           "step3 flush garbage sev buzzes");
+        ok((Integer)flushSev.invoke(null,1)==1,
+           "step3 flush exact sev1 unchanged");
+        ok((Integer)flushSev.invoke(null,2)==2
+            &&(Integer)flushSev.invoke(null,3)==3
+            &&(Integer)flushSev.invoke(null,99)==3,
+           "step3 flush sev2 sev3 unchanged");
+        // key/localKeys fallback reaches the guard.
+        Method chooseKeys3=pa.getDeclaredMethod("chooseKeys",
+            String.class,String.class,String.class);
+        chooseKeys3.setAccessible(true);
+        String keyFallback=(String)chooseKeys3.invoke(null,
+            "","calendar_reminder","");
+        String localFallback=(String)chooseKeys3.invoke(
+            null,"","","reminder_1:1");
+        ok("calendar_reminder".equals(keyFallback)
+            &&Boolean.FALSE.equals(quiet.invoke(null,
+                  "rain_stopped",1,null,"","",keyFallback,
+                  false)),
+           "step3 key fallback guard quiet");
+        ok("reminder_1:1".equals(localFallback)
+            &&Boolean.FALSE.equals(quiet.invoke(null,
+                  "rain_stopped",1,null,"","",localFallback,
+                  false))
+            &&"Rain has stopped. Meeting at 5.".equals(
+                polish.invoke(null,
+                  "Rain has stopped. Meeting at 5.",
+                  "rain_stopped",null,"",localFallback,
+                  false)),
+           "step3 localKeys fallback guard polish quiet");
+        // Step3 fix: guard union keys+key+localKeys+type
+        // +scopeKind; a clean keys must not hide a guard
+        // in any other field, on polish and quiet paths.
+        Method guardUnion=we.getDeclaredMethod(
+            "guardUnionPure",String.class,String.class,
+            String.class,String.class,String.class);
+        guardUnion.setAccessible(true);
+        Method quietG=we.getDeclaredMethod("quietInfoPure",
+            String.class,int.class,String.class,
+            String.class,String.class,String.class,
+            boolean.class,String.class);
+        quietG.setAccessible(true);
+        Method polishG=we.getDeclaredMethod("polishBodyPure",
+            String.class,String.class,String.class,
+            String.class,String.class,boolean.class,
+            String.class);
+        polishG.setAccessible(true);
+        String[][] guardFields={
+            {"rain_stop","reminder_1","","",""},
+            {"rain_stop","","reminder_1:1","",""},
+            {"rain_stop","","","calendar_reminder",""},
+            {"rain_stop","","","","route"},
+            {"rain_stop","","","","bmd"},
+            {"rain_stop","cal","","",""}};
+        for(String[] gf:guardFields){
+            String union=(String)guardUnion.invoke(null,
+                gf[0],gf[1],gf[2],gf[3],gf[4]);
+            ok(Boolean.FALSE.equals(quietG.invoke(null,
+                  "rain_stopped",1,null,"","",gf[0],false,
+                  union)),
+               "step3 guard union never quiet "+union);
+            ok("Rain has stopped. Meeting at 5.".equals(
+                polishG.invoke(null,
+                  "Rain has stopped. Meeting at 5.",
+                  "rain_stopped",null,"",gf[0],false,union)),
+               "step3 guard union not polished "+union);
+        }
+        // scopeKind alone (clean keys) guards both paths;
+        // clean scopeKind keeps quiet/polish.
+        ok(Boolean.FALSE.equals(quietG.invoke(null,
+              "rain_stopped",1,null,"","","rain_stop",false,
+              "route")),
+           "step3 scopeKind route never quiet");
+        ok("Rain has stopped. Meeting at 5.".equals(
+            polishG.invoke(null,
+              "Rain has stopped. Meeting at 5.",
+              "rain_stopped",null,"","rain_stop",false,
+              "route")),
+           "step3 scopeKind route not polished");
+        ok(Boolean.TRUE.equals(quietG.invoke(null,
+              "rain_stopped",1,null,"","","rain_stop",false,
+              "primary")),
+           "step3 scopeKind primary still quiet");
+        // Exact sev: 1.9 never quiet (fetch/flush parse).
+        Method sevExact=pa.getDeclaredMethod(
+            "sevExactPure",Object.class);
+        sevExact.setAccessible(true);
+        Method flushSevObj=pa.getDeclaredMethod(
+            "flushSevPure",Object.class);
+        flushSevObj.setAccessible(true);
+        ok((Integer)sevExact.invoke(null,Double.valueOf(1.9))==0
+            &&(Integer)flushSevObj.invoke(null,
+                Double.valueOf(1.9))==2,
+           "step3 sev 1.9 buzzes not quiet");
+        ok((Integer)sevExact.invoke(null,"1.9")==0
+            &&(Integer)flushSevObj.invoke(null,"1abc")==2
+            &&(Integer)flushSevObj.invoke(null,
+                Boolean.TRUE)==2
+            &&(Integer)flushSevObj.invoke(null,
+                (Object)null)==2,
+           "step3 sev garbage buzzes");
+        ok((Integer)sevExact.invoke(null,Integer.valueOf(1))==1
+            &&(Integer)sevExact.invoke(null,"1")==1
+            &&(Integer)sevExact.invoke(null,
+                Double.valueOf(2.0))==2
+            &&(Integer)sevExact.invoke(null,
+                Double.valueOf(3.0))==3,
+           "step3 sev exact 1 2 3 unchanged");
+        // temp forecast lead parity + empty-body fallback.
+        ok("".equals(polish.invoke(null,
+              "Temperature suddenly dropped.",
+              "temp_falling_forecast",null,"","",false)),
+           "step3 temp falling forecast lead polished");
+        ok("Drop of 4 degrees expected.".equals(
+            polish.invoke(null,
+              "Temperature suddenly dropped. "
+              +"Drop of 4 degrees expected.",
+              "temp_falling_forecast",null,"","",false)),
+           "step3 temp falling forecast detail kept");
+        ok("".equals(polish.invoke(null,
+              "Temperature suddenly risen.",
+              "temp_rising_forecast",null,"","",false)),
+           "step3 temp rising forecast lead polished");
+        ok("Temperature suddenly risen.".equals(
+            finalBody.invoke(null,"",
+              "Temperature suddenly risen.",
+              "temp_rising_forecast",1,
+              "Temperature rising")),
+           "step3 temp rising forecast final fallback");
+        ok("".equals(finalBody.invoke(null,"",
+              "Temperature suddenly dropped.",
+              "temp_falling_forecast",1,
+              "Temperature falling")),
+           "step3 temp falling forecast action fills");
         Method holExp=we.getDeclaredMethod("holidayExpiryAt",long.class);
         holExp.setAccessible(true);
         long holCreated=java.time.Instant
@@ -1013,7 +1472,25 @@ public class SelfCheck{
         Method cs=push2.getDeclaredMethod("clampSev",int.class);
         cs.setAccessible(true);
         ok((Integer)cs.invoke(null,99)==3,"clampSev 99 v3.82");
-        ok((Integer)cs.invoke(null,0)==1,"clampSev 0 v3.82");
+        // Step 3 blocker 5: invalid sev buzzes (sev2),
+        // never clamps into quiet-eligible sev1.
+        ok((Integer)cs.invoke(null,0)==2,"clampSev 0 buzzes step3");
+        ok((Integer)cs.invoke(null,-1)==2,"clampSev -1 buzzes step3");
+        ok((Integer)cs.invoke(null,1)==1,"clampSev 1 unchanged step3");
+        ok((Integer)cs.invoke(null,2)==2,"clampSev 2 unchanged step3");
+        ok((Integer)cs.invoke(null,3)==3,"clampSev 3 unchanged step3");
+        Method ps=push2.getDeclaredMethod("parseSevPure",
+            String.class);
+        ps.setAccessible(true);
+        ok((Integer)ps.invoke(null,"1")==1,"parseSev 1 step3");
+        ok((Integer)ps.invoke(null,"2")==2,"parseSev 2 step3");
+        ok((Integer)ps.invoke(null,"3")==3,"parseSev 3 step3");
+        ok((Integer)ps.invoke(null,"0")==2,"parseSev 0 buzzes step3");
+        ok((Integer)ps.invoke(null,"-1")==2,"parseSev -1 buzzes step3");
+        ok((Integer)ps.invoke(null,"abc")==2,
+           "parseSev garbage buzzes step3");
+        ok((Integer)ps.invoke(null,(String)null)==2,
+           "parseSev missing buzzes step3");
         Method nt=push2.getDeclaredMethod("normalizeTsMs",long.class,long.class);
         nt.setAccessible(true);
         ok((Long)nt.invoke(null,1700000000L,1700000000000L)==1700000000000L,

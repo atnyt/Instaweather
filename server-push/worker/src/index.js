@@ -1528,15 +1528,173 @@ function actionLineHazard(hazard, sev, body) {
   if (h === "extreme_heat")
     return "Drink water and avoid direct sun.";
   if (h === "bad_air")
-    return sev >= 2 ? "Wear a mask outdoors." : "";
+    return sev >= 3 ? "Stay indoors. Wear a mask outdoors."
+      : sev >= 2 ? "Wear a mask outdoors." : "";
   if (h === "temp_falling" || h === "temp_falling_forecast")
     return "Wear warm clothing.";
   return "";
 }
+// Step 3 official/non-weather guard (pure): a BMD warning
+// keeps its official text and sound even when the derived
+// hazard looks like ordinary weather (fog/rain_stopped).
+// Signals: hazard, key/keys, eventId/canonicalId/alertId,
+// type/scopeKind/eventKey/controlId, or nonNormal. Calendar,
+// control, reminder, holiday, test and route are likewise
+// never polished away or quieted. Guard may be a string
+// (hazard or id) or an object carrying any of those fields.
+function step3Guarded(hazard, keys, guard) {
+  const g = guard && typeof guard === "object" ? guard : {};
+  if (g.nonNormal === true || g.nonNormal === 1 ||
+      g.nonNormal === "1" ||
+      (typeof g.nonNormal === "string" &&
+       g.nonNormal.trim().toLowerCase() === "true"))
+    return true;
+  if (g.controlId) return true;
+  // Token parity (Android idHasToken/guardKeys): split on
+  // every separator, so ev-calendar-1, push:bmd:1, cal:42,
+  // reminder_1, a_test_b and a bare string guard
+  // ("reminder"/"bmd"/"control") all guard alike.
+  const guarded = new Set(["bmd", "calendar", "cal", "calh",
+    "control", "holiday", "reminder", "test", "testing",
+    "route", "sim", "server_ok", "server_down"]);
+  const vals = [hazard, keys,
+      typeof guard === "string" ? guard : "",
+      g.hazard, g.key, g.keys, g.type, g.scopeKind,
+      g.eventId, g.canonicalId, g.alertId, g.eventKey,
+      g.controlId]
+    .flatMap(v => (Array.isArray(v) ? v : [v]));
+  // Android guardTokenPure contains-check: server-ok,
+  // server-down, server_ok-1 and foo_server_ok all guard,
+  // though no whole token equals server_ok/server_down.
+  if (vals.some(v => /server[_-](ok|down)/
+      .test(String(v || "").toLowerCase()))) return true;
+  const toks = vals
+    .flatMap(v => String(v || "").toLowerCase()
+      .split(/[,+\s:]+/)).filter(Boolean);
+  return toks.some(t => guarded.has(t) ||
+    /^server_(ok|down)(_|$)/.test(t) ||
+    t.split(/[^a-z0-9]+/).some(part => guarded.has(part)));
+}
+// Step 3 copy polish (pure, Android parity): drop a body
+// lead-in that only repeats the hazard title; detail stays.
+// Only the primary line is polished: the primary is chosen
+// by severity (meta.hazard), so wherever its line sits in
+// the bundle body only that line is cut and every secondary
+// line keeps its hazard name and detail unchanged. A
+// hazard with no matching lead in a bundle (unknown, e.g.
+// lightning, or known but absent) polishes nothing: every
+// line stays intact. A single alert line is always the
+// primary, so duplicate advice is still stripped even
+// when its lead does not match the hazard. With no hazard
+// at all the first non-place line is primary (legacy
+// callers; place line first is skipped, Android parity).
+function polishBody(body, guard) {
+  if (step3Guarded("", "", guard))
+    return String(body || "").trim();
+  const hz = guard && typeof guard === "object"
+    ? String(guard.hazard || "")
+    : typeof guard === "string" ? guard : "";
+  const lead = [
+    ["Thunderstorm happening now.", "", ["thunderstorm_now"]],
+    ["Thunderstorm may arrive within the next 2 hours.",
+     "May arrive within the next 2 hours.",
+     ["thunderstorm_coming"]],
+    ["Rain is coming suddenly.", "", ["rain_coming"]],
+    ["Rain has started.", "", ["rain_started"]],
+    ["Rain has stopped.", "", ["rain_stopped"]],
+    ["Heavy rain falling.", "", ["heavy_rain"]],
+    ["Extreme heat.", "", ["extreme_heat"]],
+    ["Heat suddenly increased.", "", ["extreme_heat"]],
+    ["Stormy wind coming.", "", ["strong_wind"]],
+    ["Strong wind suddenly.", "", ["strong_wind"]],
+    ["Dense fog is forecast in the coming hours.",
+     "Expected in the coming hours.", ["fog_forecast"]],
+    ["Dense fog.", "", ["fog_now"]],
+    ["Air is hazardous.", "", ["bad_air"]],
+    ["Air is very unhealthy.", "", ["bad_air"]],
+    ["Air quality turned unhealthy.", "", ["bad_air"]],
+    ["Temperature suddenly risen.", "", ["temp_rising"]],
+    ["Temperature suddenly dropped.", "", ["temp_falling"]],
+    ["Temperature will suddenly rise in the next 3 hours.",
+     "Expected in the next 3 hours.",
+     ["temp_rising_forecast"]],
+    ["Temperature will suddenly drop in the next 3 hours.",
+     "Expected in the next 3 hours.",
+     ["temp_falling_forecast"]]];
+  // Lead match needs no space after the full stop:
+  // "Thunderstorm happening now.Detail" still polishes.
+  const hits = (line, e) => line === e[0] ||
+    line.startsWith(e[0]);
+  const rawLines = String(body || "").split("\n")
+    .map(s => s.trim()).filter(Boolean);
+  const alertIdx = rawLines.map((s, i) => i)
+    .filter(i => !/ - now -?\d+(?:\.\d+)?°C,/
+      .test(rawLines[i]));
+  const matched = alertIdx.find(i =>
+    lead.some(e => e[2].includes(hz) &&
+      hits(stripDuplicateAdvice(rawLines[i]), e)));
+  const primary = matched !== undefined ? matched
+    : alertIdx.length > 1 && hz ? undefined
+    : alertIdx[0];
+  const out = [];
+  rawLines.forEach((line, i) => {
+    if (i !== primary) { out.push(line); return; }
+    let l = stripDuplicateAdvice(line);
+    for (const e of lead) {
+      if (!hits(l, e)) continue;
+      const rest = l.slice(e[0].length).trim();
+      const p = [e[1].trim(), rest].filter(Boolean).join(" ");
+      // Whole-line primary in a bundle stays: dropping it
+      // would leave only the secondary hazard named.
+      l = !p && alertIdx.length > 1 ? l : p;
+      break;
+    }
+    if (l) out.push(l);
+  });
+  return out.join("\n");
+}
+// Exact severity parse (pure): only exact 1/2/3 or
+// "1"/"2"/"3" count; "1abc", "1.9", missing, null, "",
+// false are invalid (NaN), never quiet sev1.
+function sevExactPure(v) {
+  return v === 1 || v === "1" ? 1
+    : v === 2 || v === "2" ? 2
+    : v === 3 || v === "3" ? 3 : NaN;
+}
+// Step 3 silent decision (pure, Android parity): exact
+// sev1 info only (invalid sev never quiet); BMD/calendar/
+// control/reminder/holiday/test/route/update never quiet,
+// identified by hazard, keys or eventId/canonicalId in
+// guard (string id or object); unknown payloads sound.
+function quietInfoPure(hazard, sev, action, keys, guard) {
+  if (sev !== 1) return false;
+  if (!["rain_stopped", "temp_falling_forecast",
+        "temp_rising_forecast", "source_back", "update",
+        "full_moon", "new_moon"].includes(hazard || ""))
+    return false;
+  const act = String(action || "").trim().toLowerCase();
+  if (act.startsWith("update") || act.startsWith("cancel")
+      || act.startsWith("all_clear")
+      || act.startsWith("all-clear"))
+    return false;
+  if (step3Guarded(hazard, keys, guard)) return false;
+  return true;
+}
 function bodyWithAction(body, meta, sev) {
-  const clean = stripDuplicateAdvice(body);
+  const clean = step3Guarded(meta && meta.hazard,
+      meta && (meta.keys || meta.key), meta)
+    ? String(body || "").trim() : polishBody(body, meta);
   const act = actionLineHazard(meta && meta.hazard, sev, clean);
-  return act && !clean.includes(act) ? act + "\n" + clean : clean;
+  const result = act && !clean.includes(act)
+    ? act + (clean ? "\n" + clean : "") : clean;
+  if (result) return result;
+  // Final fallback (Android finalBodyPure, every hazard):
+  // a lead-only/empty body with no action line must not
+  // post blank; keep the original text, else the title,
+  // else the hazard title.
+  return String(body || "").trim() ||
+    String((meta && meta.title) || "").trim() ||
+    titleForHazard(meta && meta.hazard, "Instaweather");
 }
 function ttlSecUntil(expiresAt, now) {
   return Math.floor(((expiresAt || 0) - (now || Date.now())) / 1000);
@@ -3923,7 +4081,8 @@ async function runCheck(env, fast) {
     step2Title = title; step2Kind = routeOnly ? "route"
       : "primary";
     const body = bodyWithAction(
-      fresh.map(a => a.text).join("\n"), meta, maxSev) +
+      fresh.map(a => a.text).join("\n"),
+      { ...meta, keys, eventId }, maxSev) +
       `\n${bundlePlace} - now ${Math.round(temp)}°C, ${condition(code)}`;
     step2Body = body;
     // alertId stays the per-send row id (ack/repush ledger);
@@ -3991,7 +4150,10 @@ async function runCheck(env, fast) {
       body: bodyWithAction(
         `${title} update. ${active.place || place} - now ` +
         `${Math.round(temp)}°C, ${condition(code)}`,
-        { hazard }, sev) };
+        { hazard, keys: active.keys,
+          nonNormal: active.nonNormal,
+          eventId: active.eventId,
+          scopeKind: active.scopeKind }, sev) };
   };
   // Unknown != gone: gated/degraded lightning, failed TAF,
   // unchecked route never count as danger absent.
@@ -4300,9 +4462,6 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     const meta = bundleMeta(fresh.map(a =>
       ({ ...a, titlePlace: p.name })), now);
     const title = meta.title;
-    const body = bodyWithAction(
-      fresh.map(a => a.text).join("\n"), meta, maxSev) +
-      `\n${p.name} - now ${Math.round(temp)}°C, ${condition(code)}`;
     const prevActive = (await activeList(scope)).find(e =>
       e.expiresAt > now &&
       (e.keys || []).some(k => keys.includes(k))) || null;
@@ -4310,6 +4469,10 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     const eventId = isUpdate ? prevActive.eventId
       : await resolveEventId(scope, keys, maxSev, now)
         .catch(() => makeEventId(scope, keys, maxSev, now));
+    const body = bodyWithAction(
+      fresh.map(a => a.text).join("\n"),
+      { ...meta, keys, eventId }, maxSev) +
+      `\n${p.name} - now ${Math.round(temp)}°C, ${condition(code)}`;
     step2EventId = eventId;
     step2Title = title; step2Body = body;
     const alertId = p.id + "-" + keys.join("+") + "-" + maxSev +
@@ -4378,7 +4541,10 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         body: bodyWithAction(
           `${title} update. ${p.name} - now ` +
           `${Math.round(temp)}°C, ${condition(code)}`,
-          { hazard }, sev) };
+          { hazard, keys: active.keys,
+            nonNormal: active.nonNormal,
+            eventId: active.eventId,
+            scopeKind: active.scopeKind }, sev) };
     }, { exceptEventId: step2EventId, scopeKind: "dual",
       unknown: aqiKnown ? null : new Set(["aqi"]) })
       .catch(() => "");
@@ -7352,8 +7518,22 @@ async function sendPush(env, token, msg) {
         ? { collapse_key: singleCollapseKey } : {}) } };
   if (msg.title && !msg.dataOnly) {
     message.notification = { title: displayTitle, body: msg.body };
-    message.android.notification = { channel_id: "alerts", sound: "default",
-      tag: msg.tag || "instaweather" };
+    // Step 3: sev1 info tray copy is quiet too (no sound),
+    // else the FCM tray track would buzz what the app
+    // deliberately posts silent. Calendar sev2 unaffected.
+    const quietTray = quietInfoPure(data.hazard,
+      sevExactPure(data.sev),
+      data.action, data.keys || data.key,
+      { eventId: data.eventId, canonicalId: data.canonicalId,
+        alertId: data.alertId, eventKey: data.eventKey,
+        controlId: data.controlId, type: data.type,
+        scopeKind: data.scopeKind, key: data.key,
+        nonNormal: data.nonNormal });
+    message.android.notification = quietTray
+      ? { channel_id: "weather_info_quiet_v1",
+          tag: msg.tag || "instaweather" }
+      : { channel_id: "alerts", sound: "default",
+          tag: msg.tag || "instaweather" };
   }
   const sendOne = async (m, retried) => {
     bumpSubreq();
@@ -7755,7 +7935,8 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   calendarFcmText, truncateUtf8, calParkAt, thunderConfirmed,
   thunderVote, tafDenseFogSoon, tafValidToMs, hazardForKey,
   hazardFromText, hazardExpiryMs, bundleMeta, ttlSecUntil,
-  stripDuplicateAdvice, actionLineHazard, bodyWithAction,
+  stripDuplicateAdvice, polishBody, quietInfoPure, sevExactPure,
+  actionLineHazard, bodyWithAction,
   nonNormalKeys, isNormalWeatherNotif, calendarChunks,
   calendarChunkKey, pruneSentKeys, controlRetryDue,
   controlFailBackoffMs, dhakaDayKey, cleanTombstones,

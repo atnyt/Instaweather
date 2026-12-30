@@ -21,6 +21,11 @@ public class WeatherEngine {
     // host queue bypass. Old sounding channels stay as fallback.
     public static final String DIRECT_CHANNEL="weather_alerts_direct_v1";
     public static final String EMERGENCY_DIRECT_CHANNEL="emergency_direct_v1";
+    // Step 3 quiet info channel: sev1 info only (rain
+    // stopped, temp forecast, source back, update, moon).
+    // DEFAULT importance, no sound/vibration, tray-visible.
+    // Calendar/reminder/holiday/test/route never use it.
+    public static final String QUIET_CHANNEL="weather_info_quiet_v1";
     public static final String RETENTION_DEFAULT_CHANNEL="instaweather_retention_default_test";
     static SharedPreferences p(Context c){return c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
 
@@ -1306,6 +1311,21 @@ public class WeatherEngine {
             }
         }
     }
+    // Step 3 quiet info channel (new ID: existing channel
+    // importance/sound cannot be lowered by code).
+    public static void ensureQuietChannel(Context ctx){
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationManager nm=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if(nm!=null&&nm.getNotificationChannel(QUIET_CHANNEL)==null){
+                NotificationChannel ch=new NotificationChannel(QUIET_CHANNEL,"Instaweather Info",NotificationManager.IMPORTANCE_DEFAULT);
+                ch.setDescription("Quiet info: rain stopped, forecast, update, moon");
+                ch.setSound(null,null);
+                ch.enableVibration(false);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
     // Central duplicate gate (v3.60, duplicate prai sunno): every
     // path (local check, push, pending flush, listener) funnels
     // through notifyAlertSev. Identical title+body delivered
@@ -1472,6 +1492,9 @@ public class WeatherEngine {
         String eventId=""; String action=""; String keysCsv="";
         String placeId=""; String prevAlertId="";
         String scopeKind="";
+        // Step 3 guard union: keys+key+localKeys+type+
+        // scopeKind, never narrowed by chooseKeys/merge.
+        String guardCsv="";
         AlertMeta(String h,long c,long e){
             hazard=h;createdAt=c;expiresAt=e;
             explicitHazard=h==null?"":h;explicitExpiresAt=e;
@@ -1488,7 +1511,16 @@ public class WeatherEngine {
             eventId=ev==null?"":ev;
             action=act==null?"":act;
             keysCsv=keys==null?"":keys;
+            return guard(keysCsv);
+        }
+        AlertMeta guard(String csv){
+            guardCsv=guardUnionPure(guardCsv,csv,"","","");
             return this;
+        }
+        AlertMeta identity(String key,String localKeys,
+                String type){
+            return guard(guardUnionPure("",key,localKeys,
+                type,""));
         }
         AlertMeta place(String pid){
             placeId=pid==null?"":pid; return this;
@@ -1497,7 +1529,8 @@ public class WeatherEngine {
             prevAlertId=pid==null?"":pid; return this;
         }
         AlertMeta scope(String sk){
-            scopeKind=sk==null?"":sk; return this;
+            scopeKind=sk==null?"":sk;
+            return guard(scopeKind);
         }
     }
     static boolean nonNormalKeys(String keysCsv){
@@ -1678,7 +1711,8 @@ public class WeatherEngine {
                 meta==null?0:meta.explicitExpiresAt);
         if(meta!=null) out.event(meta.eventId,meta.action,
             meta.keysCsv).place(meta.placeId)
-            .prev(meta.prevAlertId).scope(meta.scopeKind);
+            .prev(meta.prevAlertId).scope(meta.scopeKind)
+            .guard(meta.guardCsv);
         return out;
     }
     static String titleForHazard(String hazard,String fallback){
@@ -1729,6 +1763,316 @@ public class WeatherEngine {
             " If you are outside, go to a safe place."};
         for(String d:drop) b=b.replace(d,"");
         return b.trim();
+    }
+    // Step 3 identity guards (pure): a derived hazard
+    // (e.g. fog_now read from BMD text) must not hide the
+    // official/calendar/control origin carried by the
+    // canonical id, event id or bundle keys.
+    static boolean idHasTokenPure(String id,String token){
+        if(id==null) return false;
+        for(String p:id.trim().toLowerCase(Locale.US)
+                .split("[^a-z0-9]+"))
+            if(p.equals(token)) return true;
+        return false;
+    }
+    static java.util.List<String> keyTokensPure(
+            String keysCsv){
+        java.util.List<String> out=new ArrayList<String>();
+        if(keysCsv==null) return out;
+        for(String part:keysCsv.split("[,+]")){
+            String k=part.trim().toLowerCase(Locale.US);
+            int colon=k.indexOf(':');
+            if(colon>0) k=k.substring(0,colon);
+            if(k.length()>0) out.add(k);
+        }
+        return out;
+    }
+    static boolean bmdIdentityPure(String canonicalId,
+            String eventId,String keysCsv){
+        return idHasTokenPure(canonicalId,"bmd")
+            ||idHasTokenPure(eventId,"bmd")
+            ||idHasTokenPure(keysCsv,"bmd");
+    }
+    static boolean calendarControlIdPure(String canonicalId,
+            String eventId){
+        String[] tokens={"calendar","control","cal","calh"};
+        for(String t:tokens)
+            if(idHasTokenPure(canonicalId,t)
+                    ||idHasTokenPure(eventId,t))
+                return true;
+        return false;
+    }
+    // Guard parity (pure): calendar/control/cal/calh,
+    // holiday, reminder, test/testing, route, bmd, sim
+    // and server_ok/server_down identities never go
+    // quiet and are never copy-polished, whatever the
+    // derived hazard says. Token-exact, so prefixed ids
+    // (ev-calendar-1, push:bmd:1, cal:42, calh:1) and
+    // suffixed keys (reminder_1, holiday_2027,
+    // bmd_alert, a_test_b, control_*) all match, while
+    // source_ok / rain_stop / temp_swing stay clean.
+    static boolean guardTokenPure(String s){
+        if(s==null) return false;
+        String low=s.trim().toLowerCase(Locale.US);
+        if(low.contains("server_ok")
+                ||low.contains("server-ok")
+                ||low.contains("server_down")
+                ||low.contains("server-down"))
+            return true;
+        String[] tokens={"calendar","control","cal",
+            "calh","holiday","reminder","test","testing",
+            "route","bmd","sim"};
+        for(String t:tokens)
+            if(idHasTokenPure(low,t)) return true;
+        return false;
+    }
+    static boolean guardIdentityPure(String canonicalId,
+            String eventId,String keysCsv){
+        return bmdIdentityPure(canonicalId,eventId,keysCsv)
+            ||calendarControlIdPure(canonicalId,eventId)
+            ||guardTokenPure(canonicalId)
+            ||guardTokenPure(eventId)
+            ||guardKeysPure(keysCsv);
+    }
+    // Keys that must never go quiet, whatever the hazard
+    // says (same guard set as ids above).
+    static boolean guardKeysPure(String keysCsv){
+        if(guardTokenPure(keysCsv)) return true;
+        for(String k:keyTokensPure(keysCsv))
+            if(guardTokenPure(k)) return true;
+        return false;
+    }
+    // Guard identity union (pure): every identity field
+    // counts, a guard in key/localKeys/type/scopeKind
+    // is not hidden by a clean keys value (chooseKeys
+    // picks one; this unions all). Raw parts kept so
+    // prefixed/suffixed tokens still match.
+    static String guardUnionPure(String keys,String key,
+            String localKeys,String type,String scopeKind){
+        java.util.LinkedHashSet<String> out=
+            new java.util.LinkedHashSet<String>();
+        for(String part:new String[]{keys,key,localKeys,
+                type,scopeKind})
+            if(part!=null) for(String k:part.split("[,+]")){
+                String t=k.trim();
+                if(t.length()>0) out.add(t);
+            }
+        StringBuilder sb=new StringBuilder();
+        for(String k:out){
+            if(sb.length()>0) sb.append(",");
+            sb.append(k);
+        }
+        return sb.toString();
+    }
+    static boolean guardIdentityPure(String canonicalId,
+            String eventId,String keys,String key,
+            String localKeys,String type,String scopeKind){
+        return guardIdentityPure(canonicalId,eventId,
+            guardUnionPure(keys,key,localKeys,type,
+                scopeKind));
+    }
+    // Step 3 copy polish (pure, server parity): the title
+    // already names the hazard and the action line already
+    // gives the advice, so a body lead-in that only repeats
+    // the hazard is dropped; the detail after it stays.
+    // Only the real primary line (the line whose lead
+    // belongs to the primary hazard, wherever it sits in
+    // the bundle) is polished: secondary bundle lines
+    // keep their hazard name and detail untouched, and
+    // the place line survives wherever it sits.
+    // Unknown text is untouched.
+    // Hash-variant callers without identity use this form
+    // only to enumerate owner hashes; the notify path
+    // always passes the full identity below.
+    // Lead table: {hazard, lead-in, replacement}. The
+    // lead-in core ends at its period, so a missing space
+    // after it ("Thunderstorm happening now.Visibility")
+    // still polishes, and the replacement is re-joined
+    // with a space. Null = no lead matched.
+    static String applyLeadPure(String p,String hazard,
+            boolean anyHazard){
+        String[][] lead={
+            {"thunderstorm_now",
+             "Thunderstorm happening now.",""},
+            {"thunderstorm_coming",
+             "Thunderstorm may arrive within the next 2 hours.",
+             "May arrive within the next 2 hours."},
+            {"rain_coming","Rain is coming suddenly.",""},
+            {"rain_started","Rain has started.",""},
+            {"rain_stopped","Rain has stopped.",""},
+            {"heavy_rain","Heavy rain falling.",""},
+            {"extreme_heat","Extreme heat.",""},
+            {"extreme_heat","Heat suddenly increased.",""},
+            {"strong_wind","Stormy wind coming.",""},
+            {"strong_wind","Strong wind suddenly.",""},
+            {"fog_forecast",
+             "Dense fog is forecast in the coming hours.",
+             "Expected in the coming hours."},
+            {"fog_now","Dense fog.",""},
+            {"bad_air","Air is hazardous.",""},
+            {"bad_air","Air is very unhealthy.",""},
+            {"bad_air","Air quality turned unhealthy.",""},
+            {"temp_rising",
+             "Temperature suddenly risen.",""},
+            {"temp_rising_forecast",
+             "Temperature suddenly risen.",""},
+            {"temp_falling",
+             "Temperature suddenly dropped.",""},
+            {"temp_falling_forecast",
+             "Temperature suddenly dropped.",""}};
+        for(String[] pair:lead){
+            if(!anyHazard&&!pair[0].equals(hazard))
+                continue;
+            if(p.equals(pair[1])) return pair[2];
+            if(p.startsWith(pair[1])){
+                String rest=p.substring(
+                    pair[1].length()).trim();
+                if(pair[2].length()==0) return rest;
+                return rest.length()==0?pair[2]
+                    :pair[2]+" "+rest;
+            }
+        }
+        return null;
+    }
+    static String polishBodyPure(String body,String hazard){
+        return polishBodyPure(body,hazard,null,"","",false);
+    }
+    static String polishBodyPure(String body,String hazard,
+            String canonicalId,String eventId,
+            String keysCsv,boolean nonNormal){
+        return polishBodyPure(body,hazard,canonicalId,
+            eventId,keysCsv,nonNormal,"");
+    }
+    static String polishBodyPure(String body,String hazard,
+            String canonicalId,String eventId,
+            String keysCsv,boolean nonNormal,
+            String guardCsv){
+        // Official BMD text (bmd_cap/nonNormal/derived
+        // hazard alike), Calendar/control/holiday/
+        // reminder/test/route/sim/server identities
+        // (id, event or keys) are never rewritten by
+        // weather copy polish.
+        String hz=hazard==null?"":hazard;
+        if(nonNormal||hz.equals("bmd_warning")
+                ||hz.equals("reminder")
+                ||hz.equals("holiday")
+                ||guardTokenPure(hz)
+                ||guardIdentityPure(canonicalId,eventId,
+                    keysCsv,"","",guardCsv,""))
+            return body==null?"":body.trim();
+        String b=body==null?"":body;
+        // Bundle guard: title/action name only the primary
+        // hazard, so only its line is polished, even when
+        // it is not the first line. Secondary lines stay
+        // exactly as written (hazard name and detail),
+        // never polished away. No primary lead found in a
+        // bundle = polish nothing (fail-safe).
+        String[] lines=b.split("\n",-1);
+        int alertLines=0; int firstAlert=-1; int primary=-1;
+        for(int i=0;i<lines.length;i++){
+            String t=lines[i].trim();
+            // Place line is not an alert line, wherever
+            // it sits (first, middle or last).
+            if(t.length()>0&&!t.matches(
+                    ".* - now -?[0-9]+(\\.[0-9]+)?°C,.*")){
+                alertLines++;
+                if(firstAlert<0) firstAlert=i;
+                if(primary<0&&applyLeadPure(
+                        stripDuplicateAdvice(t,hazard),
+                        hz,false)!=null)
+                    primary=i;
+            }
+        }
+        if(alertLines<=1) primary=firstAlert;
+        StringBuilder out=new StringBuilder();
+        for(int i=0;i<lines.length;i++){
+            String l=lines[i].trim();
+            if(i==primary){
+                String p0=stripDuplicateAdvice(l,hazard);
+                String p=applyLeadPure(p0,hz,
+                    alertLines<=1);
+                if(p==null) p=p0;
+                // Whole-line primary in a bundle stays:
+                // dropping it would leave the bundle body
+                // naming only the secondary hazard.
+                if(p.length()==0&&alertLines>1) p=p0;
+                l=p;
+            }
+            if(l.length()==0) continue;
+            if(out.length()>0) out.append("\n");
+            out.append(l);
+        }
+        return out.toString();
+    }
+    // Final body fallback (pure, every hazard): polish
+    // may empty a lead-only body (e.g. bad_air sev1,
+    // whose action line is empty). The posted body must
+    // never be blank: keep the original text, else the
+    // title. When an action line exists it fills the
+    // display body, so an empty polished body stays.
+    static String finalBodyPure(String polished,
+            String original,String hazard,int sev,
+            String title){
+        String p=polished==null?"":polished.trim();
+        if(p.length()>0) return polished;
+        if(actionLineHazard(hazard,sev,p).length()>0)
+            return p;
+        String o=original==null?"":original.trim();
+        if(o.length()>0) return o;
+        String t=title==null?"":title.trim();
+        return t.length()>0?t
+            :titleForHazard(hazard,"Instaweather");
+    }
+    // Quiet/emergency/normal channel choice (pure wiring
+    // for the notify ternary).
+    static String channelForPure(boolean quiet,
+            boolean emerg){
+        return quiet?QUIET_CHANNEL
+            :emerg?EMERGENCY_DIRECT_CHANNEL
+            :DIRECT_CHANNEL;
+    }
+    // Step 3 silent decision (pure, server parity): only
+    // exact sev1 info hazards go quiet. BMD official
+    // (bmd_cap/nonNormal/derived hazard), calendar,
+    // control, reminder/holiday/test/route keys, source
+    // problem and Step 2 updates never go quiet; invalid
+    // sev (0/-1) and unknown/old payloads keep buzzing
+    // (fail-safe).
+    static boolean quietInfoPure(String hazard,int sev,
+            String canonicalId,String eventId,String action,
+            String keysCsv,boolean nonNormal){
+        return quietInfoPure(hazard,sev,canonicalId,eventId,
+            action,keysCsv,nonNormal,"");
+    }
+    static boolean quietInfoPure(String hazard,int sev,
+            String canonicalId,String eventId,String action,
+            String keysCsv,boolean nonNormal,
+            String guardCsv){
+        if(sev!=1||nonNormal) return false;
+        String h=hazard==null?"":hazard;
+        if(!(h.equals("rain_stopped")
+                ||h.equals("temp_falling_forecast")
+                ||h.equals("temp_rising_forecast")
+                ||h.equals("source_back")
+                ||h.equals("update")
+                ||h.equals("full_moon")
+                ||h.equals("new_moon"))) return false;
+        // Guard parity: BMD/calendar/control/cal/calh/
+        // holiday/reminder/test/route/sim/server_ok/
+        // server_down identity in id, event or keys
+        // never goes quiet.
+        if(guardIdentityPure(canonicalId,eventId,keysCsv,
+                "","",guardCsv,""))
+            return false;
+        // Step 2 update/cancel actions never go quiet,
+        // case-insensitively.
+        String a=action==null?""
+            :action.trim().toLowerCase(Locale.US);
+        if(a.startsWith("update")||a.startsWith("cancel")
+                ||a.startsWith("all_clear")
+                ||a.startsWith("all-clear"))
+            return false;
+        return true;
     }
     static boolean isNormalWeather(String title,int sev){
         if(sev>=3) return false;
@@ -2080,10 +2424,14 @@ public class WeatherEngine {
         String t=title==null?"":title;
         String b=body==null?"":body;
         String stripped=stripDuplicateAdvice(b,hazard);
+        // Step 3: notify now hashes the polished body.
+        String polished=polishBodyPure(b,hazard);
         String hzTitle=titleForHazard(hazard,t);
         String[] hashes={
             alertHash(t,b),alertHash(t,stripped),
             alertHash(hzTitle,stripped),
+            alertHash(hzTitle,polished),
+            alertHash(t,polished),
             alertHash(hzTitle,b)};
         for(String h:hashes)
             if(!out.contains(h)) out.add(h);
@@ -3277,7 +3625,11 @@ public class WeatherEngine {
                 &&(title0.equals("BMD warning")
                 ||title0.endsWith(": "+hazardTitle))
             ?title0:hazardTitle;
-        final String body=stripDuplicateAdvice(body0,meta.hazard);
+        final String body=finalBodyPure(
+            polishBodyPure(body0,meta.hazard,
+                canonicalId,meta.eventId,meta.keysCsv,
+                meta.nonNormal,meta.guardCsv),
+            body0,meta.hazard,sev,title);
         // eventTs=0 means "requested now": stamp the ENTRY
         // instant, so a call queued (main-thread hop, lock
         // wait) before an Emergency Stop is suppressed by
@@ -3468,7 +3820,8 @@ public class WeatherEngine {
         if(h.equals("extreme_heat"))
             return "Drink water and avoid direct sun.";
         if(h.equals("bad_air"))
-            return sev>=2?"Wear a mask outdoors.":"";
+            return sev>=3?"Stay indoors. Wear a mask outdoors."
+                :sev>=2?"Wear a mask outdoors.":"";
         if(h.equals("temp_falling")
                 ||h.equals("temp_falling_forecast"))
             return "Wear warm clothing.";
@@ -3512,10 +3865,16 @@ public class WeatherEngine {
         LAST_DEFERRED.set(Boolean.FALSE);
         try{
         boolean emerg=sev>=3;
+        // Step 3: sev1 info posts quiet (tray only, no
+        // sound/heads-up); everything else unchanged.
+        boolean quiet=quietInfoPure(meta.hazard,sev,
+            canonicalId,meta.eventId,meta.action,
+            meta.keysCsv,meta.nonNormal,meta.guardCsv);
         ensureDirectChannels(ctx);
+        if(quiet) ensureQuietChannel(ctx);
         if(emerg) ensureEmergencyChannel(ctx); else ensureChannel(ctx);
         NotificationManager nm0=(NotificationManager)ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        String directId=emerg?EMERGENCY_DIRECT_CHANNEL:DIRECT_CHANNEL;
+        String directId=channelForPure(quiet,emerg);
         // v3.72 sev3 sound notification permission theke
         // alada: notification blocked/channel namano thakleo
         // emergency sound+vibration bajbe, status-e sotorkota.
@@ -3580,6 +3939,9 @@ public class WeatherEngine {
                             ?canonicalId:hash,canonicalId);
                 return true;
             }
+            // Quiet info muted/off by the user: terminal,
+            // never retry-loop an info note into a buzz.
+            if(quiet) return true;
             if(!emerg) return false; // unclaimed: retry can deliver
             EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
@@ -3633,7 +3995,7 @@ public class WeatherEngine {
         String act=actionLineHazard(meta.hazard,sev,body);
         String dispBody=act.length()>0
             &&!(body!=null&&body.contains(act))
-            ?act+"\n"+(body==null?"":body)
+            ?act+(body!=null&&body.length()>0?"\n"+body:"")
             :(body==null?"":body);
         String channelId=directId;
         Notification.Builder b;
@@ -3651,9 +4013,11 @@ public class WeatherEngine {
          .setStyle(new Notification.BigTextStyle().bigText(dispBody))
          .setContentIntent(pi)
          .setAutoCancel(true)
-         .setPriority(emergNotif&&!oldEmerg
+         .setPriority(quiet?Notification.PRIORITY_DEFAULT
+             :emergNotif&&!oldEmerg
              ?Notification.PRIORITY_MAX:Notification.PRIORITY_HIGH)
-         .setCategory(Notification.CATEGORY_ALARM)
+         .setCategory(quiet?Notification.CATEGORY_STATUS
+             :Notification.CATEGORY_ALARM)
          // Calendar reminders (normal, important backup)
          // are private on the lock screen, consistently.
          .setVisibility((canonicalId!=null
@@ -3698,7 +4062,7 @@ public class WeatherEngine {
             b.getExtras().putString("eventId",meta.eventId);
         boolean silentUpdate0=
             "update-silent".equals(meta.action);
-        if(silentUpdate0) b.setOnlyAlertOnce(true);
+        if(silentUpdate0||quiet) b.setOnlyAlertOnce(true);
         applySyntheticDeleteProbe(ctx,b,canonicalId,id,
             displayTitle(title,sev),nowMs);
         if(canonicalId!=null&&canonicalId.length()>0){
@@ -3747,10 +4111,12 @@ public class WeatherEngine {
         // Step 2 silent UPDATE: replace in place, no sound.
         // Escalation arrives as plain update and buzzes.
         boolean silentUpdate=silentUpdate0;
-        boolean directOk=silentUpdate?true
+        // Step 3 quiet info: posted, deliberately no sound
+        // and no sounding fallback (directOk stays true).
+        boolean directOk=(silentUpdate||quiet)?true
             :DirectSound.play(ctx,sev,ownerId,
             eventTs>0?eventTs:nowMs);
-        String playOutcome=silentUpdate?"played"
+        String playOutcome=(silentUpdate||quiet)?"played"
             :DirectSound.lastPlayOutcome();
         // Duplicate arrival while the SAME owner's sound is
         // still deferred: not heard yet. Treat as deferred
@@ -6009,7 +6375,7 @@ public class WeatherEngine {
                 // and the dedupe timestamps below are not burned
                 // when undelivered, so the alert can still fire.
                 if(anyEmerg){
-                    try{ EmergencyCoordinator.onSev3(ctx,alertHash(bundleTitle,stripDuplicateAdvice(body.toString(),bundleMeta.hazard)),"local"); }
+                    try{ EmergencyCoordinator.onSev3(ctx,alertHash(bundleTitle,polishBodyPure(body.toString(),bundleMeta.hazard,null,bundleMeta.eventId,bundleMeta.keysCsv,bundleMeta.nonNormal,bundleMeta.guardCsv)),"local"); }
                     catch(Exception ignored){}
                 }
             }
