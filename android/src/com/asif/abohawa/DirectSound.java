@@ -139,8 +139,8 @@ public class DirectSound {
         DEFERRED_OUTCOMES=new java.util.HashMap<Long,Integer>();
     private static final java.util.Map<Long,String>
         DEFERRED_TOKEN_OWNER=new java.util.HashMap<Long,String>();
-    // Deferred-dropped waiters: {owner, token} in arrival
-    // order. Their expiry fires when the blocking deferred
+    // Deferred-dropped waiters: {owner, token, sev} in
+    // arrival order. Their expiry fires when the blocking deferred
     // slot frees, so the caller retries then instead of
     // busy-looping or hanging until an unrelated flush.
     private static final java.util.List<Object[]>
@@ -321,7 +321,8 @@ public class DirectSound {
             // Waiters), never a hang or a busy retry loop.
             long waiterToken=++deferredTokenCounter;
             DEFERRED_WAITERS.add(new Object[]{own,
-                Long.valueOf(waiterToken)});
+                Long.valueOf(waiterToken),
+                Integer.valueOf(sev)});
             while(DEFERRED_WAITERS.size()>8){
                 Object[] old=DEFERRED_WAITERS.remove(0);
                 final String oldOwner=(String)old[0];
@@ -422,15 +423,53 @@ public class DirectSound {
         deferredSev=0; deferredOwner="";
         dropDeferredCallbacksLocked();
     }
+    // Caller holds the class lock. Cancelling an owner
+    // (cancel/all-clear/supersede) must purge BOTH the
+    // deferred slot and any dropped-waiter entry for it:
+    // a surviving waiter later fired onExpired, the
+    // caller requeued, and the cancelled alert buzzed
+    // again. Outcomes record cancelled (-1) and the
+    // callbacks drop, so no requeue path survives.
+    // Sev-capped stop: a covering copy at sevCap must
+    // never silence a queued/deferred escalation above
+    // it (same owner hash, higher sev).
+    static boolean stopCappedPure(int soundSev,int sevCap){
+        return soundSev<=sevCap;
+    }
     static void cancelDeferredLocked(String owner){
-        if(owner!=null&&owner.length()>0
-                &&owner.equals(deferredOwner)){
+        cancelDeferredLocked(owner,99);
+    }
+    static void cancelDeferredLocked(String owner,int sevCap){
+        if(owner==null||owner.length()==0) return;
+        boolean freed=false;
+        if(owner.equals(deferredOwner)
+                &&stopCappedPure(deferredSev,sevCap)){
             recordDeferredOutcomeLocked(deferredGen,owner,-1);
             DEFERRED_CBS_BY_TOKEN.remove(
                 Long.valueOf(deferredGen));
             deferredGen=++deferredTokenCounter;
             deferredSev=0; deferredOwner="";
-            DEFERRED_CBS.remove(owner);
+            freed=true;
+        }
+        java.util.Iterator<Object[]> wit=
+            DEFERRED_WAITERS.iterator();
+        while(wit.hasNext()){
+            Object[] w=wit.next();
+            int wSev=w.length>2&&w[2] instanceof Integer
+                ?((Integer)w[2]).intValue():99;
+            if(owner.equals(w[0])
+                    &&stopCappedPure(wSev,sevCap)){
+                long tok=((Long)w[1]).longValue();
+                recordDeferredOutcomeLocked(tok,owner,-1);
+                DEFERRED_CBS_BY_TOKEN.remove(
+                    Long.valueOf(tok));
+                wit.remove();
+            }
+        }
+        // Owner-keyed callback drops only when no higher
+        // deferred/waiter for this owner survives the cap.
+        if(!isDeferred(owner)) DEFERRED_CBS.remove(owner);
+        if(freed){
             Thread ft=new Thread(new Runnable(){public void run(){
                 fireDeferredWaiters(); }});
             ft.setDaemon(true); ft.start();
@@ -476,13 +515,22 @@ public class DirectSound {
         return did;
     }
     public static synchronized boolean stopIfOwner(String owner){
+        return stopIfOwnerCapped(owner,99);
+    }
+    // Sev-capped variant: deferred/waiter/preparing/
+    // playing sound above sevCap (queued escalation
+    // under the same owner) is never silenced.
+    public static synchronized boolean stopIfOwnerCapped(
+            String owner,int sevCap){
         if(owner==null||owner.length()==0) return false;
-        cancelDeferredLocked(owner);
+        cancelDeferredLocked(owner,sevCap);
         boolean did=false;
-        if(pendingSev!=0&&owner.equals(pendingOwner)){
+        if(pendingSev!=0&&owner.equals(pendingOwner)
+                &&stopCappedPure(pendingSev,sevCap)){
             cancelPendingLocked(); did=true;
         }
-        if(player!=null&&owner.equals(playingOwner)){
+        if(player!=null&&owner.equals(playingOwner)
+                &&stopCappedPure(playingSev,sevCap)){
             stopLocked(); did=true;
         }
         return did;

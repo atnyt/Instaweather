@@ -1711,7 +1711,9 @@ public class PushReceiver extends BroadcastReceiver {
                 String prevTag = firstOf(intent, "prevAlertId");
                 WeatherEngine.cancelEventTray(ctx, eventId,
                     prevTag != null ? prevTag : alertId,
-                    cancelExpires, bundleKeys);
+                    cancelExpires, bundleKeys,
+                    firstOf(intent, "placeId"),
+                    firstOf(intent, "scopeKind"));
                 PendingAlerts.removePendingByEvent(ctx, eventId);
                 prefs(ctx).edit().putLong("fcmLastPushAt", now)
                     .apply();
@@ -1768,6 +1770,22 @@ public class PushReceiver extends BroadcastReceiver {
             if (!step2Update && sev >= 2 && alertId != null
                     && alertId.length() > 0
                     && trayAlertSeen(pr, alertId, now)) {
+                // Tray-first slot record: later UPDATE /
+                // CANCEL must find this original tray slot.
+                {
+                    long tExp=0;
+                    try{ tExp=Long.parseLong(
+                        firstOf(intent,"expiresAt")); }
+                    catch(Exception ignored){}
+                    String tHz=firstOf(intent,"hazard");
+                    if(tHz==null||tHz.length()==0)
+                        tHz=WeatherEngine.hazardFromKeys(
+                            bundleKeys,sev,body);
+                    WeatherEngine.adoptTraySlot(ctx,eventId,
+                        alertId,sev,tHz,bundleKeys,tExp,
+                        firstOf(intent,"placeId"),
+                        firstOf(intent,"scopeKind"));
+                }
                 recordServerAlert(ctx, alertId, serverType,
                     bundleKeys, eventId, now, true,
                     originalBuzzStamp(pr, alertId,
@@ -1786,6 +1804,24 @@ public class PushReceiver extends BroadcastReceiver {
             String[] localKeys = bundleLocalKeys(bundleKeys, serverType);
             if (!step2Update
                     && localAlreadyBuzzed(pr, localKeys, eventId, sev, now)) {
+                // Tray copy landed too: it owns the slot,
+                // local duplicate tray leaves.
+                if(sev>=2&&alertId!=null
+                        &&alertId.length()>0
+                        &&trayAlertSeen(pr,alertId,now)){
+                    long tExp=0;
+                    try{ tExp=Long.parseLong(
+                        firstOf(intent,"expiresAt")); }
+                    catch(Exception ignored){}
+                    String tHz=firstOf(intent,"hazard");
+                    if(tHz==null||tHz.length()==0)
+                        tHz=WeatherEngine.hazardFromKeys(
+                            bundleKeys,sev,body);
+                    WeatherEngine.adoptTraySlot(ctx,eventId,
+                        alertId,sev,tHz,bundleKeys,tExp,
+                        firstOf(intent,"placeId"),
+                        firstOf(intent,"scopeKind"));
+                }
                 recordServerAlert(ctx, alertId, serverType,
                     bundleKeys, eventId, now, true,
                     originalBuzzStamp(pr, alertId, localKeys,
@@ -1837,11 +1873,21 @@ public class PushReceiver extends BroadcastReceiver {
                     WeatherEngine.activeEvent(ctx, eventId);
                 int activeSev = active == null ? 0
                     : active.optInt("sev", 0);
-                // No active slot: nothing to escalate from,
-                // never buzz as a fresh alert.
-                metaAction = active != null
-                    && sev > activeSev ? "update"
-                    : "update-silent";
+                // No active slot (first alert missed): buzz
+                // by severity; known slot de-escalation
+                // stays silent.
+                String prevId=firstOf(intent,
+                    "prevAlertId");
+                boolean alreadyBuzzed = active == null
+                    && sev >= 2
+                    && (trayAlertSeen(pr, alertId, now)
+                        || (prevId!=null&&prevId.length()>0
+                            && trayAlertSeen(pr, prevId, now))
+                        || localBuzzState(pr, localKeys,
+                            eventId, sev, now) >= 1);
+                metaAction = WeatherEngine.step2UpdateAction(
+                    active != null, activeSev, sev,
+                    alreadyBuzzed);
             }
             WeatherEngine.AlertMeta pushMeta=
                 WeatherEngine.resolveMeta(
@@ -1849,7 +1895,9 @@ public class PushReceiver extends BroadcastReceiver {
                         pushCreatedAt,pushExpiresAt,pushNonNormal)
                         .explicit(rawPushHazard,pushExpiresAt)
                         .event(eventId, metaAction, bundleKeys)
-                        .place(firstOf(intent, "placeId")),
+                        .place(firstOf(intent, "placeId"))
+                        .prev(firstOf(intent, "prevAlertId"))
+                        .scope(firstOf(intent, "scopeKind")),
                     title,body,sev,pushCreatedAt,alertId);
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServerResultMeta(ctx, alertId, serverType,

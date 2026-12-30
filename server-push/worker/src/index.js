@@ -1477,6 +1477,22 @@ function bundleMeta(alerts, createdAt) {
   }
   if (!primary) return { hazard: "", createdAt, expiresAt: 0,
     nonNormal, title: "Instaweather" };
+  // Route departure+emergency bundle: earliest expiry
+  // (departure+30m) killed the still-live emergency
+  // tray/episode while route checks run to departure+3h
+  // and dedupe blocked re-alert. Keep the later of the
+  // two route expiries; sweep cancels when danger ends.
+  const routeKeys = (alerts || []).map(a => a.key);
+  if (routeKeys.includes("route_departure") &&
+      routeKeys.includes("route_emergency") &&
+      routeKeys.every(k => k.startsWith("route_")))
+    earliest = Math.max(...(alerts || [])
+      .filter(a => a.key.startsWith("route_"))
+      .map(a => Number.isFinite(a.expiresAt) && a.expiresAt > 0
+        ? a.expiresAt
+        : createdAt + hazardExpiryMs(
+            a.hazard || hazardForKey(a.key, a.sev, a.text),
+            a.sev)));
   const placePrefix = primary.titlePlace
     ? primary.titlePlace + ": " : "";
   return { hazard: primary.hazard, createdAt,
@@ -1536,6 +1552,13 @@ function pendingExpiryMs(sev) {
 }
 let pendingReady = false;
 let pendingInitPromise = null;
+// Split-brain guard: with D1 bound, pending lives ONLY in
+// D1. A migration/init failure must fail the store (retry
+// next check, dedupe unburned), never fall back to the
+// Cache pending-list that D1 readers cannot see. The Cache
+// list is only for the no-D1 deployment.
+function pendingFallbackAllowed(hasDb) { return !hasDb; }
+function pendingDbBound() { return !!(ENV && ENV.DB); }
 async function pendingInit() {
   if (!ENV || !ENV.DB) return false;
   if (pendingReady) return true;
@@ -1563,12 +1586,76 @@ async function pendingInitOnce() {
       // Calendar backup rows repush as their own type with
       // the eventKey the phone dedupes by (claimShown).
       "type TEXT", "eventKey TEXT", "important INTEGER",
-      "hazard TEXT", "action TEXT"]) {
+      "hazard TEXT", "action TEXT", "prevAlertId TEXT",
+      "scopeKind TEXT"]) {
     try {
       bumpSubreq();
       await ENV.DB.prepare(
         "ALTER TABLE pending_alerts ADD COLUMN " + col).run();
-    } catch {}
+    } catch (e) {
+      // Duplicate column is the expected migration path;
+      // anything else is logged and decided by the column
+      // verification below, never silently swallowed.
+      if (!/duplicate column/i.test(String(e && e.message || e)))
+        console.error("pending migration failed", col,
+          String(e && e.message || e).slice(0, 120));
+    }
+  }
+  // Verify the columns the INSERT names really exist: a
+  // failed migration used to set pendingReady anyway and
+  // every later store threw against the missing column
+  // for the isolate's whole life. Throwing here clears
+  // pendingInitPromise, so the next call retries init.
+  bumpSubreq();
+  const cols = await ENV.DB.prepare(
+    "PRAGMA table_info(pending_alerts)").all();
+  const have = new Set(((cols && cols.results) || [])
+    .map(r => r.name));
+  const need = ["alertId", "eventId", "keys", "place",
+    "placeId", "type", "eventKey", "important", "hazard",
+    "action", "prevAlertId", "scopeKind", "repushCount",
+    "lastPushAt"];
+  const missing = need.filter(c => !have.has(c));
+  if (missing.length) {
+    console.error("pending migration missing columns",
+      missing.join(","));
+    throw new Error("pending migration incomplete");
+  }
+  // One-time legacy migration: rows an older build wrote
+  // to the Cache pending-list (pre-D1, or the old init-
+  // failure fallback) move into D1, then the Cache copy
+  // is deleted so the two stores cannot diverge again.
+  // Strict reads/writes: any failure throws and init
+  // retries instead of declaring ready over split state.
+  bumpSubreq();
+  const legacyRes = await caches.default.match(
+    cacheKey("pending-list"));
+  if (legacyRes) {
+    const legacy = await legacyRes.json();
+    if (!Array.isArray(legacy))
+      throw new Error("pending legacy list corrupt");
+    const now = Date.now();
+    const rows = legacy.filter(x => x && x.alertId &&
+      !x.ackedAt && x.expiresAt > now);
+    if (rows.length) {
+      bumpSubreq(rows.length);
+      await ENV.DB.batch(rows.map(x => ENV.DB.prepare(
+        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action,prevAlertId,scopeKind)" +
+        " VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(x.alertId, x.key || "", x.title || "",
+          x.body || "", x.sev || 1, x.createdAt || now,
+          x.expiresAt, x.repushCount || 0,
+          x.lastPushAt || null, x.eventId || x.alertId,
+          Array.isArray(x.keys) ? x.keys.join(",")
+            : (x.keys || x.key || ""),
+          x.place || "", x.placeId || "",
+          x.type || "alert", x.eventKey || "",
+          x.important ? 1 : 0, x.hazard || "",
+          x.action || "", x.prevAlertId || "",
+          x.scopeKind || "")));
+    }
+    bumpSubreq();
+    await caches.default.delete(cacheKey("pending-list"));
   }
   pendingReady = true;
   return true;
@@ -1584,6 +1671,13 @@ function pendingEvictIds(rows) {
   let count = sorted.length;
   for (const r of sorted) {
     if (count <= PENDING_SOFT_CAP) break;
+    // Cancel/update rows are never evicted: replaceEvent
+    // already acked the old row in the same batch, so
+    // evicting the replacement loses the cancel/update
+    // outright (old tray stays to expiry). Exceeding
+    // the cap beats losing a targeted row.
+    if (r.action === "cancel" || r.action === "update")
+      continue;
     if ((r.sev || 1) >= 3 && count <= PENDING_HARD_CAP) break;
     evict.push(r.alertId); count--;
   }
@@ -1599,6 +1693,8 @@ function normalizePendingRow(x) {
     place: x.place || "", placeId: x.placeId || "",
     type: x.type || "alert", eventKey: x.eventKey || "",
     action: x.action || "",
+    prevAlertId: x.prevAlertId || "",
+    scopeKind: x.scopeKind || "",
     important: x.important ? 1 : 0,
     hazard: x.hazard || hazardFromKeys(keys.join(","),
       x.sev || 1, x.body || "") ||
@@ -1628,20 +1724,54 @@ async function pendingStore(a) {
     place: a.place || "", placeId: a.placeId || "",
     type: a.type || "alert", eventKey: a.eventKey || "",
     action: a.action || "",
+    prevAlertId: a.prevAlertId || "",
+    scopeKind: a.scopeKind || "",
     important: a.important ? 1 : 0 };
+  delete row.replaceEvent;
+  // A targeted update/cancel always replaces the old row
+  // of its event, even if a caller forgot replaceEvent.
+  const effectiveReplace = !!(a.replaceEvent ||
+    row.action === "cancel" || row.action === "update");
+  // Expired new row replaces nothing: return before the
+  // replace batch acks the old row (ack-before-store loss
+  // when e.g. a BMD Update arrives already expired).
+  if (!pendingRowLive(row.expiresAt, now)) return false;
   if (await pendingInit().catch(() => false)) {
     // Atomic dedupe: the old SELECT-then-INSERT let two
     // concurrent stores of the same event (different alertIds)
     // both pass the dup check and both insert. One statement
     // now: insert only when no unacked row of this event exists
     // (INSERT OR IGNORE also covers the alertId primary key).
-    bumpSubreq(2);
-    await ENV.DB.batch([
+    // replaceEvent (Step 2 update/cancel): ack the old
+    // rows of this event and insert the new row in ONE
+    // batch, so a failed store never leaves the old row
+    // acked with nothing replacing it (ack-before-store
+    // lost the alert; store-before-ack was dedupe-blocked).
+    const stmts = [
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
-        .bind(now),
-      ENV.DB.prepare(
-        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action)" +
-        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?" +
+        .bind(now)];
+    if (effectiveReplace && row.eventId)
+      stmts.push(ENV.DB.prepare(
+        "UPDATE pending_alerts SET ackedAt = ?" +
+        " WHERE eventId = ? AND alertId <> ?" +
+        " AND ackedAt IS NULL")
+        .bind(now, row.eventId, row.alertId));
+    else if (!row.action && row.eventId)
+      // Danger returned after an undelivered cancel/update
+      // of the same event: the fresh normal row supersedes
+      // the targeted row. Keeping it would let a later
+      // flush/repush cancel the fresh tray alert, and the
+      // event dedupe below would report the cancel row as
+      // this alert's pending guarantee.
+      stmts.push(ENV.DB.prepare(
+        "UPDATE pending_alerts SET ackedAt = ?" +
+        " WHERE eventId = ? AND alertId <> ?" +
+        " AND ackedAt IS NULL" +
+        " AND action IN ('cancel','update')")
+        .bind(now, row.eventId, row.alertId));
+    stmts.push(ENV.DB.prepare(
+        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action,prevAlertId,scopeKind)" +
+        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?" +
         " WHERE NOT EXISTS (SELECT 1 FROM pending_alerts" +
         " WHERE eventId = ? AND ackedAt IS NULL AND expiresAt > ?)")
         .bind(row.alertId, row.key || "", row.title || "", row.body || "",
@@ -1649,11 +1779,13 @@ async function pendingStore(a) {
           row.repushCount, row.lastPushAt, row.eventId, row.keys,
           row.place, row.placeId, row.type, row.eventKey,
           row.important, row.hazard, row.action,
-          row.eventId, now),
-    ]);
+          row.prevAlertId, row.scopeKind,
+          row.eventId, now));
+    bumpSubreq(stmts.length);
+    await ENV.DB.batch(stmts);
     bumpSubreq();
     const r = await ENV.DB.prepare(
-      "SELECT alertId, sev, createdAt FROM pending_alerts" +
+      "SELECT alertId, sev, createdAt, action FROM pending_alerts" +
       " WHERE ackedAt IS NULL").all();
     const evict = pendingEvictIds((r && r.results) || []);
     if (evict.length) {
@@ -1671,18 +1803,37 @@ async function pendingStore(a) {
     bumpSubreq();
     const keptRow = await ENV.DB.prepare(
       "SELECT alertId FROM pending_alerts WHERE ackedAt IS NULL" +
-      " AND expiresAt > ? AND (alertId = ? OR eventId = ?) LIMIT 1")
-      .bind(now, row.alertId, row.eventId).first().catch(() => null);
+      " AND expiresAt > ? AND (alertId = ?" +
+      (effectiveReplace ? "" : " OR eventId = ?") + ") LIMIT 1")
+      .bind(...(effectiveReplace
+        ? [now, row.alertId] : [now, row.alertId, row.eventId]))
+      .first().catch(() => null);
     return !!keptRow;
   }
-  // Cache fallback: single kv list, same eviction rule,
-  // serialized by the in-isolate mutex so concurrent stores
-  // cannot both pass the event dedupe check.
+  // D1 bound but init failed: fail closed (see
+  // pendingFallbackAllowed), never split into Cache.
+  if (!pendingFallbackAllowed(pendingDbBound())) {
+    console.error("pending store blocked: D1 init failed");
+    return false;
+  }
+  // Cache fallback (no D1 only): single kv list, same
+  // eviction rule, serialized by the in-isolate mutex so
+  // concurrent stores cannot both pass the dedupe check.
   return withKvMutex("pending-list", async () => {
     const list = (await cacheGet("pending-list").catch(() => null)) || [];
-    if (row.eventId && list.some(x => x.expiresAt > now
-        && x.eventId === row.eventId && !x.ackedAt)) return true;
-    const kept = list.filter(x => x.expiresAt > now && x.alertId !== row.alertId);
+    if (!effectiveReplace && row.eventId && list.some(x =>
+        x.expiresAt > now
+        && x.eventId === row.eventId && !x.ackedAt &&
+        x.action !== "cancel" && x.action !== "update"))
+      return true;
+    const kept = list.filter(x => x.expiresAt > now &&
+      x.alertId !== row.alertId &&
+      !(row.eventId &&
+        (x.eventId || x.alertId) === row.eventId &&
+        (effectiveReplace ||
+          (!row.action &&
+            (x.action === "cancel" ||
+              x.action === "update")))));
     kept.push(row);
     const evict = new Set(pendingEvictIds(kept));
     await cachePut("pending-list",
@@ -1697,11 +1848,13 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action,prevAlertId,scopeKind" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
     return ((r && r.results) || []).map(normalizePendingRow);
   }
+  if (!pendingFallbackAllowed(pendingDbBound()))
+    throw new Error("pending D1 init failed");
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   return list.filter(x => x.expiresAt > now)
     .map(x => normalizePendingRow(
@@ -1715,6 +1868,8 @@ async function pendingAck(alertId) {
       .bind(Date.now(), alertId).run();
     return !!(r && r.meta && r.meta.changes === 1);
   }
+  if (!pendingFallbackAllowed(pendingDbBound()))
+    throw new Error("pending D1 init failed");
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const kept = list.filter(x => x.alertId !== alertId);
   if (kept.length === list.length) return false;
@@ -1723,18 +1878,28 @@ async function pendingAck(alertId) {
 }
 // Ack every unacked pending row of one event (handover journal /
 // app ack by eventId). Returns how many rows were acked.
-async function pendingAckByEvent(eventId) {
+async function pendingAckByEvent(eventId, keepActions) {
   if (!eventId) return 0;
   if (await pendingInit().catch(() => false)) {
     bumpSubreq();
     const r = await ENV.DB.prepare(
       "UPDATE pending_alerts SET ackedAt = ?" +
-      " WHERE eventId = ? AND ackedAt IS NULL")
+      " WHERE eventId = ? AND ackedAt IS NULL" +
+      // A phone ack of the shown alert must not ack a
+      // newer undelivered cancel/update row of the same
+      // event (event-wide ack lost the cancel).
+      (keepActions
+        ? " AND (action IS NULL OR action = '')" : ""))
       .bind(Date.now(), eventId).run();
     return (r && r.meta && r.meta.changes) || 0;
   }
+  if (!pendingFallbackAllowed(pendingDbBound()))
+    throw new Error("pending D1 init failed");
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
-  const kept = list.filter(x => (x.eventId || x.alertId) !== eventId);
+  const kept = list.filter(x =>
+    (x.eventId || x.alertId) !== eventId ||
+    (keepActions && (x.action === "cancel" ||
+      x.action === "update")));
   if (kept.length !== list.length)
     await cachePut("pending-list", kept, 365 * 24 * 3600);
   return list.length - kept.length;
@@ -1769,6 +1934,101 @@ function step2Decision(activeKeys, activeSev, danger, clearStreak) {
   if (dangerSev && dangerSev !== activeSev) return "update";
   return "";
 }
+// AQI known only from a real value inside its TTL: a
+// failed fetch (null, baseline fallback) or stale-served
+// value older than one TTL is unknown, never "air clear"
+// (bad_air must not cancel on a dead source).
+function step2AqiKnown(aqi, status, ageMin, ttlMin) {
+  if (aqi == null || !Number.isFinite(aqi) || aqi < 0)
+    return false;
+  if (ageMin != null && ageMin > ttlMin) return false;
+  if (!status || status === "ok") return true;
+  return ageMin != null && ageMin <= ttlMin;
+}
+// Previous AQI for crossing checks: legacy baselines have
+// no aqiAt, so their baseline time bounds the value. An
+// unknown-AQI rewrite must keep that original time, never
+// refresh it (stale value would become immortal).
+function step2PrevAqi(prev, now) {
+  if (!prev || !Number.isFinite(prev.aqi)) return -1;
+  const at = prev.aqiAt || prev.at || 0;
+  return at && now - at <= 45 * 60 * 1000 &&
+    now - at >= -5 * 60 * 1000 ? prev.aqi : -1;
+}
+// Lightning clear evidence: a real poll none, a recent
+// poll none (throttled), or risk gated to 0 (no thunder /
+// rain / gust signal at all; the 2-check flap guard still
+// applies). Throttled after a strike, degraded, blocked
+// or unconfigured stays unknown until expiry.
+function step2LightningKnown(status) {
+  return status === "alert" || status === "polled/none" ||
+    status === "throttled:none" || status === "gated";
+}
+// Unknown guard, partial danger: an unknown key in the
+// active bundle blocks downgrade/cancel while the known
+// danger is below the active severity (lightning source
+// dead + thunder sev2 must not downgrade a sev3 episode;
+// the unknown key may still be sev3). Escalation above
+// the active severity is never blocked.
+function step2UnknownBlocks(activeKeys, activeSev, danger,
+    unknown) {
+  if (!unknown) return false;
+  const has = k => unknown.has ? unknown.has(k)
+    : unknown.includes(k);
+  if (!(activeKeys || []).some(k => has(k))) return false;
+  let dangerSev = 0;
+  for (const k of activeKeys || [])
+    dangerSev = Math.max(dangerSev, (danger && danger[k]) || 0);
+  return dangerSev < (activeSev || 1);
+}
+// Tier-served source known only inside its TTL (rainbow
+// rain, fog votes): degraded stale beyond TTL is unknown.
+// Age beats status: an "ok" tier whose cache age exceeds
+// the CURRENT ttl (ttl shrank when a hint appeared, e.g.
+// Rainbow calm 30m -> hint 15m) is a ~40m-old nowcast
+// reading as fresh, and must not cancel/downgrade rain.
+function step2TierKnown(status, ageMin, ttlMin) {
+  if (ageMin != null && ageMin > ttlMin) return false;
+  if (!status || status === "ok") return true;
+  return ageMin != null && ageMin <= ttlMin;
+}
+// Fog-clear evidence: a fresh tier alone is not enough if
+// the visibility observation inside it is old (BMD SYNOP
+// vis can be hours old beside a fresh cloud report).
+function step2FogVisKnown(name, visM, visAt, status,
+    ageMin, now) {
+  if (!(visM >= 0) || status !== "ok") return false;
+  const capMin = name === "google" ? 60 : 30;
+  if (ageMin != null && ageMin > capMin) return false;
+  if (visAt)
+    return now - visAt <=
+      (name === "bmd" ? 2 * 3600 : 45 * 60) * 1000 &&
+      now - visAt >= -5 * 60 * 1000;
+  // No observation time: only a just-fetched tier counts.
+  return ageMin != null && ageMin <= 15;
+}
+// TAF clear evidence: the forecast itself must still be
+// in its validity window; a stale-served TAF inside the
+// tier stale window (30 min) still counts, an expired or
+// unparseable one is unknown, never "fog gone".
+function step2TafKnown(rawTaf, now, status, ageMin) {
+  if (!rawTaf) return false;
+  if (!(tafValidToMs(rawTaf, now) > now)) return false;
+  if (!status || status === "ok") return true;
+  return ageMin != null && ageMin <= 30;
+}
+// Update alertId carries event+scope: primary/dual/route
+// updates with the same keys+sev in the same millisecond
+// used to collide on the pending primary key and the
+// second row silently never stored.
+function step2UpdateAlertId(keys, sev, now, eventId, scopeKind) {
+  return (keys || []).join("+") + "-" + sev + "-u" +
+    now.toString(36) + "-" + hashStr(
+      (scopeKind || "") + "|" + (eventId || ""));
+}
+function pendingRowLive(expiresAt, now) {
+  return Number.isFinite(expiresAt) && expiresAt > now;
+}
 function activeKey(scope) { return "active/" + hashStr(scope); }
 function activeEpisodes(rec) {
   if (!rec || rec.cleared) return [];
@@ -1777,74 +2037,191 @@ function activeEpisodes(rec) {
   return rec.eventId ? [rec] : []; // legacy single record
 }
 async function activeGet(scope) {
-  const eps = activeEpisodes(
-    await cacheGet(activeKey(scope)).catch(() => null));
+  const eps = await activeList(scope);
   return eps.length ? eps[eps.length - 1] : null;
 }
+// Strict episode read: a cache/D1 error THROWS instead of
+// reading as "no episodes". Mutating paths (put/clear/
+// sweep/orphan cleanup) must use this: the lenient read
+// turned one failed read into activePut/activeClear
+// saving only the new/remaining subset, silently losing
+// every other live episode (never cancelled). Lenient
+// activeList stays for prevActive lookups, where blocking
+// a fresh alert on a read error is the worse failure.
+// (Cache-only no-D1 mode cannot distinguish error/absent;
+// cacheGetStrict falls back to cacheGet there.)
+async function activeListKeyStrict(key) {
+  return activeEpisodes(await cacheGetStrict(key));
+}
+async function activeListStrict(scope) {
+  return activeListKeyStrict(activeKey(scope));
+}
 async function activeList(scope) {
-  return activeEpisodes(
-    await cacheGet(activeKey(scope)).catch(() => null));
+  return activeListStrict(scope).catch(() => []);
+}
+function activeKeepEpisodes(episodes, now) {
+  const live = (episodes || []).filter(e => e && e.eventId &&
+    (!e.expiresAt || e.expiresAt > now));
+  // Never silently drop a live episode at a small cap:
+  // a dropped episode is never cancelled. 32 is far above
+  // any real scope (bundles + BMD warnings); log if hit.
+  if (live.length > 32)
+    console.error("active episodes over cap", live.length);
+  return live.slice(-32);
+}
+async function activeSaveKey(key, episodes) {
+  const now = Date.now();
+  const kept = activeKeepEpisodes(episodes, now);
+  const value = kept.length ? { episodes: kept }
+    : { cleared: 1 };
+  const ttl = kept.length ? Math.max(3600, Math.ceil(
+    (Math.max(...kept.map(e => e.expiresAt || 0)) - now)
+      / 1000) + 3600) : 60;
+  // Strict + one retry + log + boolean: a swallowed save
+  // failure left the old episode list in place, so the
+  // next sweep re-sent the cancel/update (or a fresh
+  // episode was never remembered and never cancelled).
+  for (let i = 0; i < 2; i++) {
+    try {
+      await cachePut(key, value, ttl, true);
+      return true;
+    } catch (e) {
+      if (i === 1) console.error("activeSave failed",
+        String(e && e.message || e).slice(0, 120));
+    }
+  }
+  return false;
 }
 async function activeSave(scope, episodes) {
-  const now = Date.now();
-  const kept = episodes.filter(e => e && e.eventId &&
-    (!e.expiresAt || e.expiresAt > now)).slice(-8);
-  if (!kept.length) {
-    await cachePut(activeKey(scope), { cleared: 1 }, 60)
-      .catch(() => {});
-    return;
-  }
-  const ttl = Math.max(3600, Math.ceil(
-    (Math.max(...kept.map(e => e.expiresAt || 0)) - now)
-      / 1000) + 3600);
-  await cachePut(activeKey(scope), { episodes: kept }, ttl)
-    .catch(() => {});
+  return activeSaveKey(activeKey(scope), episodes);
 }
+// Read-fail = safe abort (false), existing episodes
+// preserved untouched; callers already treat false as
+// retry/flag, never as success.
 async function activePut(scope, rec) {
-  const eps = (await activeList(scope))
-    .filter(e => e.eventId !== rec.eventId);
+  let eps;
+  try {
+    eps = (await activeListStrict(scope))
+      .filter(e => e.eventId !== rec.eventId);
+  } catch { return false; }
   eps.push(rec);
-  await activeSave(scope, eps);
+  return activeSave(scope, eps);
 }
 async function activeClear(scope, eventId) {
-  if (!eventId) {
-    await cachePut(activeKey(scope), { cleared: 1 }, 60)
-      .catch(() => {});
-    return;
+  if (!eventId) return activeSave(scope, []);
+  let eps;
+  try { eps = await activeListStrict(scope); }
+  catch { return false; }
+  return activeSave(scope,
+    eps.filter(e => e.eventId !== eventId));
+}
+// Scope orphan cleanup: when the primary place, route
+// destination or a dual place changes/is removed, the old
+// scope is never swept again and its tray episode lingered
+// to expiry (days for long hazards). A persisted index of
+// the current scope KEYS (activeKey hashes only, no
+// coordinates) detects a scope that vanished; after a
+// 10-min grace (GPS locKey jitter / toggling back revives
+// the scope and cancels nothing) its live episodes get a
+// targeted cancel. A key still current under ANY role
+// (dual place became primary, same scope) is never an
+// orphan, so another place's alert is never cancelled.
+const ORPHAN_GRACE_MS = 10 * 60 * 1000;
+function step2OrphanPlan(prev, cur, now) {
+  const curKeys = new Set();
+  const add = k => { if (k) curKeys.add(k); };
+  add(cur && cur.primary); add(cur && cur.route);
+  for (const k of Object.values((cur && cur.dual) || {}))
+    add(k);
+  const prevCur = (prev && prev.cur) || {};
+  const orphans = [];
+  const seenK = new Set();
+  const keep = (k, kind, since) => {
+    if (!k || curKeys.has(k) || seenK.has(k)) return;
+    seenK.add(k);
+    orphans.push({ k, kind: kind || "",
+      since: since || now });
+  };
+  for (const o of (prev && prev.orphans) || [])
+    if (o) keep(o.k, o.kind, o.since);
+  keep(prevCur.primary, "primary", now);
+  keep(prevCur.route, "route", now);
+  for (const k of Object.values(prevCur.dual || {}))
+    keep(k, "dual", now);
+  const due = orphans.filter(o =>
+    now - (o.since || now) >= ORPHAN_GRACE_MS);
+  const changed = JSON.stringify(prevCur) !==
+      JSON.stringify(cur || {}) ||
+    JSON.stringify((prev && prev.orphans) || []) !==
+      JSON.stringify(orphans);
+  return { orphans, due, changed };
+}
+async function cleanupOrphanScopes(env, token, cur, now) {
+  // Strict index read: an unreadable index must not be
+  // overwritten (orphan tracking would be lost); throw
+  // to the caller, which logs and continues the check.
+  const prev = await cacheGetStrict("active-scope-index");
+  const plan = step2OrphanPlan(prev, cur, now);
+  let orphans = plan.orphans, acted = "";
+  for (const o of plan.due) {
+    let eps;
+    try { eps = await activeListKeyStrict(o.k); }
+    catch { continue; } // retry next check, index kept
+    const kept = [];
+    for (const ep of eps) {
+      if (ep.expiresAt && ep.expiresAt <= now) continue;
+      const r = await sendCancelPush(env, token, ep, now,
+        ep.scopeKind || o.kind);
+      if (r.ok || r.kept) acted = "cancelled";
+      else kept.push(ep); // both legs failed: retry later
+    }
+    if (!await activeSaveKey(o.k, kept)) continue;
+    if (!kept.length)
+      orphans = orphans.filter(x => x.k !== o.k);
   }
-  await activeSave(scope, (await activeList(scope))
-    .filter(e => e.eventId !== eventId));
+  if (plan.changed || orphans.length !== plan.orphans.length)
+    await cachePut("active-scope-index",
+      { cur, orphans }, 30 * 24 * 3600, true);
+  return acted || (orphans.length ? "pending" : "");
 }
 // Data-only cancel push + pending ack. The phone cancels
 // the tray slot and tombstones the eventId.
-async function sendCancelPush(env, token, active, now) {
-  await pendingAckByEvent(active.eventId).catch(() => 0);
-  if (active.alertId)
-    await pendingAck(active.alertId).catch(() => false);
-  // Cancel also rides pending: app-open fetch cancels the
-  // tray even if this push fails / no token yet (retry).
+async function sendCancelPush(env, token, active, now,
+    scopeKind) {
+  // Cancel row id is THE alertId everywhere (pending row,
+  // push data, phone ack): acking the old alertId left
+  // the cancel row unacked and repushing. replaceEvent
+  // acks old rows atomically with storing this row.
+  const cancelId = "cancel-" + hashStr(
+    (scopeKind || active.scopeKind || "") + "|" +
+    (active.eventId || "")) + "-" + now.toString(36);
   const kept = await pendingStore({
-    alertId: "cancel-" + hashStr(active.eventId || "") +
-      "-" + now.toString(36),
+    alertId: cancelId, replaceEvent: true,
     eventId: active.eventId, key: (active.keys || [])[0] || "",
     keys: active.keys || [], place: active.place || "",
     placeId: active.placeId || "", hazard: active.hazard || "",
     title: "", body: "", sev: active.sev || 1,
     createdAt: now, action: "cancel",
     prevAlertId: active.alertId || "",
+    scopeKind: scopeKind || active.scopeKind || "",
     expiresAt: Math.max(active.expiresAt || 0,
       now + 3600 * 1000),
     lastPushAt: token ? now : null }).catch(() => false);
   if (!token) return { ok: false, noToken: true, kept };
   const r = await sendPush(env, token, {
     ttlSec: 6 * 3600, priority: "HIGH",
-    collapseKey: "cancel-" + hashStr(active.eventId || ""),
+    collapseKey: "cancel-" + hashStr(
+      (scopeKind || active.scopeKind || "") + "|" +
+      (active.eventId || "")),
     data: { type: "alert", action: "cancel",
-      alertId: active.alertId || "",
+      alertId: cancelId,
       prevAlertId: active.alertId || "",
       eventId: active.eventId || "",
       key: (active.keys || [])[0] || "",
       keys: (active.keys || []).join(","),
+      place: active.place || "",
+      placeId: active.placeId || "",
+      scopeKind: scopeKind || active.scopeKind || "",
       hazard: active.hazard || "",
       sev: String(active.sev || 1),
       title: "", body: "",
@@ -1857,19 +2234,23 @@ async function sendCancelPush(env, token, active, now) {
 // tray slot in place. Escalation buzzes on the phone,
 // de-escalation is silent (phone decides by active sev).
 // Pending: old rows acked first so the update row stores.
-async function sendUpdatePush(env, token, active, upd, now) {
-  const alertId = (upd.keys || active.keys).join("+") + "-" +
-    upd.sev + "-u" + now.toString(36);
+async function sendUpdatePush(env, token, active, upd, now,
+    scopeKind) {
+  const alertId = step2UpdateAlertId(upd.keys || active.keys,
+    upd.sev, now, active.eventId,
+    scopeKind || active.scopeKind || active.placeId || "");
   const meta = { hazard: upd.hazard || active.hazard,
     createdAt: now, expiresAt: upd.expiresAt || active.expiresAt,
     nonNormal: !!active.nonNormal };
-  await pendingAckByEvent(active.eventId).catch(() => 0);
   const kept = await pendingStore({ alertId,
+    replaceEvent: true,
     eventId: active.eventId, key: (upd.keys || active.keys)[0],
     keys: upd.keys || active.keys, place: active.place,
     placeId: active.placeId, hazard: meta.hazard,
     expiresAt: meta.expiresAt, title: upd.title, body: upd.body,
     sev: upd.sev, createdAt: now, action: "update",
+    prevAlertId: active.alertId || "",
+    scopeKind: scopeKind || active.scopeKind || "",
     lastPushAt: token ? now : null }).catch(() => false);
   let delivered = false;
   if (token) {
@@ -1882,6 +2263,7 @@ async function sendUpdatePush(env, token, active, upd, now) {
       ttlSec: ttlSecUntil(meta.expiresAt, now),
       data: { type: "alert", action: "update", alertId,
         prevAlertId: active.alertId || "",
+        scopeKind: scopeKind || active.scopeKind || "",
         ...eventData(active.eventId, upd.keys || active.keys,
           active.place, active.placeId, meta),
         sev: String(upd.sev), title: upd.title, body: upd.body,
@@ -1898,7 +2280,11 @@ async function step2Sweep(env, token, scope, danger, now,
     makeUpdate, opts) {
   const unknown = (opts && opts.unknown) || null;
   const exceptId = (opts && opts.exceptEventId) || null;
-  let episodes = await activeList(scope);
+  const scopeKind = (opts && opts.scopeKind) || "";
+  // Strict: a read failure throws to the caller's catch
+  // and saves nothing, instead of sweeping an empty list
+  // and (via a later put) losing the real episodes.
+  let episodes = await activeListStrict(scope);
   if (!episodes.length) return "";
   let acted = "";
   const kept = [];
@@ -1909,14 +2295,21 @@ async function step2Sweep(env, token, scope, danger, now,
     }
     const anyDanger = (active.keys || []).some(k =>
       danger && danger[k]);
-    const unknownBlocks = !anyDanger && unknown &&
-      (active.keys || []).some(k => unknown.has(k));
-    if (unknownBlocks) { kept.push(active); continue; }
+    // Partial danger too: unknown key + known danger
+    // below active sev blocks the downgrade/cancel;
+    // clear streak does not advance on unknown data.
+    if (step2UnknownBlocks(active.keys, active.sev,
+        danger, unknown)) {
+      kept.push(anyDanger && active.clear
+        ? { ...active, clear: 0, updatedAt: now } : active);
+      continue;
+    }
     const clear = anyDanger ? 0 : (active.clear || 0) + 1;
     const decision = step2Decision(active.keys, active.sev,
       danger, clear);
     if (decision === "cancel") {
-      const r = await sendCancelPush(env, token, active, now);
+      const r = await sendCancelPush(env, token, active, now,
+        scopeKind);
       if (r.ok || r.kept) { acted = "cancel"; continue; }
       // Push and pending both failed: keep the episode so
       // the next sweep retries the cancel.
@@ -1927,7 +2320,7 @@ async function step2Sweep(env, token, scope, danger, now,
       const upd = makeUpdate(active);
       if (upd) {
         const r = await sendUpdatePush(env, token, active,
-          upd, now);
+          upd, now, scopeKind);
         if (r.delivered || r.kept) {
           kept.push({ ...active, alertId: r.alertId,
             sev: upd.sev, hazard: upd.hazard || active.hazard,
@@ -1946,8 +2339,9 @@ async function step2Sweep(env, token, scope, danger, now,
     kept.push(clear === (active.clear || 0) ? active
       : { ...active, clear, updatedAt: now });
   }
-  await activeSave(scope, kept);
-  return acted;
+  const saved = await activeSave(scope, kept);
+  return saved ? acted
+    : (acted ? acted + ":save-failed" : "save-failed");
 }
 // Unacked repush (v4.16 early stages): sev3 at +1/+3/+10 min,
 // sev2 at +2/+5 min, sev1 never. Claim-before-send (conditional
@@ -1955,11 +2349,15 @@ async function step2Sweep(env, token, scope, danger, now,
 // double-send; a failed send rolls the count back but keeps
 // lastPushAt, spacing the retry >=90 s. Test pendings are never
 // repushed (they exist to prove the no-push app-open flush).
-function repushStage(sev, ageMs) {
+function repushStage(sev, ageMs, action) {
   if (sev >= 3)
     return ageMs >= 10*60*1000 ? 3 : ageMs >= 3*60*1000 ? 2
       : ageMs >= 60*1000 ? 1 : 0;
-  if (sev === 2)
+  // Sev1 normal rows never repush, but a sev1 cancel/
+  // update is targeted: without a repush retry a failed
+  // first push left the old tray to expiry (app-open
+  // flush was the only leg). Same stages as sev2.
+  if (sev === 2 || action === "cancel" || action === "update")
     return ageMs >= 5*60*1000 ? 2 : ageMs >= 2*60*1000 ? 1 : 0;
   return 0;
 }
@@ -1973,6 +2371,8 @@ async function pendingClaimRepush(alertId, from, to, now) {
       .bind(to, now, alertId, from).run();
     return !!(r && r.meta && r.meta.changes === 1);
   }
+  if (!pendingFallbackAllowed(pendingDbBound()))
+    throw new Error("pending D1 init failed");
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const x = list.find(v => v.alertId === alertId);
   if (!x || (x.repushCount || 0) !== from) return false;
@@ -1989,6 +2389,8 @@ async function pendingUnclaimRepush(alertId, claimed, backTo) {
       .bind(backTo, alertId, claimed).run();
     return;
   }
+  if (!pendingFallbackAllowed(pendingDbBound()))
+    throw new Error("pending D1 init failed");
   const list = (await cacheGet("pending-list").catch(() => null)) || [];
   const x = list.find(v => v.alertId === alertId);
   if (x && x.repushCount === claimed) {
@@ -2012,7 +2414,8 @@ async function maybeRepushPending(env, maxSends) {
     (b.sev || 1) - (a.sev || 1) || (a.createdAt || 0) - (b.createdAt || 0));
   for (const row of ordered) {
     if (n >= cap || !optionalBudgetOk()) break;
-    if ((row.sev || 1) < 2) continue;
+    if ((row.sev || 1) < 2 && row.action !== "cancel" &&
+        row.action !== "update") continue;
     if (row.key === "pending_test" ||
         row.key === "pending_delayed_test") continue;
     // v4.54: a normal weather row superseded by a newer
@@ -2021,7 +2424,7 @@ async function maybeRepushPending(env, maxSends) {
     const age = now - row.createdAt;
     // Stage reached by age; a late first check sends once and
     // jumps straight to that stage (no back-to-back duplicates).
-    const stage = repushStage(row.sev, age);
+    const stage = repushStage(row.sev, age, row.action);
     const done = row.repushCount || 0;
     if (!stage || done >= stage) continue;
     // Failed-repush spacing backs off by stage already done
@@ -2061,6 +2464,8 @@ async function maybeRepushPending(env, maxSends) {
             sev: String(row.sev), title: row.title,
             body: row.body, ts: String(row.createdAt),
             action: row.action || "",
+            prevAlertId: row.prevAlertId || "",
+            scopeKind: row.scopeKind || "",
             repush: String(stage) },
       tag: isCal ? row.alertId : (row.key || "instaweather"),
     }).catch(() => ({ ok: false }));
@@ -2111,10 +2516,16 @@ function isEmergencyNotif(title, sev) {
 // of equal-or-higher severity: a later sev1 must never silently
 // drop an undelivered sev2 (lower-severity supersede).
 function supersededNormal(row, rows) {
+  // Cancel/update rows are targeted at one event: never
+  // superseded by a newer normal row (the old tray then
+  // stayed to expiry), and never supersede another row.
+  if (row.action === "cancel" || row.action === "update")
+    return false;
   return isNormalWeatherNotif(row.title, row.sev, row.hazard,
       row.key, row.keys, row.nonNormal) &&
     rows.some(o =>
     o.alertId !== row.alertId &&
+    o.action !== "cancel" && o.action !== "update" &&
     isNormalWeatherNotif(o.title, o.sev, o.hazard,
       o.key, o.keys, o.nonNormal) &&
     (o.sev || 1) >= (row.sev || 1) &&
@@ -2452,7 +2863,9 @@ async function ack(req, env) {
         if (!r1) ackError = true; else removed = r1.v;
       }
       if (body.eventId) {
-        const r2 = await pendingAckByEvent(body.eventId)
+        // keepActions: acking the shown alert must not
+        // ack a newer cancel/update row of this event.
+        const r2 = await pendingAckByEvent(body.eventId, true)
           .then(v => ({ v })).catch(() => null);
         if (!r2) ackError = true;
         else removed = r2.v > 0 || removed;
@@ -2949,6 +3362,10 @@ async function handover(req, env) {
     // what the phone already showed (same event, or same
     // key+place at no higher severity).
     for (const row of pending) {
+      // Cancel/update rows are targeted: a journal entry
+      // for the shown alert must never ack them away.
+      if (row.action === "cancel" ||
+          row.action === "update") continue;
       const sameEvent = (eventId && row.eventId === eventId) ||
         (alertId && row.alertId === alertId);
       const rowKeys = cleanKeys(row.keys || row.key);
@@ -3057,6 +3474,20 @@ async function runCheck(env, fast) {
     for (const k of Object.keys(m)) delete m[k];
   if (sync && sync.locationOff) sources.locationOff = true;
   if (places.length) sources.places = places.map(p => p.id).join(",");
+  // Orphan scopes (place/route changed or removed since
+  // the last check): cancel their episodes after the
+  // grace instead of leaving the tray to expiry. Never
+  // blocks the weather check itself.
+  sources.step2Orphan = await cleanupOrphanScopes(env,
+    token, {
+      primary: activeKey(placeId + "@" + locKey),
+      route: sync && sync.route ? activeKey("route@" +
+        locKeyOf(sync.route.lat, sync.route.lon)) : null,
+      dual: Object.fromEntries(places.map(p =>
+        [p.id, activeKey(p.id + "@" +
+          locKeyOf(p.lat, p.lon))])),
+    }, now).catch(() => "err");
+  if (!sources.step2Orphan) delete sources.step2Orphan;
   // Night tier-down 02:00-04:00 Asia/Dhaka: slow
   // non-urgent quota sources a bit, never stop them completely (they
   // may still be needed); emergency thunder/lightning/
@@ -3143,6 +3574,8 @@ async function runCheck(env, fast) {
   sources.openMeteoCallsToday = await ledgerUsed("openmeteo").catch(() => omUsed + 1);
   sources.openMeteo = main ? "ok" : "err";
   sources.aqi = tierSourceStatus("aqi", aqi);
+  const aqiTier = { status: tierStatus.aqi,
+    age: tierAgeMin.aqi };
   // v4.19 truthful: stale-served blend says degraded:..., not ok.
   sources.blend = fast ? "skipped-fast"
     : !blendModels ? (omUsed == null
@@ -3194,11 +3627,15 @@ async function runCheck(env, fast) {
   if (fast && isThunder(code) && precip < 0.5)
     code = precip >= 0.1 ? 63 : 3;
   if (code <= 3 && cloudCover >= 0) code = cloudCode(code, cloudCover);
-  if (code === 45 || code === 48) code = 3; // model fog alone is not proof
+  // Danger retention matches the phone (45/48): model fog
+  // alone never raises an alert, but rime fog (48) must
+  // not read as "fog gone" and cancel a fog episode.
+  const fogCode = code === 45 || code === 48;
+  if (fogCode) code = 3; // model fog alone is not proof
 
   // Tier 2 (15 min): measured sky/fog votes. Only matter for sky codes
   // (app does the same), plus TAF dense-fog forecast.
-  let fogNow = false, fogTaf = false;
+  let fogNow = false, fogTaf = false, fogKnown = fogCode;
   if (code <= 3) {
     let [metar, extra] = await Promise.all([
       tiered("metar", locKey, (night ? 60 : 15) * 60, () => fetchMetar(lat, lon)).catch(() => null),
@@ -3218,7 +3655,13 @@ async function runCheck(env, fast) {
         (tierAgeMin.metar == null || tierAgeMin.metar > 30)) {
       metar = null; sources.metar = "degraded:sky-stale";
     }
-    if (metarFog || (extra && extra.fog)) { code = 45; fogNow = true; }
+    // Fog-clear evidence: a fresh METAR observation or a
+    // fresh measured-visibility vote. Both dead = fog
+    // unknown, never "fog gone" (wrong fog cancel).
+    if ((metar && metar.visM >= 0 && metar.obsMs &&
+        now - metar.obsMs <= 60 * 60 * 1000) ||
+        (extra && extra.fogKnown)) fogKnown = true;
+    if (metarFog || (extra && extra.fog)) { code = 45; fogNow = true; fogKnown = true; }
     else {
       if (metar && metar.sky >= 2 && metar.sky > code) code = metar.sky;
       if (extra && extra.sky > code) code = extra.sky;
@@ -3226,6 +3669,8 @@ async function runCheck(env, fast) {
   }
   const taf = await tiered("taf", "vghs", 15 * 60, () => fetchTaf()).catch(() => null);
   sources.taf = tierSourceStatus("taf", taf);
+  const tafTier = { status: tierStatus.taf,
+    age: tierAgeMin.taf };
   let fogTafExpiresAt = 0;
   if (taf && tafDenseFogSoon(taf, now, lat, lon)) {
     fogTaf = true;
@@ -3247,6 +3692,7 @@ async function runCheck(env, fast) {
   const rbEmergency = isThunder(code) || code === 65 || code === 82
     || rainProbNext >= 70 || thunderNext;
   sources.rainbowTierMin = night ? (rbHint ? 15 : 30) : (rbHint ? 10 : 20);
+  let rainbowTier = null;
   if (env.RAINBOW_KEY) {
     const rb = await tiered("rainbow", locKey,
       sources.rainbowTierMin * 60,
@@ -3254,7 +3700,16 @@ async function runCheck(env, fast) {
       { quotaName: "rainbow", emergency: rbEmergency,
         forceAgeMs: rbEmergency ? 5 * 60 * 1000 : 0 }).catch(() => null);
     sources.rainbow = tierSourceStatus("rainbow", rb);
-    if (rb) {
+    rainbowTier = { status: tierStatus.rainbow,
+      age: tierAgeMin.rainbow };
+    // Freshness guard: a nowcast older than the current
+    // tier ttl (stale-served, or "ok" cache from a longer
+    // calm ttl) neither creates rain danger nor erases it
+    // (stale dry total zeroing minutelyRain cancelled /
+    // downgraded a live rain episode). Unknown guard
+    // below also blocks the cancel on such data.
+    if (rb && step2TierKnown(rainbowTier.status,
+        rainbowTier.age, sources.rainbowTierMin)) {
       const total = rb.reduce((a, b) => a + b, 0);
       if (!(total < 0.05 && minutelyRain >= 1.0)) {
         minutelyRain = total;
@@ -3372,12 +3827,20 @@ async function runCheck(env, fast) {
       expiresAt: fogTafExpiresAt > now ? fogTafExpiresAt : 0,
       text: "Dense fog is forecast in the coming hours. Be careful on the road." });
 
-  const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 300 && (!hasPrev || prev.aqi <= 300))
+  // AQI unknown (failed / stale beyond TTL) is -1, never
+  // the baseline value: the baseline fallback kept
+  // danger.aqi alive forever and bad_air never cancelled,
+  // and rewriting it with a fresh timestamp below made
+  // the stale value immortal.
+  const aqiKnown = step2AqiKnown(aqi, aqiTier.status,
+    aqiTier.age, night ? 60 : 15);
+  const aqiVal = aqiKnown ? aqi : -1;
+  const prevAqi = hasPrev ? step2PrevAqi(prev, now) : -1;
+  if (aqiVal > 300 && (!hasPrev || prevAqi <= 300))
     alerts.push({ key: "aqi", sev: 3, text: `Air is hazardous. AQI ${aqiVal}. Stay indoors if you can.` });
-  else if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
+  else if (aqiVal > 200 && (!hasPrev || prevAqi <= 200))
     alerts.push({ key: "aqi", sev: 2, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
-  else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
+  else if (aqiVal > 150 && hasPrev && prevAqi !== -1 && prevAqi <= 150)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
 
   // Long gap / first run: only current-danger (sev 3), not "sudden".
@@ -3408,7 +3871,8 @@ async function runCheck(env, fast) {
   else if (rainProbNext >= 50 || minutelyRain >= 0.5)
     danger.rain_start = (rainProbNext >= 80 ||
       rainAmtNext >= 5) ? 3 : 2;
-  if (code === 45) danger.fog = 2;
+  if (code === 45 || code === 48 || fogCode || fogNow)
+    danger.fog = 2;
   if (fogTaf) danger.fog_taf = 2;
   if (feels >= 40) danger.heat = 3;
   else if (feels >= 38) danger.heat = 2;
@@ -3427,6 +3891,8 @@ async function runCheck(env, fast) {
 
   let delivered = true, keptPending = true;
   let step2Scope = primaryScope, step2EventId = null;
+  let step2AlertId = null;
+  let step2Title = "", step2Body = "", step2Kind = "primary";
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -3454,22 +3920,28 @@ async function runCheck(env, fast) {
       : await resolveEventId(scope, keys, maxSev, now)
         .catch(() => makeEventId(scope, keys, maxSev, now));
     step2EventId = eventId;
-    if (isUpdate)
-      await pendingAckByEvent(eventId).catch(() => 0);
+    step2Title = title; step2Kind = routeOnly ? "route"
+      : "primary";
     const body = bodyWithAction(
       fresh.map(a => a.text).join("\n"), meta, maxSev) +
       `\n${bundlePlace} - now ${Math.round(temp)}°C, ${condition(code)}`;
+    step2Body = body;
     // alertId stays the per-send row id (ack/repush ledger);
     // eventId is the deterministic bundle identity for dedupe.
     const alertId = keys.join("+") + "-" + maxSev + "-" +
-      now.toString(36);
+      now.toString(36) + "-" + hashStr(
+        step2Kind + "|" + eventId);
+    step2AlertId = alertId;
     // Pending first: even if this push never arrives (screen
     // off / frozen), app open flushes it until expiry/ack.
     keptPending = await pendingStore({ alertId, eventId,
+      replaceEvent: isUpdate,
       key: keys[0], keys, place: bundlePlace, placeId: bundlePlaceId,
       hazard: meta.hazard, expiresAt: meta.expiresAt,
       title, body, sev: maxSev, createdAt: now,
       action: isUpdate ? "update" : "",
+      prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
+      scopeKind: step2Kind,
       lastPushAt: token ? now : null }).catch(() => false);
     if (!keptPending) sources.pendingEvicted = true;
     if (token) {
@@ -3479,6 +3951,7 @@ async function runCheck(env, fast) {
         data: { type: "alert", alertId,
           action: isUpdate ? "update" : "",
           prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
+          scopeKind: step2Kind,
           ...eventData(eventId, keys, bundlePlace, bundlePlaceId, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
@@ -3523,41 +3996,61 @@ async function runCheck(env, fast) {
   // Unknown != gone: gated/degraded lightning, failed TAF,
   // unchecked route never count as danger absent.
   const unknown = new Set();
-  if (!sources.xweather || sources.xweather !== "alert" &&
-      !(danger.lightning))
+  // Lightning clear: real/recent poll none, or risk
+  // gated to 0 (step2LightningKnown). Degraded/blocked/
+  // unconfigured is unknown, never "danger gone".
+  // AQI clear needs a real value inside its TTL
+  // (step2AqiKnown); a dead AQI source never cancels.
+  if (!step2LightningKnown(sources.xweather))
     unknown.add("lightning");
-  if (!taf) unknown.add("fog_taf");
-  if (sources.route !== "ok") unknown.add("route_emergency");
+  if (!aqiKnown) unknown.add("aqi");
+  if (!step2TafKnown(taf, now, tafTier.status, tafTier.age))
+    unknown.add("fog_taf");
+  if (!fogKnown) unknown.add("fog");
+  // Rainbow degraded beyond its tier TTL: rain_start
+  // absence is unknown, not "rain gone". Unconfigured
+  // Rainbow stays main-model-only by design.
+  if (rainbowTier && !step2TierKnown(rainbowTier.status,
+      rainbowTier.age, sources.rainbowTierMin))
+    unknown.add("rain_start");
+  if (sync && sync.route && routeExpired(sync, now))
+    sources.route = "expired";
+  if (sources.route !== "ok" &&
+      sources.route !== "expired")
+    unknown.add("route_emergency");
   if (fresh.length && delivered && keptPending) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
     const meta2 = bundleMeta(fresh, now);
-    await activePut(step2Scope, { eventId: step2EventId,
-      alertId: keys.join("+") + "-" + maxSev + "-" +
-        now.toString(36),
+    if (!await activePut(step2Scope, { eventId: step2EventId,
+      alertId: step2AlertId,
       keys, sev: maxSev, hazard: meta2.hazard,
-      title: meta2.title, place: step2Scope === routeScope &&
+      title: step2Title || meta2.title, body: step2Body,
+      scopeKind: step2Kind,
+      place: step2Scope === routeScope &&
         sync && sync.route ? sync.route.name : place,
       placeId: step2Scope === routeScope ? "route" : placeId,
       nonNormal: meta2.nonNormal, expiresAt: meta2.expiresAt,
-      clear: 0, updatedAt: now });
-    // Older unrelated episodes still sweep this check.
-    sources.step2 = await step2Sweep(env, token, primaryScope,
-      danger, now, makeUpd,
-      { unknown, exceptEventId: step2EventId })
-      .catch(() => "err");
-    if (routeScope && step2Scope !== routeScope)
-      sources.step2Route = await step2Sweep(env, token,
-        routeScope, danger, now, makeUpd, { unknown })
-        .catch(() => "err");
-  } else if (!fresh.length) {
-    sources.step2 = await step2Sweep(env, token, primaryScope,
-      danger, now, makeUpd, { unknown }).catch(() => "err");
-    if (routeScope)
-      sources.step2Route = await step2Sweep(env, token,
-        routeScope, danger, now, makeUpd, { unknown })
-        .catch(() => "err");
+      clear: 0, updatedAt: now }))
+      sources.activeSaveFailed = true;
   }
+  // Sweep every check, both scopes: a fresh bundle that
+  // failed delivery used to block cancel/update of every
+  // older episode (and retry-fresh blocked it again next
+  // check), and a fresh route bundle blocked the older
+  // route episodes. exceptEventId protects the fresh
+  // episode itself in whichever scope it landed.
+  sources.step2 = await step2Sweep(env, token, primaryScope,
+    danger, now, makeUpd,
+    { unknown, exceptEventId: step2EventId,
+      scopeKind: "primary" })
+    .catch(() => "err");
+  if (routeScope)
+    sources.step2Route = await step2Sweep(env, token,
+      routeScope, danger, now, makeUpd,
+      { unknown, exceptEventId: step2EventId,
+        scopeKind: "route" })
+      .catch(() => "err");
 
   // Baseline + dedupe written only after delivery (app rule), so a
   // failed push does not burn the alert. Batched with the riskmode
@@ -3572,7 +4065,15 @@ async function runCheck(env, fast) {
   // eventId dedupe prevents a duplicate row.
   if (delivered && keptPending) {
     endWrites.push(["baseline/" + locKey, {
-      temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
+      temp, feels, code, precip, gustNext, at: now,
+      // Unknown AQI keeps the OLD value+timestamp (never
+      // refreshed): prevAqi above ages it out in 45 min.
+      aqi: aqiKnown ? aqiVal
+        : (prevRaw && Number.isFinite(prevRaw.aqi)
+            ? prevRaw.aqi : -1),
+      aqiAt: aqiKnown
+        ? now - (aqiTier.age || 0) * 60000
+        : (prevRaw && (prevRaw.aqiAt || prevRaw.at)) || 0,
       departAlertFor: fresh.some(a => a.key === "route_departure")
         ? (sync ? sync.departure || 0 : 0)
         : (prevRaw ? prevRaw.departAlertFor || 0 : 0),
@@ -3694,6 +4195,8 @@ async function lightPlaceCheck(env, p, token, now, sources) {
       () => fetchAqi(p.lat, p.lon)).catch(() => null),
   ]);
   sources["place_" + p.id] = main ? "ok" : "err";
+  const aqiTier = { status: tierStatus.aqi,
+    age: tierAgeMin.aqi };
   if (!main) return [];
   let { temp, feels, code, precip } = main;
   if (isThunder(code) && precip < 0.5) code = precip >= 0.1 ? 63 : 3;
@@ -3747,12 +4250,20 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     alerts.push({ key: "wind", sev: 3, text: `Stormy wind coming. Gusts about ${Math.round(gustNext)} km/h.` });
   else if (gustNext >= 40 && lastGustNext < 40)
     alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
-  const aqiVal = aqi != null ? aqi : (hasPrev ? prev.aqi : -1);
-  if (aqiVal > 300 && (!hasPrev || prev.aqi <= 300))
+  // AQI unknown (failed / stale beyond TTL) is -1, never
+  // the baseline value: the baseline fallback kept
+  // danger.aqi alive forever and bad_air never cancelled,
+  // and rewriting it with a fresh timestamp below made
+  // the stale value immortal.
+  const aqiKnown = step2AqiKnown(aqi, aqiTier.status,
+    aqiTier.age, night ? 60 : 15);
+  const aqiVal = aqiKnown ? aqi : -1;
+  const prevAqi = hasPrev ? step2PrevAqi(prev, now) : -1;
+  if (aqiVal > 300 && (!hasPrev || prevAqi <= 300))
     alerts.push({ key: "aqi", sev: 3, text: `Air is hazardous. AQI ${aqiVal}. Stay indoors if you can.` });
-  else if (aqiVal > 200 && (!hasPrev || prev.aqi <= 200))
+  else if (aqiVal > 200 && (!hasPrev || prevAqi <= 200))
     alerts.push({ key: "aqi", sev: 2, text: `Air is very unhealthy. AQI ${aqiVal}. Wear a mask outside.` });
-  else if (aqiVal > 150 && hasPrev && prev.aqi <= 150 && prev.aqi !== -1)
+  else if (aqiVal > 150 && hasPrev && prevAqi !== -1 && prevAqi <= 150)
     alerts.push({ key: "aqi", sev: 2, text: `Air quality turned unhealthy. AQI ${aqiVal}. A mask is a good idea outside.` });
 
   const pool = (!hasPrev || !recent)
@@ -3782,6 +4293,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   const scope = p.id + "@" + loc;
   let delivered = true, keptPending = true;
   let step2EventId = null, step2AlertId = null;
+  let step2Title = "", step2Body = "";
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -3799,16 +4311,18 @@ async function lightPlaceCheck(env, p, token, now, sources) {
       : await resolveEventId(scope, keys, maxSev, now)
         .catch(() => makeEventId(scope, keys, maxSev, now));
     step2EventId = eventId;
-    if (isUpdate)
-      await pendingAckByEvent(eventId).catch(() => 0);
+    step2Title = title; step2Body = body;
     const alertId = p.id + "-" + keys.join("+") + "-" + maxSev +
-      "-" + now.toString(36);
+      "-" + now.toString(36) + "-" + hashStr("dual|" + eventId);
     step2AlertId = alertId;
     keptPending = await pendingStore({ alertId, eventId,
+      replaceEvent: isUpdate,
       key: keys[0], keys, place: p.name, placeId: p.id, title,
       hazard: meta.hazard, expiresAt: meta.expiresAt,
       body, sev: maxSev, createdAt: now,
       action: isUpdate ? "update" : "",
+      prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
+      scopeKind: "dual",
       lastPushAt: token ? now : null }).catch(() => false);
     if (token) {
       const r = await sendPush(env, token, {
@@ -3817,6 +4331,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         data: { type: "alert", alertId,
           action: isUpdate ? "update" : "",
           prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
+          scopeKind: "dual",
           ...eventData(eventId, keys, p.name, p.id, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
@@ -3836,14 +4351,19 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
     const meta2 = bundleMeta(fresh, now);
-    await activePut(scope, { eventId: step2EventId,
+    if (!await activePut(scope, { eventId: step2EventId,
       alertId: step2AlertId, keys, sev: maxSev,
-      hazard: meta2.hazard, title: meta2.title,
+      hazard: meta2.hazard,
+      title: step2Title || meta2.title, body: step2Body,
+      scopeKind: "dual",
       place: p.name, placeId: p.id,
       nonNormal: meta2.nonNormal, expiresAt: meta2.expiresAt,
-      clear: 0, updatedAt: now });
+      clear: 0, updatedAt: now }))
+      sources["place_" + p.id + "_activeSaveFailed"] = true;
   }
-  if (!fresh.length || (delivered && keptPending)) {
+  { // sweep even when fresh delivery failed (exceptEventId
+    // protects the fresh episode); failed fresh used to
+    // block older episodes' cancel/update indefinitely.
     await step2Sweep(env, token, scope, danger, now, active => {
       const sev = Math.max(...(active.keys || [])
         .map(k => danger[k] || 0));
@@ -3851,18 +4371,27 @@ async function lightPlaceCheck(env, p, token, now, sources) {
       const hazard = hazardFromKeys(
         (active.keys || []).join(","), sev, active.body || "");
       const title = p.name + ": " +
-        titleForHazard(hazard, active.title);
+        titleForHazard(hazard, String(active.title || "")
+          .replace(p.name + ": ", ""));
       return { sev, hazard, title, keys: active.keys,
         expiresAt: now + hazardExpiryMs(hazard, sev),
         body: bodyWithAction(
           `${title} update. ${p.name} - now ` +
           `${Math.round(temp)}°C, ${condition(code)}`,
           { hazard }, sev) };
-    }, { exceptEventId: step2EventId }).catch(() => "");
+    }, { exceptEventId: step2EventId, scopeKind: "dual",
+      unknown: aqiKnown ? null : new Set(["aqi"]) })
+      .catch(() => "");
   }
   if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
-      temp, feels, code, precip, aqi: aqiVal, gustNext, at: now,
+      temp, feels, code, precip, gustNext, at: now,
+      aqi: aqiKnown ? aqiVal
+        : (prevRaw && Number.isFinite(prevRaw.aqi)
+            ? prevRaw.aqi : -1),
+      aqiAt: aqiKnown
+        ? now - (aqiTier.age || 0) * 60000
+        : (prevRaw && (prevRaw.aqiAt || prevRaw.at)) || 0,
       departAlertFor: prevRaw ? prevRaw.departAlertFor || 0 : 0,
     }, 7 * 24 * 3600]];
     for (const a of fresh)
@@ -4103,10 +4632,17 @@ async function routeAlerts(sync, now, prev) {
           : hazardFromText("", departWhy),
       expiresAt: departAt > 0 ? departAt + 30 * 60 * 1000 : 0,
       sev: Math.min(3, Math.max(1, departSev)), text: departWhy });
-  if (emerg) out.push({ key: "route_emergency",
-    hazard: hazardFromText("", emerg),
-    expiresAt: departAt > 0 ? departAt + 30 * 60 * 1000 : 0,
-    sev: Math.min(3, Math.max(1, emergSev)), text: emerg });
+  if (emerg) {
+    const eSev = Math.min(3, Math.max(1, emergSev));
+    const eHazard = hazardFromText("", emerg);
+    out.push({ key: "route_emergency", hazard: eHazard,
+      // Current danger expires on its own hazard clock,
+      // not departure+30m: route checks run to
+      // departure+3h, and a departure-tied expiry (days
+      // away, or already past) lost/over-kept it.
+      expiresAt: now + hazardExpiryMs(eHazard, eSev),
+      sev: eSev, text: emerg });
+  }
   // okPoints/totalPoints let the caller report degraded
   // when some/all route fetches failed (empty alerts alone
   // used to read as a healthy "ok" check).
@@ -4253,7 +4789,9 @@ async function fetchMetar(lat, lon) {
     else if (cover === "BKN" || cover === "OVC") sky = 3;
     const fog = (bestO.wxString || "").includes("FG") &&
       (bestO.visib ?? 99) < 0.62 && best < 40;
-    return { sky, fog: fog ? 1 : 0, obsMs: (bestO.obsTime || 0) * 1000 };
+    return { sky, fog: fog ? 1 : 0,
+      visM: bestO.visib != null ? bestO.visib * 1609.34 : -1,
+      obsMs: (bestO.obsTime || 0) * 1000 };
   } catch (e) {
     // Fallback: NOAA tgftp raw METAR text for VGHS (Dhaka).
     if (distKm(lat, lon, VGHS_LAT, VGHS_LON) > 90) throw e;
@@ -4276,7 +4814,7 @@ async function fetchMetar(lat, lon) {
     }
     const fog = fg && visM >= 0 && visM < 1000 &&
       distKm(lat, lon, VGHS_LAT, VGHS_LON) < 40;
-    return { sky, fog: fog ? 1 : 0, via: "noaa", obsMs };
+    return { sky, fog: fog ? 1 : 0, visM, via: "noaa", obsMs };
   }
 }
 
@@ -4362,7 +4900,17 @@ async function extraSkyVote(env, lat, lon, locKey, sources, night) {
   const agreed = agreedSky([1, 2, 3].map(i =>
     skyFresh[i] ? src[i].sky : -1));
   if (agreed >= 0) sky = Math.max(sky, agreed);
-  return { sky, fog };
+  // Fog-clear evidence exists only if a fresh source
+  // actually measured visibility; all sources dead or
+  // stale = fog unknown (caller must not cancel fog).
+  const fogKnown = src.some((v, i) => step2FogVisKnown(
+    ["bmd", "weatherapi", "openweather", "google"][i],
+    v.visM, v.visAt || v.obsMs || 0,
+    tierStatus[["bmd", "weatherapi", "openweather",
+      "google"][i]],
+    tierAgeMin[["bmd", "weatherapi", "openweather",
+      "google"][i]], nowMs));
+  return { sky, fog, fogKnown };
 }
 
 async function fetchBmd(lat, lon) {
@@ -4413,7 +4961,8 @@ async function fetchBmd(lat, lon) {
     row: { sky: best.cloud >= 0 &&
         Date.now() - best.cloudRep <= 2 * 3600 * 1000
         ? cloudCode(0, best.cloud) : -1,
-      visM: best.visM, fog: visFog || descFog ? 1 : 0,
+      visM: best.visM, visAt: best.visRep || 0,
+      fog: visFog || descFog ? 1 : 0,
       fogAt: visFog ? best.visRep : descFog ? best.fogRep : 0,
       obsMs: best.cloudRep || best.rep },
     freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
@@ -4509,7 +5058,8 @@ async function lightningAlert(env, lat, lon, risk, now) {
   const last = await cacheGet("xwlast");
   const interval = risk >= 2 ? 3 * 60 * 1000 : 5 * 60 * 1000;
   if (last && now - last.at < interval)
-    return none("throttled:recent-poll");
+    return none(last.hit === false
+      ? "throttled:none" : "throttled:recent-poll");
   // Daily cap: 30/day; emergency (risk 2) may use 60/day only
   // while monthly use is below 70% of the 900 cap.
   const dayKey = "xwday/" + dhakaDayKey(now);
@@ -4560,6 +5110,8 @@ async function lightningAlert(env, lat, lon, risk, now) {
   }
   if (kind !== "ok") return none("degraded:fetch-failed");
   const hit = parseLightning(body, now);
+  await cachePut("xwlast", { at: now, hit: !!hit }, 3600)
+    .catch(() => {});
   if (!hit) return none("polled/none");
   return { alert: { key: "lightning", sev: 3,
     text: lightningText(hit) }, status: "alert" };
@@ -5247,12 +5799,17 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
     }
     if (!best) {
       // Preserve the old terminal-reject reasons where clear.
+      // msgType/references ride along (sender/status/scope
+      // already verified above): an Update whose area
+      // moved away or whose expiry passed supersedes the
+      // referenced warning, so the caller cancels it
+      // instead of leaving the old tray to its expiry.
       const expires = Date.parse(xmlTag(xml, "expires"));
-      if (!Number.isFinite(expires) || expires <= now)
-        return { ok: false, why: "expired" };
-      if (!xmlTag(xml, "headline"))
-        return { ok: false, why: "headline" };
-      return { ok: false, why: "area" };
+      const why = (!Number.isFinite(expires) || expires <= now)
+        ? "expired"
+        : !xmlTag(xml, "headline") ? "headline" : "area";
+      return { ok: false, why, msgType, identifier,
+        references };
     }
     delete best.english; delete best.primary;
     return best;
@@ -5261,6 +5818,25 @@ function validateBmdCap(xml, lat, lon, now, extraLat, extraLon, places) {
 const BMD_QUEUE_CAP = 200;
 const BMD_SEEN_CAP = 2000;
 const BMD_MAX_ATTEMPTS = 20;
+// Chronological BMD queue order (Blocker 3): oldest pubDate
+// first. Newest-first let a Cancel/Update overtake the Alert
+// it references in the same poll: the cancel acked nothing,
+// then the withdrawn warning rose; an Update was followed by
+// the stale Alert as a duplicate. Stable sort: equal pubDates
+// keep their existing (queue/feed) order.
+function bmdQueueOrder(list) {
+  return (list || []).slice().sort((a, b) =>
+    ((a && a.pub) || 0) - ((b && b.pub) || 0));
+}
+// A CAP document that is gone (404/410) will not come
+// back: terminal-drop it at once instead of retrying
+// 20 attempts over ~4.1h while head-of-line ordering
+// blocks every newer Alert/Cancel behind it. Transient
+// failures (network, 5xx, empty body) keep the existing
+// backoff + ordering lock.
+function bmdCapDeadStatus(status) {
+  return status === 404 || status === 410;
+}
 // BMD CAP poll (Bug4): a GUID is marked seen ONLY after its CAP
 // document validated AND the alert was enqueued in pending (or on
 // a terminal reject: too old, bad link, wrong sender/status/
@@ -5288,6 +5864,7 @@ async function pollBmdCapLocked(env, maxItems) {
     st.queue = st.queue.filter(q => q && q.guid &&
       !qSeen.has(q.guid) && qSeen.add(q.guid));
   }
+  st.queue = bmdQueueOrder(st.queue);
   const seen = new Set(st.seen);
   const pollDue = !st.nextPollAt || now >= st.nextPollAt;
   if (!pollDue && !st.queue.length) return { skipped: true };
@@ -5328,11 +5905,11 @@ async function pollBmdCapLocked(env, maxItems) {
               attempts: 0, nextTryAt: 0 });
           }
         }
-        items.sort((a, b) => (b.pub || 0) - (a.pub || 0)); // newest first
-        for (const it of items) {
+        for (const it of bmdQueueOrder(items)) {
           if (st.queue.length >= BMD_QUEUE_CAP) { overflow = true; break; }
           st.queue.push(it);
         }
+        st.queue = bmdQueueOrder(st.queue);
         st.fails = 0; st.lastPollAt = now;
         // ETag advances only when every fresh GUID is safely
         // queued/seen; on overflow re-read the feed soon instead
@@ -5351,14 +5928,14 @@ async function pollBmdCapLocked(env, maxItems) {
     // feed itself failed).
     if (!rssError) await save();
   }
-  // Process queued items (oldest warning first within a batch is
-  // less important than not losing any; queue order is newest-first
-  // from RSS merges, retries keep their place).
+  // Process queued items strictly oldest-first (Blocker 3).
   let alerted = 0, processed = 0, cancelled = 0;
   const extraLat = num(env.BMD_EXTRA_LAT), extraLon = num(env.BMD_EXTRA_LON);
-  for (const item of [...st.queue]) {
+  for (const item of bmdQueueOrder(st.queue)) {
     if (processed >= maxItems || !optionalBudgetOk()) break;
-    if (item.nextTryAt && now < item.nextTryAt) continue;
+    // Head-of-line: a newer Cancel/Update must not overtake
+    // an older Alert still in retry backoff.
+    if (item.nextTryAt && now < item.nextTryAt) break;
     processed++;
     // Save errors PROPAGATE: swallowing them reported the item
     // dropped/retried while the persisted queue still held it
@@ -5372,10 +5949,13 @@ async function pollBmdCapLocked(env, maxItems) {
     };
     const retryLater = async () => {
       item.attempts = (item.attempts || 0) + 1;
-      if (item.attempts >= BMD_MAX_ATTEMPTS) { await dropTerminal(); return; }
+      if (item.attempts >= BMD_MAX_ATTEMPTS) {
+        await dropTerminal(); return true;
+      }
       const waitMin = [1, 2, 5, 15][Math.min(item.attempts - 1, 3)];
       item.nextTryAt = now + waitMin * 60 * 1000;
       await save();
+      return false;
     };
     // No pubDate age reject: a long-duration warning
     // published >48h ago is still valid until its CAP
@@ -5391,12 +5971,63 @@ async function pollBmdCapLocked(env, maxItems) {
     const capRes = await fetch(u.toString(), {
       headers: { "User-Agent": "Instaweather (personal weather app)" },
       signal: AbortSignal.timeout(10000) }).catch(() => null);
-    if (!capRes || !capRes.ok) { await retryLater(); continue; }
+    if (capRes && bmdCapDeadStatus(capRes.status)) {
+      await dropTerminal(); continue;
+    }
+    if (!capRes || !capRes.ok) { if (!await retryLater()) break; continue; }
     const xml = await capRes.text().catch(() => "");
-    if (!xml || xml.length > 512 * 1024) { await retryLater(); continue; }
+    if (!xml || xml.length > 512 * 1024) { if (!await retryLater()) break; continue; }
     const v = validateBmdCap(xml, lat, lon, now, extraLat, extraLon,
       sync && Array.isArray(sync.places) ? sync.places : []);
-    if (!v.ok) { await dropTerminal(); continue; } // terminal reject
+    // Cancel every referenced warning (CAP Cancel, or an
+    // Update that no longer applies: area moved / expiry
+    // passed / headline gone). Returns true on failure
+    // so the item retries instead of dropping terminal.
+    const cancelBmdRefs = async refs => {
+      let ackFailed = false;
+      for (const ref of refs) {
+        try {
+          const map = await cacheGetStrict("bmd-id/" + hashStr(ref));
+          // Strict: an unreadable episode list retries
+          // the cancel instead of cancelling a guessed
+          // fallback eventId and clearing nothing.
+          const act = (await activeListStrict("bmd")).find(e =>
+            (map && e.eventId === map.eventId) ||
+            e.identifier === ref) || null;
+          const evId = (map && map.eventId) ||
+            (act && act.eventId) ||
+            "ev-bmd-" + hashStr(ref);
+          const cr = await sendCancelPush(env, token, {
+            eventId: evId,
+            alertId: (map && map.alertId) ||
+              (act && act.alertId) ||
+              "bmd-" + hashStr(ref),
+            keys: ["bmd_cap"], hazard: "bmd_warning",
+            sev: (act && act.sev) || 3,
+            place: (act && act.place) || "",
+            placeId: (act && act.placeId) || "",
+            expiresAt: Math.max(
+              (act && act.expiresAt) || 0,
+              now + 6 * 3600 * 1000),
+          }, now, "bmd");
+          if (!cr.ok && !cr.kept) ackFailed = true;
+          else if (!await activeClear("bmd", evId))
+            ackFailed = true; // retry: episode still active
+        } catch { ackFailed = true; }
+      }
+      return ackFailed;
+    };
+    if (!v.ok) {
+      if (v.msgType === "Update" &&
+          (v.references || []).length &&
+          ["area", "expired", "headline"].includes(v.why)) {
+        if (await cancelBmdRefs(v.references)) {
+          if (!await retryLater()) break; continue;
+        }
+        cancelled++;
+      }
+      await dropTerminal(); continue;
+    } // terminal reject
     if (v.cancel) {
       // Ack the cancelled warning's pending row so it is never
       // repushed/flushed after BMD withdrew it. Mapping was
@@ -5405,31 +6036,9 @@ async function pollBmdCapLocked(env, maxItems) {
       // Ack FAILURE (throw) is not "no row matched" (false/0):
       // dropping terminal here left the cancelled warning
       // pending for repush/flush. Retry the cancel instead.
-      let ackFailed = false;
-      for (const ref of v.references) {
-        try {
-          const map = await cacheGetStrict("bmd-id/" + hashStr(ref));
-          if (map && map.alertId) await pendingAck(map.alertId);
-          if (map && map.eventId)
-            await pendingAckByEvent(map.eventId);
-          await pendingAck("bmd-" + hashStr(ref));
-          await pendingAckByEvent("ev-bmd-" + hashStr(ref));
-          // Step 2: BMD withdrew the warning -> remove it
-          // from the phone tray too, not only pending.
-          const cr = await sendCancelPush(env, token, {
-            eventId: (map && map.eventId) ||
-              "ev-bmd-" + hashStr(ref),
-            alertId: (map && map.alertId) ||
-              "bmd-" + hashStr(ref),
-            keys: ["bmd_cap"], hazard: "bmd_warning",
-            sev: 3, expiresAt: now + 6 * 3600 * 1000,
-          }, now);
-          if (token && !cr.ok && !cr.kept) ackFailed = true;
-          await activeClear("bmd",
-            (map && map.eventId) || "ev-bmd-" + hashStr(ref));
-        } catch { ackFailed = true; }
+      if (await cancelBmdRefs(v.references)) {
+        if (!await retryLater()) break; continue;
       }
-      if (ackFailed) { await retryLater(); continue; }
       cancelled++;
       await dropTerminal();
       continue;
@@ -5443,18 +6052,41 @@ async function pollBmdCapLocked(env, maxItems) {
     // eventId so the phone replaces the tray slot in place.
     let eventId = "ev-bmd-" + hashStr(item.guid);
     let bmdIsUpdate = false, bmdPrevAlertId = "";
+    // Multi-reference Update: EVERY referenced warning is
+    // superseded, not only the first. The first known
+    // event keeps its tray slot (update in place); the
+    // other referenced events are cancelled below after
+    // the new row is enqueued. A lookup failure retries
+    // the whole item before anything is enqueued, instead
+    // of treating an unreadable reference as unknown and
+    // leaving its tray/episode orphaned.
+    const bmdRefEvents = [];
     if (v.msgType === "Update") {
+      let lookupFailed = false;
       for (const ref of v.references || []) {
         try {
           const map = await cacheGetStrict(
             "bmd-id/" + hashStr(ref));
-          if (map && map.eventId) {
-            eventId = map.eventId;
-            bmdPrevAlertId = map.alertId || "";
-            bmdIsUpdate = true;
-            break;
-          }
-        } catch {}
+          const act = (await activeListStrict("bmd")).find(e =>
+            (map && e.eventId === map.eventId) ||
+            e.identifier === ref) || null;
+          const refEvent = (map && map.eventId) ||
+            (act && act.eventId) || "";
+          if (refEvent &&
+              !bmdRefEvents.some(x => x.eventId === refEvent))
+            bmdRefEvents.push({ ref, eventId: refEvent,
+              alertId: (map && map.alertId) ||
+                (act && act.alertId) || "",
+              act });
+        } catch { lookupFailed = true; }
+      }
+      if (lookupFailed) {
+        if (!await retryLater()) break; continue;
+      }
+      if (bmdRefEvents.length) {
+        eventId = bmdRefEvents[0].eventId;
+        bmdPrevAlertId = bmdRefEvents[0].alertId;
+        bmdIsUpdate = true;
       }
     }
     const bmdHazard = hazardFromText(v.event || "", v.headline || "") ||
@@ -5472,17 +6104,18 @@ async function pollBmdCapLocked(env, maxItems) {
       "\nSource: Bangladesh Meteorological Department (BMD)",
       1200);
     // Enqueue first; only a successful enqueue earns seen+push.
-    if (bmdIsUpdate)
-      await pendingAckByEvent(eventId).catch(() => 0);
     const enqueued = await pendingStore({ alertId, eventId,
+      replaceEvent: bmdIsUpdate,
       key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
       placeId: v.placeId || "",
       title, body, sev: v.sev, createdAt: now, lastPushAt: now,
       hazard: meta.hazard,
       action: bmdIsUpdate ? "update" : "",
+      prevAlertId: bmdPrevAlertId || "",
+      scopeKind: "bmd",
       expiresAt: v.expires }) // never outlive the CAP warning
       .catch(() => false);
-    if (!enqueued) { await retryLater(); continue; }
+    if (!enqueued) { if (!await retryLater()) break; continue; }
     // Identifier mapping for a future Cancel/Update, strict:
     // without it a later cancel could not ack this pending row.
     if (v.identifier) {
@@ -5490,25 +6123,50 @@ async function pollBmdCapLocked(env, maxItems) {
         await cachePut("bmd-id/" + hashStr(v.identifier),
           { alertId, eventId, guid: item.guid, at: now },
           30 * 24 * 3600, true);
-      } catch { await retryLater(); continue; }
+      } catch { if (!await retryLater()) break; continue; }
     }
-    // An Update supersedes the referenced earlier warning:
-    // ack its pending row so the stale version is not also
-    // repushed/flushed beside the new one.
+    // An Update supersedes EVERY referenced earlier
+    // warning: ack each stale pending row so it is not
+    // repushed/flushed beside the new one, and for every
+    // referenced event other than the one updated in
+    // place, cancel its tray slot + clear its episode
+    // (acking pending alone left the old tray to expiry
+    // and the episode active forever). Runs after the
+    // new row is enqueued, so the tray is never empty
+    // in between; a failure retries the item (enqueue
+    // and cancel are both idempotent on reprocess).
     let updateAckFailed = false;
-    for (const ref of v.references || []) {
+    for (const re of bmdRefEvents) {
       try {
-        const map = await cacheGetStrict("bmd-id/" + hashStr(ref));
-        if (map && map.alertId && map.alertId !== alertId)
-          await pendingAck(map.alertId);
-        if (map && map.eventId && map.eventId !== eventId)
-          await pendingAckByEvent(map.eventId);
+        if (re.alertId && re.alertId !== alertId)
+          await pendingAck(re.alertId);
+        if (re.eventId !== eventId) {
+          // keepActions: an undelivered cancel of the old
+          // event must still cancel its tray slot; the
+          // fresh cancel below replaces it either way.
+          await pendingAckByEvent(re.eventId, true);
+          const cr = await sendCancelPush(env, token, {
+            eventId: re.eventId,
+            alertId: re.alertId ||
+              "bmd-" + hashStr(re.ref),
+            keys: ["bmd_cap"], hazard: "bmd_warning",
+            sev: (re.act && re.act.sev) || v.sev || 3,
+            place: (re.act && re.act.place) || "",
+            placeId: (re.act && re.act.placeId) || "",
+            expiresAt: Math.max(
+              (re.act && re.act.expiresAt) || 0,
+              now + 6 * 3600 * 1000),
+          }, now, "bmd");
+          if (!cr.ok && !cr.kept) updateAckFailed = true;
+          else if (!await activeClear("bmd", re.eventId))
+            updateAckFailed = true;
+        }
       } catch { updateAckFailed = true; }
     }
     // Same rule as Cancel: an ack throw retries the update
     // (pending event dedupe makes reprocessing safe) instead
     // of marking seen with the stale warning still pending.
-    if (updateAckFailed) { await retryLater(); continue; }
+    if (updateAckFailed) { if (!await retryLater()) break; continue; }
     seen.add(item.guid);
     st.queue = st.queue.filter(q => q.guid !== item.guid);
     st.lastAlertAt = now;
@@ -5524,7 +6182,7 @@ async function pollBmdCapLocked(env, maxItems) {
         ttlSec: ttlSecUntil(v.expires, now),
         data: { type: "alert", alertId,
           action: bmdIsUpdate ? "update" : "",
-          prevAlertId: bmdPrevAlertId,
+          prevAlertId: bmdPrevAlertId, scopeKind: "bmd",
           ...eventData(eventId, ["bmd_cap"], v.place, v.placeId, meta),
           sev: String(v.sev), title, body, ts: String(now) },
         tag: "bmd_cap",
@@ -5536,9 +6194,11 @@ async function pollBmdCapLocked(env, maxItems) {
       createdAt: now, sentAt: token ? Date.now() : null,
       fcmOk, noToken: !token }).catch(() => {});
     await activePut("bmd", { eventId, alertId,
+      identifier: v.identifier || "",
       keys: ["bmd_cap"], sev: v.sev, hazard: meta.hazard,
       title, body, place: v.place || "",
-      placeId: v.placeId || "", nonNormal: true,
+      placeId: v.placeId || "", scopeKind: "bmd",
+      nonNormal: true,
       expiresAt: v.expires, clear: 0, updatedAt: now });
     alerted++;
   }
@@ -7098,4 +7758,10 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   stripDuplicateAdvice, actionLineHazard, bodyWithAction,
   nonNormalKeys, isNormalWeatherNotif, calendarChunks,
   calendarChunkKey, pruneSentKeys, controlRetryDue,
-  controlFailBackoffMs, dhakaDayKey, cleanTombstones };
+  controlFailBackoffMs, dhakaDayKey, cleanTombstones,
+  step2Decision, step2AqiKnown, step2LightningKnown,
+  pendingRowLive, supersededNormal, pendingEvictIds,
+  step2UnknownBlocks, step2TierKnown, step2UpdateAlertId,
+  step2PrevAqi, step2FogVisKnown, step2TafKnown,
+  activeKeepEpisodes, bmdQueueOrder, repushStage,
+  step2OrphanPlan, bmdCapDeadStatus };

@@ -882,11 +882,16 @@ public class WeatherEngine {
         }catch(Exception e){}
         return names.toArray(new String[0]);
     }
+    // Last dual check answered (danger or clear) vs
+    // failed/unknown: local sweep must not cancel a dual
+    // episode on an unanswered check.
+    static volatile boolean dualCheckOk=false;
     static Alert dualPlaceAlert(Context ctx,double lat,double lon){
+        dualCheckOk=false;
         try{
-            if(!locationOff(ctx)) return null;
+            if(!locationOff(ctx)){ dualCheckOk=true; return null; }
             double[] target=dualTarget(ctx,lat,lon);
-            if(target==null) return null;
+            if(target==null){ dualCheckOk=true; return null; }
             double oLa=target[0],oLo=target[1];
             String oName=dualTargetName(ctx,lat,lon);
             Calendar c=Calendar.getInstance();
@@ -901,7 +906,37 @@ public class WeatherEngine {
                 +"&timezone=Asia%2FDhaka&forecast_days=1";
             JSONObject root=new JSONObject(httpGet(url));
             JSONObject cur=root.optJSONObject("current");
-            if(cur==null) return null;
+            // Empty current / missing fields / missing
+            // hourly = unanswered, never "danger gone":
+            // defaults read clear and cancelled episodes.
+            if(cur==null||!currentAnsweredPure(
+                    !cur.isNull("time"),
+                    !cur.isNull("weather_code"),
+                    !cur.isNull("precipitation")))
+                return null;
+            JSONObject h0=root.optJSONObject("hourly");
+            JSONArray hc0=h0==null?null
+                :h0.optJSONArray("weather_code");
+            JSONArray ht0=h0==null?null
+                :h0.optJSONArray("time");
+            JSONArray hp0=h0==null?null
+                :h0.optJSONArray(
+                    "precipitation_probability");
+            String ct0=cur.optString("time","");
+            boolean hourCovered=false;
+            if(ht0!=null&&hc0!=null&&ct0.length()>=13)
+                for(int i=0;i<ht0.length();i++)
+                    if(ht0.optString(i,"").startsWith(
+                            ct0.substring(0,13))
+                            &&i<hc0.length()
+                            &&!hc0.isNull(i)){
+                        hourCovered=true; break; }
+            if(hc0==null||hc0.length()==0
+                    ||ht0==null||ht0.length()==0
+                    ||hp0==null||hp0.length()==0
+                    ||!hourCovered)
+                return null;
+            dualCheckOk=true;
             int code=cur.optInt("weather_code",3);
             double precip=cur.optDouble("precipitation",0);
             int prob=0; boolean thunderNext=false;
@@ -1435,7 +1470,8 @@ public class WeatherEngine {
         String explicitHazard=""; long explicitExpiresAt=0;
         // Step 2: stable episode identity + UPDATE/CANCEL.
         String eventId=""; String action=""; String keysCsv="";
-        String placeId="";
+        String placeId=""; String prevAlertId="";
+        String scopeKind="";
         AlertMeta(String h,long c,long e){
             hazard=h;createdAt=c;expiresAt=e;
             explicitHazard=h==null?"":h;explicitExpiresAt=e;
@@ -1456,6 +1492,12 @@ public class WeatherEngine {
         }
         AlertMeta place(String pid){
             placeId=pid==null?"":pid; return this;
+        }
+        AlertMeta prev(String pid){
+            prevAlertId=pid==null?"":pid; return this;
+        }
+        AlertMeta scope(String sk){
+            scopeKind=sk==null?"":sk; return this;
         }
     }
     static boolean nonNormalKeys(String keysCsv){
@@ -1635,7 +1677,8 @@ public class WeatherEngine {
             .explicit(meta==null?"":meta.explicitHazard,
                 meta==null?0:meta.explicitExpiresAt);
         if(meta!=null) out.event(meta.eventId,meta.action,
-            meta.keysCsv);
+            meta.keysCsv).place(meta.placeId)
+            .prev(meta.prevAlertId).scope(meta.scopeKind);
         return out;
     }
     static String titleForHazard(String hazard,String fallback){
@@ -1806,8 +1849,274 @@ public class WeatherEngine {
     // episode by Munshiganj weather wrongly cancelled it.
     static boolean step2LocalScope(String eventId,
             String placeId){
-        return placeId==null||placeId.length()==0
-            ||(eventId!=null&&eventId.startsWith("local:"));
+        // Any recorded placeId = server episode (primary
+        // included), server-swept. Only placeId-empty
+        // local-first episodes are judged locally.
+        return placeId==null||placeId.length()==0;
+    }
+    // Overlap supersede: a covering copy may only drop a
+    // local slot at/below its own sev. A sev3 local slot
+    // under a sev2 server copy stays (escalation kept).
+    static boolean step2OverlapDropPure(int localSev,
+            int coveringSev){
+        return localSev<=coveringSev;
+    }
+    // Cancel isolation: a dual-place cancel must never
+    // remove the local (primary) copy of the same danger.
+    // Local-first episodes carry no placeId, so the server
+    // scope kind decides: primary (and legacy cancels with
+    // no scope) may remove it; route/BMD only when the
+    // overlapping key is route/BMD-owned; dual never.
+    static boolean step2CancelLocalAllowed(
+            String cancelPlaceId,String scopeKind,
+            String localPlaceId,String overlapKeysCsv){
+        String lp=localPlaceId==null?"":localPlaceId;
+        if(lp.length()>0)
+            return lp.equals(cancelPlaceId==null
+                ?"":cancelPlaceId);
+        String sk=scopeKind==null?"":scopeKind;
+        if(sk.equals("primary")) return true;
+        // Legacy cancel with no scope AND no place: old
+        // primary behaviour. Unknown place, no scope:
+        // isolation wins, local copy stays for local sweep.
+        if(sk.length()==0)
+            return cancelPlaceId==null
+                ||cancelPlaceId.length()==0;
+        if(overlapKeysCsv!=null)
+            for(String k:overlapKeysCsv.split("[,+]")){
+                String key=k.trim();
+                if(sk.equals("route")
+                        &&key.startsWith("route_"))
+                    return true;
+                if(sk.equals("bmd")
+                        &&key.equals("bmd_cap"))
+                    return true;
+            }
+        return false;
+    }
+    // Update with no active slot (first alert missed /
+    // data cleared) is a fresh alert for the user: buzz
+    // by severity, never forced silent. De-escalation
+    // against a known slot stays silent.
+    static String step2UpdateAction(boolean hasActive,
+            int activeSev,int sev){
+        return step2UpdateAction(hasActive,activeSev,sev,
+            false);
+    }
+    // No slot but this danger already buzzed locally / in
+    // the tray: post the update silently, never buzz twice
+    // for one danger.
+    static String step2UpdateAction(boolean hasActive,
+            int activeSev,int sev,boolean alreadyBuzzed){
+        if(!hasActive)
+            return sev>=2&&!alreadyBuzzed
+                ?"update":"update-silent";
+        return sev>activeSev?"update":"update-silent";
+    }
+    // AQI known only fresh, or from a fallback at most
+    // 60 min old; a dead AQI source is unknown, never
+    // "air clear" (bad_air must not cancel on it).
+    static boolean step2AqiKnown(boolean fresh,int aqi,
+            long aqiAt,long now){
+        if(aqi<0) return false;
+        if(fresh) return true;
+        return aqiAt>0&&now-aqiAt<=60*60*1000L;
+    }
+    // TAF answered only when a real raw TAF with a
+    // validity window came back; empty/invalid body is
+    // unknown, never "fog gone".
+    static boolean tafResponseOk(String json){
+        return tafResponseOk(json,System.currentTimeMillis());
+    }
+    // Stale TAF (validity already ended) is unknown, never
+    // "fog gone": only a validity window covering now (or
+    // starting within 12h) counts as answered.
+    static boolean tafResponseOk(String json,long now){
+        String raw=extractRawTaf(json);
+        if(raw==null||raw.trim().length()==0) return false;
+        for(String t:raw.trim().split("\\s+"))
+            if(t.matches("[0-9]{4}/[0-9]{4}")){
+                long from=tafDayHourMs(
+                    Integer.parseInt(t.substring(0,2)),
+                    Integer.parseInt(t.substring(2,4)),now);
+                long to=tafDayHourMs(
+                    Integer.parseInt(t.substring(5,7)),
+                    Integer.parseInt(t.substring(7,9)),now);
+                if(to<=from) to+=24L*3600*1000;
+                return to>now&&from<=now+12L*3600*1000;
+            }
+        return false;
+    }
+    // Tombstone floor: a cancel near episode expiry must
+    // still block a late copy for the full pending life
+    // (6h). Local-first ids are reused next episode, so
+    // they keep the caller's until (no floor).
+    static long tombstoneUntilPure(String eventId,
+            long tombstoneUntil,long now){
+        if(eventId!=null&&eventId.startsWith("local:"))
+            return tombstoneUntil>0?tombstoneUntil
+                :now+6L*3600*1000;
+        return Math.max(tombstoneUntil,
+            now+6L*3600*1000);
+    }
+    // Silent update on a blocked channel: never sound,
+    // terminal (nothing to retry-buzz).
+    static boolean step2SilentBlocked(String action,
+            boolean blocked){
+        return blocked&&"update-silent".equals(action);
+    }
+    // Fog known only when a measured visibility answered
+    // (3rd element) or fog itself was measured. Sky-only
+    // votes with no visibility are unknown.
+    static boolean fogKnownPure(double[] ms,double[] extra){
+        return (ms!=null&&ms.length>2&&ms[2]==1)
+            ||(extra!=null&&extra.length>2&&extra[2]==1)
+            ||(ms!=null&&ms.length>1&&ms[1]==1)
+            ||(extra!=null&&extra.length>1&&extra[1]==1);
+    }
+    // Rain known when any auxiliary rain source answered
+    // beside the main model; all dead = degraded, unknown.
+    static boolean rainKnownPure(boolean blend,
+            boolean minutely,boolean rainbow){
+        return blend||minutely||rainbow;
+    }
+    // An empty current object is NOT an answered check:
+    // defaults (code 3, precip 0) read as "danger gone"
+    // and cancelled live episodes. Time+code+precip must
+    // all be present.
+    static boolean currentAnsweredPure(boolean hasTime,
+            boolean hasCode,boolean hasPrecip){
+        return hasTime&&hasCode&&hasPrecip;
+    }
+    // Route known only when EVERY point answered: one
+    // failed point is unknown danger there, never clear.
+    static boolean routeKnownPure(int points,int answered){
+        return points>0&&answered>=points;
+    }
+    // BMD visibility votes/known only while fresh (<=2h):
+    // a 3-4h-old reading neither proves fog now nor
+    // proves fog gone now.
+    static boolean bmdVisFreshPure(double visM,long visAt,
+            long now){
+        return visM>=0&&obsFreshPure(visAt,now,
+            2*3600*1000L);
+    }
+    // Observation age guard: stale or future-dated
+    // readings neither vote fog nor prove fog gone.
+    static boolean obsFreshPure(long at,long now,
+            long maxAgeMs){
+        return at>0&&now-at<=maxAgeMs
+            &&at<=now+5*60*1000L;
+    }
+    // Cached fog-known must expire with the visibility
+    // behind it: a BMD-only reading already near the
+    // 2h limit must not serve fog-known from the
+    // 10-minute vote cache past that limit (stale
+    // visibility cancelling a live fog episode).
+    static boolean fogKnownCachePure(boolean fogKnown,
+            boolean otherVisKnown,long bmdVisAt,long now){
+        if(!fogKnown) return false;
+        if(otherVisKnown) return true;
+        return bmdVisAt>0&&now-bmdVisAt
+            <=2*3600*1000L-10*60*1000L;
+    }
+    // UPDATE recognition: update / update-silent /
+    // update_silent all are episode updates.
+    static boolean isUpdateActionPure(String action){
+        if(action==null) return false;
+        String a=action.trim().toLowerCase(Locale.US);
+        return a.equals("update")
+            ||a.startsWith("update-")
+            ||a.startsWith("update_");
+    }
+    // CANCEL recognition: cancel / all_clear / all-clear.
+    // A queued cancel is never supersede-dropped.
+    static boolean isCancelActionPure(String action){
+        if(action==null) return false;
+        String a=action.trim().toLowerCase(Locale.US);
+        return a.equals("cancel")||a.equals("all_clear")
+            ||a.equals("all-clear");
+    }
+    // Queue merge action: at equal sev a buzzing update
+    // is never overwritten by an incoming update-silent
+    // (buzz lost); a cancel always wins over an update;
+    // a sev upgrade un-silences. Lower-sev arrival never
+    // changes the queued action.
+    static String mergeActionPure(String oldAction,
+            String newAction,int oldSev,int newSev){
+        String o=oldAction==null?"":oldAction;
+        String n=newAction==null?"":newAction;
+        if(isCancelActionPure(n)) return n;
+        if(isCancelActionPure(o)&&newSev<=oldSev) return o;
+        if(newSev>oldSev)
+            return isUpdateActionPure(o)
+                ||isUpdateActionPure(n)?"update"
+                :(n.length()>0?n:o);
+        if(newSev<oldSev) return o.length()>0?o:n;
+        if(o.equals("update")||n.equals("update"))
+            return "update";
+        return n.length()>0?n:o;
+    }
+    // Local tombstone reuse: a fresh check that STARTED
+    // after the cancel instant is a new episode; its
+    // merged held copy must refresh past the tombstone
+    // or flush drops it. An old copy re-stored (check
+    // started at/before cancel) never refreshes.
+    static boolean tombstoneReuseRefreshPure(
+            long oldEntryAt,long cancelledAt,
+            long incomingCreatedAt){
+        return cancelledAt>0&&oldEntryAt<=cancelledAt
+            &&incomingCreatedAt>cancelledAt;
+    }
+    // Deferred owner variants for one queued entry: the
+    // notify path hashes hazard-title + advice-stripped
+    // body, the queue stores the original title/body.
+    // Owner matching must try every variant or a cancel
+    // stops a hash nobody deferred under.
+    static java.util.List<String> deferredOwnerVariants(
+            String title,String body,String hazard){
+        java.util.List<String> out=
+            new ArrayList<String>();
+        String t=title==null?"":title;
+        String b=body==null?"":body;
+        String stripped=stripDuplicateAdvice(b,hazard);
+        String hzTitle=titleForHazard(hazard,t);
+        String[] hashes={
+            alertHash(t,b),alertHash(t,stripped),
+            alertHash(hzTitle,stripped),
+            alertHash(hzTitle,b)};
+        for(String h:hashes)
+            if(!out.contains(h)) out.add(h);
+        return out;
+    }
+    // Tray adopt merge: severity never goes down.
+    static int adoptSevPure(int existingSev,int traySev){
+        return Math.max(existingSev,traySev);
+    }
+    // Tray adopt hazard fallback from bundle keys.
+    static String adoptHazardPure(String hazard,
+            String keysCsv,int sev){
+        String h=hazard==null?""
+            :hazard.trim().toLowerCase(Locale.US);
+        if(isCancellableHazard(h)) return h;
+        String fromKeys=hazardFromKeys(keysCsv,sev,"");
+        return fromKeys.length()>0?fromKeys:h;
+    }
+    static final int TOMBSTONE_CAP=256;
+    // Tombstone block decision. Server ids: absolute
+    // until expiry. Local ids are reused next episode,
+    // so only copies at/before the cancel instant block;
+    // a genuinely new local episode after it must buzz.
+    // Legacy local tombstone (no cancel instant) blocks
+    // until its expiry, as before.
+    static boolean tombstoneBlocksPure(String eventId,
+            long until,long cancelledAt,long entryAt,
+            long now){
+        if(eventId==null||eventId.length()==0) return false;
+        if(until<=now) return false;
+        if(!eventId.startsWith("local:")) return true;
+        if(cancelledAt<=0||entryAt<=0) return true;
+        return entryAt<=cancelledAt;
     }
     static JSONObject activeEventsJson(Context ctx){
         try{ return new JSONObject(p(ctx).getString(
@@ -1818,7 +2127,24 @@ public class WeatherEngine {
             String eventId,String tag,int nid,int sev,
             String hazard,String keysCsv,long expiresAt,
             String placeId){
+        recordActiveEvent(ctx,eventId,tag,nid,sev,hazard,
+            keysCsv,expiresAt,placeId,"","");
+    }
+    // owner = DirectSound owner of this slot (hash for a
+    // local post, alertId for a server post); extraTag =
+    // another tray tag this episode used (tray copy).
+    // Both unions survive merges so cancel/update can
+    // stop every deferred sound and remove every tray.
+    static synchronized void recordActiveEvent(Context ctx,
+            String eventId,String tag,int nid,int sev,
+            String hazard,String keysCsv,long expiresAt,
+            String placeId,String owner,String extraTag){
         if(eventId==null||eventId.length()==0) return;
+        // Cancelled server episode never resurrects a
+        // slot; a new local episode (id reused) after the
+        // cancel instant records normally.
+        if(eventCancelledForEntry(ctx,eventId,
+                System.currentTimeMillis())) return;
         try{
             JSONObject all=activeEventsJson(ctx);
             long now=System.currentTimeMillis();
@@ -1863,8 +2189,40 @@ public class WeatherEngine {
             }
             if(tag!=null&&tag.length()>0&&seenTag.add(tag))
                 tags.put(tag);
+            if(extraTag!=null&&extraTag.length()>0
+                    &&seenTag.add(extraTag))
+                tags.put(extraTag);
             while(tags.length()>8) tags.remove(0);
             o.put("tags",tags);
+            JSONArray owners=new JSONArray();
+            java.util.Set<String> seenOwner=
+                new java.util.HashSet<String>();
+            if(prev!=null){
+                String po=prev.optString("owner","");
+                if(po.length()>0&&seenOwner.add(po))
+                    owners.put(po);
+                JSONArray oldO=prev.optJSONArray("owners");
+                if(oldO!=null)
+                    for(int i=0;i<oldO.length();i++){
+                        String t=oldO.optString(i,"");
+                        if(t.length()>0&&seenOwner.add(t))
+                            owners.put(t);
+                    }
+            }
+            if(owner!=null&&owner.length()>0
+                    &&seenOwner.add(owner))
+                owners.put(owner);
+            if(tag!=null&&tag.length()>0
+                    &&seenOwner.add(tag))
+                owners.put(tag);
+            if(extraTag!=null&&extraTag.length()>0
+                    &&seenOwner.add(extraTag))
+                owners.put(extraTag);
+            while(owners.length()>8) owners.remove(0);
+            o.put("owners",owners);
+            o.put("owner",owner!=null&&owner.length()>0
+                ?owner:(prev==null?""
+                    :prev.optString("owner","")));
             o.put("expiresAt",expiresAt); o.put("at",now);
             all.put(eventId,o);
             while(all.length()>32){
@@ -1894,14 +2252,375 @@ public class WeatherEngine {
             return null;
         return o;
     }
+    // Tombstone value: {u:until,a:cancelledAt}; legacy
+    // plain long = until with unknown cancel instant.
+    static long tombstoneUntilOf(Object v){
+        if(v instanceof JSONObject)
+            return ((JSONObject)v).optLong("u",0);
+        if(v instanceof Number)
+            return ((Number)v).longValue();
+        return 0;
+    }
+    static long tombstoneAtOf(Object v){
+        if(v instanceof JSONObject)
+            return ((JSONObject)v).optLong("a",0);
+        return 0;
+    }
     static boolean eventCancelled(Context ctx,String eventId){
+        return eventCancelledForEntry(ctx,eventId,0);
+    }
+    static boolean eventCancelledForEntry(Context ctx,
+            String eventId,long entryAt){
         if(eventId==null||eventId.length()==0) return false;
         try{
             JSONObject all=new JSONObject(p(ctx).getString(
                 "cancelledEvents","{}"));
-            return all.optLong(eventId,0)
-                >System.currentTimeMillis();
+            Object v=all.opt(eventId);
+            return tombstoneBlocksPure(eventId,
+                tombstoneUntilOf(v),tombstoneAtOf(v),
+                entryAt,System.currentTimeMillis());
         }catch(Exception e){ return false; }
+    }
+    // Cancel instant of a live tombstone, 0 when none.
+    static long cancelledAtOf(Context ctx,String eventId){
+        if(eventId==null||eventId.length()==0) return 0;
+        try{
+            JSONObject all=new JSONObject(p(ctx).getString(
+                "cancelledEvents","{}"));
+            Object v=all.opt(eventId);
+            if(tombstoneUntilOf(v)
+                    <=System.currentTimeMillis()) return 0;
+            return tombstoneAtOf(v);
+        }catch(Exception e){ return 0; }
+    }
+    // Write/refresh one tombstone. Prune expired, cap
+    // TOMBSTONE_CAP evicting soonest-expiring first (a
+    // small cap evicted still-valid tombstones and a
+    // late copy resurrected the cancelled episode).
+    static synchronized void tombstoneEvent(Context ctx,
+            String eventId,long tombstoneUntil){
+        if(eventId==null||eventId.length()==0) return;
+        try{
+            long now=System.currentTimeMillis();
+            JSONObject tomb;
+            try{ tomb=new JSONObject(p(ctx).getString(
+                "cancelledEvents","{}")); }
+            catch(Exception e){ tomb=new JSONObject(); }
+            long until=tombstoneUntilPure(eventId,
+                tombstoneUntil,now);
+            Object prev=tomb.opt(eventId);
+            if(tombstoneUntilOf(prev)>until)
+                until=tombstoneUntilOf(prev);
+            JSONObject rec=new JSONObject();
+            rec.put("u",until); rec.put("a",now);
+            tomb.put(eventId,rec);
+            java.util.Iterator<String> it=tomb.keys();
+            java.util.List<String> drop=
+                new ArrayList<String>();
+            while(it.hasNext()){
+                String k=it.next();
+                if(tombstoneUntilOf(tomb.opt(k))<=now)
+                    drop.add(k);
+            }
+            for(String k:drop) tomb.remove(k);
+            while(tomb.length()>TOMBSTONE_CAP){
+                String oldest=null;
+                long oldestUntil=Long.MAX_VALUE;
+                java.util.Iterator<String> it2=tomb.keys();
+                while(it2.hasNext()){
+                    String k=it2.next();
+                    if(k.equals(eventId)) continue;
+                    long u=tombstoneUntilOf(tomb.opt(k));
+                    if(u<oldestUntil){
+                        oldestUntil=u; oldest=k;
+                    }
+                }
+                if(oldest==null) break;
+                tomb.remove(oldest);
+            }
+            p(ctx).edit().putString("cancelledEvents",
+                tomb.toString()).commit();
+        }catch(Exception ignored){}
+    }
+    // Stop every sound owner an active record knows
+    // (owner/owners/tag/tags + queued-copy owners for
+    // legacy records): a cancelled/superseded slot must
+    // never buzz deferred after its tray left.
+    // Every sound owner one active record knows.
+    static java.util.Set<String> slotOwners(JSONObject o){
+        java.util.Set<String> owners=
+            new java.util.HashSet<String>();
+        if(o!=null){
+            String ow=o.optString("owner","");
+            if(ow.length()>0) owners.add(ow);
+            JSONArray owArr=o.optJSONArray("owners");
+            if(owArr!=null) for(int i=0;i<owArr.length();i++){
+                String t=owArr.optString(i,"");
+                if(t.length()>0) owners.add(t);
+            }
+            String tag=o.optString("tag","");
+            if(tag.length()>0) owners.add(tag);
+            JSONArray tags=o.optJSONArray("tags");
+            if(tags!=null) for(int i=0;i<tags.length();i++){
+                String t=tags.optString(i,"");
+                if(t.length()>0) owners.add(t);
+            }
+        }
+        return owners;
+    }
+    static void stopSlotSounds(Context ctx,String eventId,
+            JSONObject o){
+        stopSlotSounds(ctx,eventId,o,99);
+    }
+    // Sev-capped: queued copies above sevCap keep their
+    // deferred sound (escalation under a covering copy).
+    static void stopSlotSounds(Context ctx,String eventId,
+            JSONObject o,int sevCap){
+        java.util.Set<String> owners=slotOwners(o);
+        try{
+            for(String q:PendingAlerts
+                    .queuedOwnersForEventCapped(
+                        ctx,eventId,sevCap))
+                owners.add(q);
+        }catch(Exception ignored){}
+        for(String ow:owners)
+            try{ DirectSound.stopIfOwnerCapped(ow,sevCap); }
+            catch(Exception ignored){}
+    }
+    // Merge extra sound owners into an existing active
+    // slot (silent update removed the local record but
+    // its deferred buzz survives as the episode buzz;
+    // a later CANCEL must still find and stop it).
+    static synchronized void mergeSlotOwners(Context ctx,
+            String eventId,java.util.Collection<String> extra){
+        if(eventId==null||eventId.length()==0
+                ||extra==null||extra.isEmpty()) return;
+        try{
+            JSONObject all=activeEventsJson(ctx);
+            JSONObject o=all.optJSONObject(eventId);
+            if(o==null) return;
+            java.util.Set<String> seen=
+                new java.util.HashSet<String>();
+            JSONArray owners=new JSONArray();
+            JSONArray old=o.optJSONArray("owners");
+            if(old!=null) for(int i=0;i<old.length();i++){
+                String t=old.optString(i,"");
+                if(t.length()>0&&seen.add(t)) owners.put(t);
+            }
+            String ow=o.optString("owner","");
+            if(ow.length()>0&&seen.add(ow)) owners.put(ow);
+            for(String t:extra)
+                if(t!=null&&t.length()>0&&seen.add(t))
+                    owners.put(t);
+            while(owners.length()>8) owners.remove(0);
+            o.put("owners",owners);
+            all.put(eventId,o);
+            p(ctx).edit().putString("activeEvents",
+                all.toString()).commit();
+        }catch(Exception ignored){}
+    }
+    // Tray-first: the system tray copy (tag=alertId, nid
+    // unknown) buzzed before any data copy. Record that
+    // slot so a later UPDATE replaces it (silent unless
+    // escalation) and CANCEL removes it; drop the local-
+    // first duplicate tray of the same danger.
+    static synchronized void adoptTraySlot(Context ctx,
+            String eventId,String alertId,int sev,
+            String hazard,String keysCsv,long expiresAt,
+            String placeId,String scopeKind){
+        if(eventId==null||eventId.length()==0
+                ||alertId==null||alertId.length()==0) return;
+        if(eventCancelled(ctx,eventId)) return;
+        // Hazard fallback from bundle keys; an unknown
+        // hazard with known keys still records (cancel by
+        // eventId must find the tray slot).
+        String hz=adoptHazardPure(hazard,keysCsv,sev);
+        long now=System.currentTimeMillis();
+        long exp=expiresAt>now?expiresAt
+            :now+hazardExpiryMs(hz,sev);
+        JSONObject active=activeEvent(ctx,eventId);
+        // Unknown hazard + no keys: no NEW slot, but an
+        // existing record still merges sev/tag -- a sev3
+        // tray buzz leaving record sev2 made the next
+        // sev3 update buzz again.
+        if(active==null&&!isCancellableHazard(hz)
+                &&(keysCsv==null||keysCsv.trim().length()==0))
+            return;
+        if(active==null){
+            recordActiveEvent(ctx,eventId,alertId,0,sev,
+                hz,keysCsv,exp,placeId,alertId,alertId);
+        }else{
+            // Merge, never keep stale sev/tag: a tray
+            // escalation raises the recorded sev and the
+            // tray tag joins tags, or a later update
+            // buzzes again / cancel misses the tray copy.
+            String aTag=active.optString("tag","");
+            int aNid=active.optInt("nid",0);
+            boolean ownSlot=aTag.length()>0&&aNid!=0;
+            recordActiveEvent(ctx,eventId,
+                ownSlot?aTag:alertId,ownSlot?aNid:0,
+                adoptSevPure(active.optInt("sev",0),sev),
+                isCancellableHazard(hz)?hz
+                    :active.optString("hazard",""),
+                keysCsv!=null&&keysCsv.length()>0
+                    ?keysCsv:active.optString("keys",""),
+                Math.max(exp,active.optLong("expiresAt",0)),
+                placeId!=null&&placeId.length()>0
+                    ?placeId:active.optString("placeId",""),
+                alertId,alertId);
+        }
+        cancelLocalOverlapSlots(ctx,keysCsv,placeId,
+            scopeKind,null,0,sev);
+    }
+    // Cancel local-first tray slots overlapping keysCsv
+    // (scope-isolated), removing their active records.
+    // keepTag/keepId spares the slot just posted. The
+    // local deferred/playing sound stops, the local
+    // episode tombstones (in-flight copy cannot buzz
+    // after), and queued local copies at/below the
+    // covering sev drop: tray-only cancel left a
+    // deferred buzz + a queued re-buzz (double buzz).
+    static synchronized void cancelLocalOverlapSlots(
+            Context ctx,String keysCsv,String placeId,
+            String scopeKind,String keepTag,int keepId){
+        cancelLocalOverlapSlots(ctx,keysCsv,placeId,
+            scopeKind,keepTag,keepId,99);
+    }
+    static synchronized void cancelLocalOverlapSlots(
+            Context ctx,String keysCsv,String placeId,
+            String scopeKind,String keepTag,int keepId,
+            int coveringSev){
+        cancelLocalOverlapSlots(ctx,keysCsv,placeId,
+            scopeKind,keepTag,keepId,coveringSev,true);
+    }
+    // dropSoundQueue=false: tray merge only (silent
+    // update); held/deferred local buzz survives, no
+    // tombstone, queued copy stays. Returns the local
+    // sound owners that survive, so the caller merges
+    // them into the server slot (later CANCEL stops
+    // the deferred buzz). dropSoundQueue=true returns
+    // empty: owners were stopped here.
+    static synchronized java.util.List<String>
+            cancelLocalOverlapSlots(
+            Context ctx,String keysCsv,String placeId,
+            String scopeKind,String keepTag,int keepId,
+            int coveringSev,boolean dropSoundQueue){
+        java.util.List<String> preserved=
+            new ArrayList<String>();
+        if(keysCsv==null||keysCsv.length()==0)
+            return preserved;
+        try{
+            NotificationManager nm=(NotificationManager)
+                ctx.getSystemService(
+                    Context.NOTIFICATION_SERVICE);
+            java.util.Set<String> want=
+                new java.util.HashSet<String>();
+            for(String k:keysCsv.split("[,+]"))
+                if(k.trim().length()>0) want.add(k.trim());
+            JSONObject all=activeEventsJson(ctx);
+            java.util.Iterator<String> it=all.keys();
+            java.util.List<String> drop=
+                new ArrayList<String>();
+            java.util.List<JSONObject> dropRecs=
+                new ArrayList<JSONObject>();
+            while(it.hasNext()){
+                String id2=it.next();
+                if(!id2.startsWith("local:")) continue;
+                JSONObject lo=all.optJSONObject(id2);
+                if(lo==null) continue;
+                StringBuilder overlap=
+                    new StringBuilder();
+                for(String k:lo.optString("keys","")
+                        .split("[,+]"))
+                    if(want.contains(k.trim())){
+                        if(overlap.length()>0)
+                            overlap.append(",");
+                        overlap.append(k.trim());
+                    }
+                if(overlap.length()==0
+                        ||!step2CancelLocalAllowed(placeId,
+                            scopeKind,
+                            lo.optString("placeId",""),
+                            overlap.toString())) continue;
+                if(!step2OverlapDropPure(
+                        lo.optInt("sev",1),coveringSev))
+                    continue;
+                drop.add(id2); dropRecs.add(lo);
+                if(nm==null) continue;
+                String tag=lo.optString("tag","");
+                int nid=lo.optInt("nid",0);
+                if(tag.length()>0&&nid!=0
+                        &&!(tag.equals(keepTag)
+                            &&nid==keepId)){
+                    invalidateRetentionSlot(tag,nid);
+                    nm.cancel(tag,nid);
+                }else if(tag.length()==0&&nid!=0
+                        &&nid!=keepId){
+                    invalidateRetentionSlot(null,nid);
+                    nm.cancel(nid);
+                }
+                JSONArray lt=lo.optJSONArray("tags");
+                if(lt!=null) for(int i=0;i<lt.length();i++){
+                    String t=lt.optString(i,"");
+                    if(t.length()>0&&nid!=0
+                            &&!(t.equals(keepTag)
+                                &&nid==keepId)){
+                        invalidateRetentionSlot(t,nid);
+                        nm.cancel(t,nid);
+                    }
+                }
+            }
+            if(!drop.isEmpty()){
+                for(String id2:drop) all.remove(id2);
+                p(ctx).edit().putString("activeEvents",
+                    all.toString()).commit();
+            }
+            if(!dropSoundQueue){
+                // Silent merge: local record/tray gone,
+                // deferred buzz survives -- hand its
+                // owners to the server slot.
+                for(JSONObject lo:dropRecs)
+                    for(String ow:slotOwners(lo))
+                        if(!preserved.contains(ow))
+                            preserved.add(ow);
+                for(String ow:PendingAlerts
+                        .queuedLocalOverlapOwners(ctx,keysCsv,
+                            placeId,scopeKind,coveringSev,
+                            false,0))
+                    if(!preserved.contains(ow))
+                        preserved.add(ow);
+                return preserved;
+            }
+            long cancelAt=System.currentTimeMillis();
+            for(int i=0;i<drop.size();i++){
+                String id2=drop.get(i);
+                JSONObject lo=dropRecs.get(i);
+                stopSlotSounds(ctx,id2,lo,coveringSev);
+                // A queued higher-sev copy survives the
+                // sev-capped drop below; a tombstone
+                // would silently drop it at flush
+                // (entryTime <= cancelledAt), losing
+                // the escalation. Lower tray/copy only.
+                if(!PendingAlerts.hasQueuedHigherSev(
+                        ctx,id2,coveringSev))
+                    tombstoneEvent(ctx,id2,
+                        lo.optLong("expiresAt",0));
+                PendingAlerts.removePendingByEventBefore(
+                    ctx,id2,cancelAt,coveringSev);
+            }
+            // Held local copy with NO active record
+            // (screen-off hold, never posted): the tray
+            // duplicate left but this queued copy would
+            // still buzz at flush -- drop + stop it too.
+            for(String ow:PendingAlerts
+                    .queuedLocalOverlapOwners(ctx,keysCsv,
+                        placeId,scopeKind,coveringSev,true,
+                        cancelAt))
+                try{ DirectSound.stopIfOwnerCapped(
+                        ow,coveringSev); }
+                catch(Exception ignored){}
+        }catch(Exception ignored){}
+        return preserved;
     }
     // Tray cancel for one episode: own post + tray-track
     // copies (tag = any alertId recorded for the event),
@@ -1910,11 +2629,17 @@ public class WeatherEngine {
     static synchronized boolean cancelEventTray(Context ctx,
             String eventId,String extraTag,long tombstoneUntil){
         return cancelEventTray(ctx,eventId,extraTag,
-            tombstoneUntil,"");
+            tombstoneUntil,"","","");
     }
     static synchronized boolean cancelEventTray(Context ctx,
             String eventId,String extraTag,long tombstoneUntil,
             String keysCsv){
+        return cancelEventTray(ctx,eventId,extraTag,
+            tombstoneUntil,keysCsv,"","");
+    }
+    static synchronized boolean cancelEventTray(Context ctx,
+            String eventId,String extraTag,long tombstoneUntil,
+            String keysCsv,String placeId,String scopeKind){
         boolean known=false;
         try{
             NotificationManager nm=(NotificationManager)
@@ -1938,6 +2663,10 @@ public class WeatherEngine {
             }
             if(extraTag!=null&&extraTag.length()>0)
                 slots.add(new String[]{extraTag,"0"});
+            java.util.List<String> localDropIds=
+                new ArrayList<String>();
+            java.util.List<JSONObject> localDropRecsAll=
+                new ArrayList<JSONObject>();
             // Local-first copy of the same danger (local:
             // eventId, overlapping keys) must leave too:
             // a server cancel alone never matched it.
@@ -1949,18 +2678,30 @@ public class WeatherEngine {
                 java.util.Iterator<String> lit=all.keys();
                 java.util.List<String> localDrop=
                     new ArrayList<String>();
+                java.util.List<JSONObject> localDropRecs=
+                    new ArrayList<JSONObject>();
                 while(lit.hasNext()){
                     String id2=lit.next();
                     if(!id2.startsWith("local:")) continue;
                     JSONObject lo=all.optJSONObject(id2);
                     if(lo==null) continue;
-                    boolean overlap=false;
+                    StringBuilder overlapKeys=
+                        new StringBuilder();
                     for(String k:lo.optString("keys","")
                             .split("[,+]"))
-                        if(want.contains(k.trim()))
-                            overlap=true;
+                        if(want.contains(k.trim())){
+                            if(overlapKeys.length()>0)
+                                overlapKeys.append(",");
+                            overlapKeys.append(k.trim());
+                        }
+                    boolean overlap=overlapKeys.length()>0
+                        &&step2CancelLocalAllowed(placeId,
+                            scopeKind,
+                            lo.optString("placeId",""),
+                            overlapKeys.toString());
                     if(overlap){
                         known=true; localDrop.add(id2);
+                        localDropRecs.add(lo);
                         slots.add(new String[]{
                             lo.optString("tag",""),
                             String.valueOf(lo.optInt("nid",0))});
@@ -1973,7 +2714,21 @@ public class WeatherEngine {
                     }
                 }
                 for(String id2:localDrop) all.remove(id2);
+                localDropIds.addAll(localDrop);
+                localDropRecsAll.addAll(localDropRecs);
             }
+            // Silence deferred/playing sounds FIRST (main
+            // slot owners incl. nid-only local hash owner,
+            // extra tag, local-overlap owners): tray-only
+            // cancel left a deferred buzz after all-clear.
+            long cancelAt=System.currentTimeMillis();
+            stopSlotSounds(ctx,eventId,o);
+            if(extraTag!=null&&extraTag.length()>0)
+                try{ DirectSound.stopIfOwner(extraTag); }
+                catch(Exception ignored){}
+            for(int i=0;i<localDropIds.size();i++)
+                stopSlotSounds(ctx,localDropIds.get(i),
+                    localDropRecsAll.get(i));
             if(nm!=null){
                 // Also sweep active tray by stored extras:
                 // a tray-track copy carries no eventId extra,
@@ -2002,7 +2757,18 @@ public class WeatherEngine {
                     int nid=0;
                     try{ nid=Integer.parseInt(slot[1]); }
                     catch(Exception ignored){}
-                    if(tag!=null&&tag.length()>0&&nid!=0){
+                    // Cancel also silences a deferred /
+                    // playing sound of this episode: no
+                    // stale buzz after all-clear.
+                    if(tag!=null&&tag.length()>0)
+                        try{ DirectSound.stopIfOwner(tag); }
+                        catch(Exception ignored){}
+                    if((tag==null||tag.length()==0)
+                            &&nid!=0){
+                        // Local-first slot: nid only.
+                        invalidateRetentionSlot(null,nid);
+                        nm.cancel(nid);
+                    }else if(tag!=null&&tag.length()>0&&nid!=0){
                         invalidateRetentionSlot(tag,nid);
                         nm.cancel(tag,nid);
                     }else if(tag!=null&&tag.length()>0){
@@ -2027,45 +2793,30 @@ public class WeatherEngine {
                     }
                 }
             }
-            SharedPreferences.Editor ed=p(ctx).edit()
-                .putString("activeEvents",all.toString());
-            if(eventId!=null&&eventId.length()>0){
-                JSONObject tomb;
-                try{ tomb=new JSONObject(p(ctx).getString(
-                    "cancelledEvents","{}")); }
-                catch(Exception e){ tomb=new JSONObject(); }
-                long until=tombstoneUntil>0?tombstoneUntil
-                    :System.currentTimeMillis()
-                        +6*3600*1000L;
-                tomb.put(eventId,until);
-                // Prune expired tombstones, cap 64.
-                java.util.Iterator<String> it=tomb.keys();
-                java.util.List<String> drop=
-                    new ArrayList<String>();
-                long now=System.currentTimeMillis();
-                while(it.hasNext()){
-                    String k=it.next();
-                    if(tomb.optLong(k,0)<=now) drop.add(k);
-                }
-                for(String k:drop) tomb.remove(k);
-                while(tomb.length()>64){
-                    String oldest=null;
-                    long oldestUntil=Long.MAX_VALUE;
-                    java.util.Iterator<String> it2=tomb.keys();
-                    while(it2.hasNext()){
-                        String k=it2.next();
-                        if(k.equals(eventId)) continue;
-                        long u=tomb.optLong(k,0);
-                        if(u<oldestUntil){
-                            oldestUntil=u; oldest=k;
-                        }
-                    }
-                    if(oldest==null) break;
-                    tomb.remove(oldest);
-                }
-                ed.putString("cancelledEvents",tomb.toString());
+            p(ctx).edit().putString("activeEvents",
+                all.toString()).commit();
+            if(eventId!=null&&eventId.length()>0)
+                tombstoneEvent(ctx,eventId,tombstoneUntil);
+            // Local-overlap episodes tombstone + queued
+            // copies drop (time-gated: a new local episode
+            // queued after this cancel is untouched).
+            for(int i=0;i<localDropIds.size();i++){
+                tombstoneEvent(ctx,localDropIds.get(i),
+                    localDropRecsAll.get(i)
+                        .optLong("expiresAt",0));
+                PendingAlerts.removePendingByEventBefore(
+                    ctx,localDropIds.get(i),cancelAt,99);
             }
-            ed.commit();
+            // Held local copy with no active record:
+            // cancel must drop + silence it too, or it
+            // buzzes at flush after the all-clear.
+            if(keysCsv!=null&&keysCsv.length()>0)
+                for(String ow:PendingAlerts
+                        .queuedLocalOverlapOwners(ctx,keysCsv,
+                            placeId,scopeKind,99,true,
+                            cancelAt))
+                    try{ DirectSound.stopIfOwner(ow); }
+                    catch(Exception ignored){}
             android.util.Log.i("InstaweatherStep2",
                 "cancelEvent eventId="+eventId
                 +" known="+known);
@@ -2099,8 +2850,7 @@ public class WeatherEngine {
                     if(key.length()==0||key.startsWith("temp_")
                             ||key.equals("rain_stop")
                             ||key.equals("route_departure")
-                            ||key.equals("bmd_cap")
-                            ||key.startsWith("dual_")) continue;
+                            ||key.equals("bmd_cap")) continue;
                     checkable=true;
                     if(dangerKeys.contains(key)) any=true;
                 }
@@ -2121,10 +2871,12 @@ public class WeatherEngine {
                 if(step2Decision(keys,o.optInt("sev",1),
                         dangerKeys,0,clear)
                         .equals("cancel")){
+                    long sweepCancelAt=
+                        System.currentTimeMillis();
                     cancelEventTray(ctx,eventId,null,
                         o.optLong("expiresAt",0));
-                    PendingAlerts.removePendingByEvent(
-                        ctx,eventId);
+                    PendingAlerts.removePendingByEventBefore(
+                        ctx,eventId,sweepCancelAt,99);
                     all=activeEventsJson(ctx);
                 }else{
                     o.put("clear",clear);
@@ -2310,6 +3062,25 @@ public class WeatherEngine {
     static void cancelOtherEventSlots(Context ctx,
             NotificationManager nm,String eventId,
             String keepTag,int keepId){
+        cancelOtherEventSlots(ctx,nm,eventId,keepTag,
+            keepId,"","","","",99,true);
+    }
+    // updateBuzzes=false (silent update): tray slots
+    // still merge, but a deferred/held original sound
+    // is the episode's one buzz and must survive.
+    // Buzzing update: old deferred sounds stop first,
+    // or they buzz again after the escalation.
+    // Returns surviving local sound owners on a silent
+    // update (caller merges them into the server slot);
+    // empty on a buzzing update (owners stopped here).
+    static java.util.List<String> cancelOtherEventSlots(
+            Context ctx,
+            NotificationManager nm,String eventId,
+            String keepTag,int keepId,String prevTag,
+            String keysCsv,String placeId,String scopeKind,
+            int coveringSev,boolean updateBuzzes){
+        java.util.List<String> preserved=
+            new ArrayList<String>();
         try{
             JSONObject o=activeEvent(ctx,eventId);
             java.util.Set<String> tags=
@@ -2322,6 +3093,18 @@ public class WeatherEngine {
                     String x=arr.optString(i,"");
                     if(x.length()>0) tags.add(x);
                 }
+            }
+            // prevAlertId: original tray slot identity
+            // even when no active record was ever made.
+            if(prevTag!=null&&prevTag.length()>0)
+                tags.add(prevTag);
+            if(updateBuzzes){
+                stopSlotSounds(ctx,eventId,o,coveringSev);
+                if(prevTag!=null&&prevTag.length()>0
+                        &&!prevTag.equals(keepTag))
+                    try{ DirectSound.stopIfOwnerCapped(
+                            prevTag,coveringSev); }
+                    catch(Exception ignored){}
             }
             if(nm!=null&&Build.VERSION.SDK_INT>=23){
                 for(android.service.notification
@@ -2336,13 +3119,33 @@ public class WeatherEngine {
                     if(eventId.equals(ev)
                             ||(sbn.getTag()!=null
                                 &&tags.contains(sbn.getTag()))){
+                        String ow=sbn.getNotification()
+                            .extras.getString("ownerId","");
+                        if(ow!=null&&ow.length()>0){
+                            if(updateBuzzes){
+                                try{ DirectSound
+                                    .stopIfOwnerCapped(ow,
+                                        coveringSev); }
+                                catch(Exception ignored){}
+                            }else if(!preserved.contains(ow))
+                                preserved.add(ow);
+                        }
                         invalidateRetentionSlot(
                             sbn.getTag(),sbn.getId());
                         nm.cancel(sbn.getTag(),sbn.getId());
                     }
                 }
             }
+            // Local-first duplicate tray of same danger.
+            // Silent update keeps the held/deferred local
+            // buzz (its one buzz); buzzing update drops it.
+            for(String ow:cancelLocalOverlapSlots(ctx,
+                    keysCsv,placeId,scopeKind,keepTag,
+                    keepId,coveringSev,updateBuzzes))
+                if(!preserved.contains(ow))
+                    preserved.add(ow);
         }catch(Exception ignored){}
+        return preserved;
     }
     static void cancelOlderNormalWeather(Context ctx,
             NotificationManager nm,String keepTag,int keepId){
@@ -2371,6 +3174,11 @@ public class WeatherEngine {
                     .getString("hazard","");
                 boolean nn=sbn.getNotification().extras
                     .getBoolean("nonNormal",false);
+                // An UPDATE slot is an episode tray, not
+                // older normal weather: never collapse it.
+                if(sbn.getNotification().extras
+                        .getBoolean("step2Update",false))
+                    continue;
                 if(isNormalWeather(t==null?"":t.toString(),sev,hz,nn)){
                     android.util.Log.i("InstaweatherRetention",
                         "cancelOlder tag="+sbn.getTag()
@@ -2378,6 +3186,32 @@ public class WeatherEngine {
                         +" hz="+hz+" nn="+nn+" title="+t);
                     nm.cancel(sbn.getTag(),sbn.getId());
                     invalidateRetentionSlot(sbn.getTag(),sbn.getId());
+                    // Deferred older-normal sound + queued
+                    // copy must not buzz after the latest.
+                    // Untagged local tray: owner rides the
+                    // notification extras (tag is null, so
+                    // the old tag-only stop never fired and
+                    // the deferred buzz played later).
+                    String ow=sbn.getNotification().extras
+                        .getString("ownerId","");
+                    if(ow!=null&&ow.length()>0)
+                        try{ DirectSound.stopIfOwner(ow); }
+                        catch(Exception ignored){}
+                    if(sbnTag!=null&&sbnTag.length()>0){
+                        try{ DirectSound.stopIfOwner(sbnTag); }
+                        catch(Exception ignored){}
+                        PendingAlerts.removePendingByAlertId(
+                            ctx,sbnTag);
+                    }else{
+                        String ev=sbn.getNotification()
+                            .extras.getString("eventId","");
+                        if(ev!=null&&ev.length()>0)
+                            PendingAlerts
+                                .removePendingByEventBefore(
+                                    ctx,ev,
+                                    System.currentTimeMillis(),
+                                    sev);
+                    }
                 }
             }
         }catch(Exception ignored){}
@@ -2697,6 +3531,16 @@ public class WeatherEngine {
         SharedPreferences pr=p(ctx);
         boolean testAlert=isTestAlert(title,body);
         if(meta.expiresAt<=nowMs) return true; // expired: terminal, never post
+        // Cancel-vs-flush race: cancel landed after the
+        // flush claim check but before this post (same
+        // class lock as cancelEventTray). Never resurrect.
+        // Entry instant = max(created, queued/eventTs):
+        // a merge upgrade can carry an old createdAt with
+        // a new queuedAt past the tombstone.
+        if(meta.eventId!=null&&meta.eventId.length()>0
+                &&eventCancelledForEntry(ctx,meta.eventId,
+                    Math.max(meta.createdAt,eventTs)))
+            return true;
         // v5.01-A pre-Stop sev1/2 (queued/created at or
         // before the Stop instant, e.g. a pending entry
         // dequeued just before Stop) is terminally
@@ -2713,6 +3557,24 @@ public class WeatherEngine {
         // delivery below, so a blocked/failed alert is never
         // suppressed for 30 min and a severity rise can buzz.
         if(notifBlocked){
+            // Silent update never sounds, even sev3 on a
+            // blocked channel.
+            if(step2SilentBlocked(meta.action,true)){
+                // Terminal silent update: still record the
+                // episode slot/sev so a later cancel or
+                // escalation finds it (blocked tray or not).
+                if(meta.eventId!=null
+                        &&meta.eventId.length()>0
+                        &&isCancellableHazard(meta.hazard))
+                    recordActiveEvent(ctx,meta.eventId,
+                        canonicalId,id,sev,meta.hazard,
+                        meta.keysCsv,meta.expiresAt,
+                        meta.placeId,
+                        canonicalId!=null
+                            &&canonicalId.length()>0
+                            ?canonicalId:hash,canonicalId);
+                return true;
+            }
             if(!emerg) return false; // unclaimed: retry can deliver
             EmergencyCoordinator.onSev3(ctx,canonicalId!=null&&canonicalId.length()>0?canonicalId:hash,"blocked-notif");
             pr.edit().putString("emergNotifBlockedAt",
@@ -2727,6 +3589,19 @@ public class WeatherEngine {
                     &&!"superseded".equals(bOutcome)
                     &&!"stopped".equals(bOutcome))
                 claimNotifyHash(pr,hash,nowMs,sev,canonicalId);
+            // Blocked-channel sev3 heard by sound only:
+            // record the episode slot, or a later update
+            // buzzes again and cancel finds nothing.
+            if(ok&&meta.eventId!=null
+                    &&meta.eventId.length()>0
+                    &&isCancellableHazard(meta.hazard))
+                recordActiveEvent(ctx,meta.eventId,
+                    canonicalId,id,sev,meta.hazard,
+                    meta.keysCsv,meta.expiresAt,
+                    meta.placeId,
+                    canonicalId!=null
+                        &&canonicalId.length()>0
+                        ?canonicalId:hash,canonicalId);
             return ok;
         }
         // v3.72 central sev3 window: sob path (push/local/
@@ -2807,6 +3682,13 @@ public class WeatherEngine {
         // the listener never cancels this own notification
         // thinking it is the tray copy (same tag, other nid).
         b.getExtras().putInt("sev",sev);
+        // Sound owner rides the tray copy: an untagged
+        // local slot cancelled later must still silence
+        // its deferred buzz (tag alone never matched).
+        b.getExtras().putString("ownerId",ownerId);
+        if(meta.action!=null
+                &&meta.action.startsWith("update"))
+            b.getExtras().putBoolean("step2Update",true);
         if(meta.eventId!=null&&meta.eventId.length()>0)
             b.getExtras().putString("eventId",meta.eventId);
         boolean silentUpdate0=
@@ -2822,16 +3704,26 @@ public class WeatherEngine {
         // UPDATE: remove every other tray slot this episode
         // ever used (tray-track copy under a later alertId),
         // keeping only the slot just posted.
+        java.util.List<String> preservedOwners=null;
         if(meta.action!=null&&meta.action.startsWith("update")
                 &&meta.eventId!=null
                 &&meta.eventId.length()>0)
-            cancelOtherEventSlots(ctx,nm,meta.eventId,
-                canonicalId,id);
+            preservedOwners=cancelOtherEventSlots(ctx,nm,
+                meta.eventId,canonicalId,id,meta.prevAlertId,
+                meta.keysCsv,meta.placeId,meta.scopeKind,
+                sev,!"update-silent".equals(meta.action));
         if(meta.eventId!=null&&meta.eventId.length()>0
                 &&isCancellableHazard(meta.hazard))
             recordActiveEvent(ctx,meta.eventId,canonicalId,id,
                 sev,meta.hazard,meta.keysCsv,meta.expiresAt,
-                meta.placeId);
+                meta.placeId,ownerId,canonicalId);
+        // Silent update: the surviving local deferred
+        // buzz owner merges into this server slot, so a
+        // later CANCEL can stop it (local record gone).
+        if(preservedOwners!=null&&!preservedOwners.isEmpty()
+                &&meta.eventId!=null
+                &&meta.eventId.length()>0)
+            mergeSlotOwners(ctx,meta.eventId,preservedOwners);
         scheduleRetentionWatchdog(ctx,b,
             canonicalId!=null&&canonicalId.length()>0
                 ?canonicalId:null,
@@ -2840,7 +3732,9 @@ public class WeatherEngine {
         // normal weather notification still in the tray.
         // AFTER posting: cancelling first lost the older alert
         // when this post then failed.
-        if(isNormalWeather(title,sev,meta.hazard,meta.nonNormal))
+        if(!(meta.action!=null
+                &&meta.action.startsWith("update"))
+                &&isNormalWeather(title,sev,meta.hazard,meta.nonNormal))
             cancelOlderNormalWeather(ctx,nm,
                 canonicalId!=null&&canonicalId.length()>0?canonicalId:null,id);
         // Confirmed posted: now the direct sound, same
@@ -2937,6 +3831,10 @@ public class WeatherEngine {
                     "Stop",stopPi2);
             }
             fb.getExtras().putInt("sev",sev);
+            fb.getExtras().putString("ownerId",ownerId);
+            if(meta.action!=null
+                    &&meta.action.startsWith("update"))
+                fb.getExtras().putBoolean("step2Update",true);
             if(meta.eventId!=null&&meta.eventId.length()>0)
                 fb.getExtras().putString("eventId",meta.eventId);
             applySyntheticDeleteProbe(ctx,fb,canonicalId,id,
@@ -3719,7 +4617,7 @@ public class WeatherEngine {
     // {skyCode 0-3 or -1, fog 1/0}. This is measured sky, not a model,
     // so mist/cloudy nights stop showing Mostly Clear.
     static double[] metarSky(final double lat,final double lon){
-        final double[] out={-1,0};
+        final double[] out={-1,0,0};
         Thread t=new Thread(new Runnable(){public void run(){
             try{
                 String url="https://aviationweather.gov/api/data/metar?bbox="
@@ -3734,7 +4632,9 @@ public class WeatherEngine {
                     float[] d=new float[1];
                     android.location.Location.distanceBetween(lat,lon,la,lo,d);
                     long obs=o.optLong("obsTime",0)*1000L;
-                    if(obs<=0||System.currentTimeMillis()-obs>90L*60*1000) continue;
+                    if(!obsFreshPure(obs,
+                            System.currentTimeMillis(),
+                            90L*60*1000)) continue;
                     if(d[0]<best){ best=d[0]; bestO=o; }
                 }
                 if(bestO==null||best>90000) return;
@@ -3745,6 +4645,8 @@ public class WeatherEngine {
                 else if(cover.equals("BKN")||cover.equals("OVC")) out[0]=3;
                 String wx=bestO.optString("wxString","");
                 double visMi=bestO.optDouble("visib",99);
+                // Measured visibility answered: fog known.
+                if(!Double.isNaN(visMi)&&visMi<99) out[2]=1;
                 if(wx.contains("FG")&&visMi<0.62&&best<40000) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
                 // Shadow sidecar only (no behaviour change): FG code
                 // + visibility, never HZ/FU/BR alone.
@@ -3764,7 +4666,7 @@ public class WeatherEngine {
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
         // Still running = no vote yet; never read a half-written out.
-        return t.isAlive()?new double[]{-1,0}:out;
+        return t.isAlive()?new double[]{-1,0,0}:out;
     }
     // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
     // cloudy sky never shows CLEAR just because one model said code 0.
@@ -3795,12 +4697,13 @@ public class WeatherEngine {
             String c=pr.getString("extraVoteCache","");
             try{
                 String[] parts=c.split(",");
-                if(parts.length==2) return new double[]{Double.parseDouble(parts[0]),Double.parseDouble(parts[1])};
+                if(parts.length>=2) return new double[]{Double.parseDouble(parts[0]),Double.parseDouble(parts[1]),parts.length>=3?Double.parseDouble(parts[2]):0};
             }catch(Exception e){}
         }
         // per source: {sky -1..3, visM -1 unknown, fogFlag}
         final double[][] src={{-1,-1,0},{-1,-1,0},{-1,-1,0},{-1,-1,0}}; // BMD, WeatherAPI, OpenWeather, Google
         final boolean[] bmdFreshNear={false};
+        final long[] bmdVisAt={0};
         Thread[] th=new Thread[4];
         th[0]=new Thread(new Runnable(){public void run(){
             try{
@@ -3836,7 +4739,7 @@ public class WeatherEngine {
                     String id=props.optString("wigos_station_identifier","");
                     if(id.length()==0) id="geo:"+Math.round(sla*1000)+","+Math.round(slo*1000);
                     double[] st=stations.get(id);
-                    if(st==null){ st=new double[]{d[0],0,-1,-1,0,0,0}; stations.put(id,st); }
+                    if(st==null){ st=new double[]{d[0],0,-1,-1,0,0,0,0}; stations.put(id,st); }
                     // Per-field newest wins: a newer report carrying
                     // only one field must not wipe the other field.
                     if(name.equals("horizontal_visibility")&&!props.isNull("value")
@@ -3846,18 +4749,32 @@ public class WeatherEngine {
                             &&rep>=st[6]){ st[3]=props.optDouble("value",-1); st[6]=rep;
                         st[1]=Math.max(st[1],rep); }
                     else if(name.equals("present_weather")
-                            &&props.optString("description","").toUpperCase(Locale.ENGLISH).contains("FOG"))
-                        st[4]=1;
+                            &&props.optString("description","").toUpperCase(Locale.ENGLISH).contains("FOG")
+                            &&rep>=st[7]){ st[4]=1; st[7]=rep; }
                 }
                 double[] best=null;
                 for(double[] st:stations.values())
                     if((st[2]>=0||st[3]>=0)&&(best==null||st[0]<best[0])) best=st;
                 if(best==null){ pr.edit().putString("bmdStatus","nodata").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); return; }
                 if(best[3]>=0) src[0][0]=cloudCode(0,best[3]);
-                src[0][1]=best[2];
-                if((best[2]>=0&&best[2]<1000)||best[4]==1) src[0][2]=1;
-                bmdFreshNear[0]=best[0]<=40000
-                    &&System.currentTimeMillis()-best[1]<=2*3600*1000L;
+                // Stale visibility (report up to 4h old,
+                // or vis field older than cloud field)
+                // neither votes fog nor proves fog gone.
+                boolean visFresh=bmdVisFreshPure(best[2],
+                    (long)best[5],System.currentTimeMillis());
+                if(visFresh){ src[0][1]=best[2];
+                    bmdVisAt[0]=(long)best[5]; }
+                // present_weather FOG carries its own
+                // report time: a 4h-old FOG description
+                // beside a fresh clear visibility must
+                // not vote fog (or fog-known) now.
+                boolean fogDescFresh=best[4]==1
+                    &&obsFreshPure((long)best[7],
+                        System.currentTimeMillis(),
+                        2*3600*1000L);
+                if(visFresh&&((best[2]>=0&&best[2]<1000)
+                        ||fogDescFresh)) src[0][2]=1;
+                bmdFreshNear[0]=best[0]<=40000&&visFresh;
                 // Shadow sidecar only: fog needs present_weather
                 // FOG + visibility <1 km, never smoke/haze alone.
                 try{ double fogSnapFlag=-1;
@@ -3934,11 +4851,14 @@ public class WeatherEngine {
         // while its thread may still be writing it).
         for(int i=0;i<th.length;i++) if(th[i].isAlive()){
             src[i][0]=-1; src[i][1]=-1; src[i][2]=0;
-            if(i==0) bmdFreshNear[0]=false;
+            if(i==0){ bmdFreshNear[0]=false; bmdVisAt[0]=0; }
         }
         int fogVotes=0;
         for(double[] v:src) if(v[2]==1) fogVotes++;
         double fog=(fogVotes>=2||(src[0][2]==1&&bmdFreshNear[0]))?1:0;
+        // Any measured visibility = fog state known.
+        double fogKnown=0;
+        for(double[] v:src) if(v[1]>=0) fogKnown=1;
         // Sky raise: measured BMD may raise alone; the two key APIs
         // raise to their agreed (lower) sky, a single one at most to
         // Partly Cloudy. Votes never lower the existing sky here.
@@ -3948,24 +4868,45 @@ public class WeatherEngine {
         if(agreed>=0) sky=Math.max(sky,agreed);
         // Partial result (slow source still running) is used now
         // but never cached, so its vote is not lost for 10 min.
-        if(!anyPending)
+        // Cached fog/fog-known expire with the BMD
+        // visibility behind them (see fogKnownCachePure).
+        if(!anyPending){
+            boolean otherVis=src[1][1]>=0||src[2][1]>=0
+                ||src[3][1]>=0;
+            boolean cacheKnown=fogKnownCachePure(
+                fogKnown==1,otherVis,bmdVisAt[0],
+                System.currentTimeMillis());
+            double cacheFog=fog;
+            if(fog==1&&!cacheKnown&&fogVotes<2) cacheFog=0;
             pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
                 .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
-                .putString("extraVoteCache",sky+","+fog).apply();
-        return new double[]{sky,fog};
+                .putString("extraVoteCache",sky+","+cacheFog+","
+                    +(cacheKnown?1:0)).apply();
+        }
+        return new double[]{sky,fog,fogKnown};
     }
+    // Last route check answered at EVERY point vs
+    // failed/unknown: sweep must not cancel a route
+    // episode when a point fetch failed/empty.
+    static volatile boolean routeCheckOk=false;
     // Route weather (destination + midpoint if far). Same emergency rules
     // and same alert style as home. Cached for offline emergency use.
     static List<Alert> routeAlerts(Context ctx,double homeLat,double homeLon){
         List<Alert> out=new ArrayList<>();
         SharedPreferences pr=p(ctx);
-        if(!pr.contains("routeLat")) return out;
-        if(routeExpired(pr,System.currentTimeMillis())){ clearRoute(pr); return out; }
+        routeCheckOk=false;
+        if(!pr.contains("routeLat")){
+            routeCheckOk=true; return out;
+        }
+        if(routeExpired(pr,System.currentTimeMillis())){
+            clearRoute(pr); routeCheckOk=true; return out;
+        }
         if(pr.getLong("routeSetAt",0)==0&&pr.getLong("routeDepartAt",0)==0)
             pr.edit().putLong("routeSetAt",System.currentTimeMillis()).apply();
         double rLat=pr.getFloat("routeLat",0), rLon=pr.getFloat("routeLon",0);
         String rName=pr.getString("routeName","destination");
         if(!validLatLon(rLat,rLon)) return out;
+        int routeAnswered=0;
         float[] d=new float[1];
         Location.distanceBetween(homeLat,homeLon,rLat,rLon,d);
         List<double[]> pts=new ArrayList<>();
@@ -3992,7 +4933,32 @@ public class WeatherEngine {
                     +"&hourly=weather_code,precipitation_probability,precipitation,wind_gusts_10m"
                     +"&timezone=Asia%2FDhaka&forecast_days=2";
                 JSONObject root=new JSONObject(httpGet(url));
-                JSONObject cur=root.optJSONObject("current"); if(cur==null) continue;
+                JSONObject cur=root.optJSONObject("current");
+                // Empty current = point unanswered, never
+                // clear and never cache-clearing.
+                if(cur==null||!currentAnsweredPure(
+                        !cur.isNull("time"),
+                        !cur.isNull("weather_code"),
+                        !cur.isNull("precipitation"))
+                        ||cur.isNull("temperature_2m")
+                        ||cur.isNull("wind_gusts_10m"))
+                    continue;
+                JSONObject rh0=root.optJSONObject("hourly");
+                JSONArray rht=rh0==null?null
+                    :rh0.optJSONArray("time");
+                JSONArray rhc=rh0==null?null
+                    :rh0.optJSONArray("weather_code");
+                String rct=cur.optString("time","");
+                boolean rHour=false;
+                if(rht!=null&&rhc!=null&&rct.length()>=13)
+                    for(int i=0;i<rht.length();i++)
+                        if(rht.optString(i,"").startsWith(
+                                rct.substring(0,13))
+                                &&i<rhc.length()
+                                &&!rhc.isNull(i)){
+                            rHour=true; break; }
+                if(!rHour) continue;
+                routeAnswered++;
                 int c=cur.optInt("weather_code",3);
                 double g=cur.optDouble("wind_gusts_10m",0), prc=cur.optDouble("precipitation",0);
                 double t=cur.optDouble("temperature_2m",0);
@@ -4057,7 +5023,9 @@ public class WeatherEngine {
         // evaluated, so a midpoint emergency is cached too (before, only
         // the destination was cached, before the midpoint even ran).
         // If every fetch failed, keep the previous cache untouched.
-        if(anyRouteOk){
+        routeCheckOk=routeKnownPure(pts.size(),
+            routeAnswered);
+        if(anyRouteOk&&routeCheckOk){
             try{
                 JSONObject cache=new JSONObject();
                 cache.put("name",rName); cache.put("temp",lastRouteTemp);
@@ -4354,7 +5322,7 @@ public class WeatherEngine {
         Thread tafThread=new Thread(new Runnable(){public void run(){
             try{
                 String taf=httpGet("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
-                tafOkBox[0]=true;
+                tafOkBox[0]=tafResponseOk(taf);
                 tafBox[0]=tafDenseFogSoon(extractRawTaf(taf),
                     System.currentTimeMillis(),fLat,fLon);
             }catch(Exception e){}
@@ -4391,6 +5359,8 @@ public class WeatherEngine {
             final double[][] metarBox=new double[1][];
             final double[][] extraBox=new double[1][];
             Thread metarThread=null, extraThread=null;
+            boolean fogMeasured=false; boolean fogKnown=false;
+            boolean minutelyKnown=false;
             if(code<=3||code==45||code==48){
                 metarThread=new Thread(new Runnable(){public void run(){
                     try{ metarBox[0]=metarSky(fLat,fLon); }catch(Exception e){}
@@ -4435,10 +5405,12 @@ public class WeatherEngine {
             // Measured station sky wins over model sky (never over rain).
             if(code<=3){
                 double[] ms=(metarThread!=null&&joinUntil(metarThread,deadline)
-                    &&metarBox[0]!=null)?metarBox[0]:new double[]{-1,0};
+                    &&metarBox[0]!=null)?metarBox[0]:new double[]{-1,0,0};
                 double[] extra=(extraThread!=null&&joinUntil(extraThread,deadline)
-                    &&extraBox[0]!=null)?extraBox[0]:new double[]{-1,0};
-                if(ms[1]==1||extra[1]==1) code=45; // real fog observed nearby (vis < 1 km)
+                    &&extraBox[0]!=null)?extraBox[0]:new double[]{-1,0,0};
+                fogKnown=fogKnownPure(ms,extra);
+                fogMeasured=ms[1]==1||extra[1]==1;
+                if(fogMeasured) code=45; // real fog observed nearby (vis < 1 km)
                 else{
                     if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
                     if(extra[0]>code) code=(int)extra[0];
@@ -4523,6 +5495,8 @@ public class WeatherEngine {
                     JSONArray mt=m.optJSONArray("time");
                     JSONArray mp=m.optJSONArray("precipitation");
                     JSONArray mprob=m.optJSONArray("precipitation_probability");
+                    if(mt!=null&&mp!=null&&mt.length()>0
+                            &&mp.length()>0) minutelyKnown=true;
                     if(mt!=null&&mp!=null){
                         // Raw clock buckets for rainBuckets8 (next 2h).
                         int mi=-1;
@@ -4597,6 +5571,7 @@ public class WeatherEngine {
             // A failed AQI fetch must not erase the baseline (false alerts).
             // v4.13 M13: AQI age travels with the value; a
             // fallback lastAqi is never re-stamped as fresh.
+            boolean aqiFresh=aqi>=0;
             long aqiAt=aqi>=0?System.currentTimeMillis()
                 :pr.getLong("lastAqiAt",0);
             if(aqi<0) aqi=pr.getInt("lastAqi",-1);
@@ -4728,6 +5703,15 @@ public class WeatherEngine {
             else if(aqi>150 && lastAqi<=150 && lastAqi!=-1) alerts.add(new Alert("aqi",2,"Air quality turned unhealthy. AQI "+aqi+". A mask is a good idea outside."));
             // No known previous AQI -> no crossing alert (avoid false alert).
 
+            // Danger keys before the urgent filter drops
+            // sev2 dual/fog_taf alerts from the list.
+            java.util.Set<String> alertDangerKeys=
+                new java.util.HashSet<String>();
+            for(Alert a:alerts)
+                if(a.key.equals("fog_taf")
+                        ||a.key.equals("lightning")
+                        ||a.key.startsWith("dual_"))
+                    alertDangerKeys.add(a.key);
             // Long gap / first run: only current-danger (sev 3), not "sudden".
             if(!hasPrev||!recent){
                 List<Alert> urgent=new ArrayList<>();
@@ -4767,16 +5751,19 @@ public class WeatherEngine {
                     danger.add("rain_start"); }
                 else if(rainProbNext>=50||minutelyRain>=0.5)
                     danger.add("rain_start");
-                if(code==45||code==48) danger.add("fog");
+                if(code==45||code==48||fogMeasured)
+                    danger.add("fog");
                 if(feels>=38) danger.add("heat");
                 if(gustNext>=40) danger.add("wind");
                 if(aqi>150) danger.add("aqi");
                 for(Alert a:alerts){
                     if(a.key.equals("fog_taf")
                             ||a.key.equals("lightning")
-                            ||a.key.equals("route_emergency"))
+                            ||a.key.equals("route_emergency")
+                            ||a.key.startsWith("dual_"))
                         danger.add(a.key);
                 }
+                for(String k:alertDangerKeys) danger.add(k);
                 // Unknown != gone: lightning is server-only,
                 // TAF/route only count when their fetch
                 // actually answered this check.
@@ -4789,9 +5776,31 @@ public class WeatherEngine {
                 if(!tafOk) unknown.add("fog_taf");
                 boolean routeOk=false;
                 try{ routeOk=joinUntil(routeThread,0)
-                    &&routeBox[0]!=null; }
+                    &&routeBox[0]!=null&&routeCheckOk; }
                 catch(Exception ignored){}
                 if(!routeOk) unknown.add("route_emergency");
+                if(!step2AqiKnown(aqiFresh,aqi,aqiAt,
+                        System.currentTimeMillis()))
+                    unknown.add("aqi");
+                // METAR/extra dead: fog unknown, never
+                // "fog gone" (rain/thunder code is known).
+                if(code<=3&&!fogKnown&&!fogMeasured)
+                    unknown.add("fog");
+                // Rain degraded: every auxiliary rain
+                // source dead beside the main model.
+                if(!rainKnownPure(blend!=null,
+                        minutelyKnown,rb!=null)){
+                    unknown.add("rain_start");
+                    unknown.add("rain_now");
+                    unknown.add("heavy_rain");
+                }
+                // Dual local episode: judged only when
+                // this background check actually answered.
+                if(!background||!dualCheckOk){
+                    unknown.add("dual_thunder");
+                    unknown.add("dual_heavy_rain");
+                    unknown.add("dual_rain_start");
+                }
                 step2LocalSweep(ctx,danger,unknown);
             }catch(Exception ignored){}
 

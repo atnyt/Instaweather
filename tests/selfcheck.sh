@@ -802,7 +802,7 @@ grep -qF 'pending_poll' android/src/com/asif/abohawa/AlarmReceiver.java || { ech
 grep -qF 'putLong("prefetchAt", System.currentTimeMillis())' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 shared gate stamp"; exit 1; }
 grep -qF 'lastAlertShownAt' android/src/com/asif/abohawa/PendingAlerts.java || { echo "FAIL v4.16 diag store"; exit 1; }
 grep -qF 'Last alert times' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.16 diag selftest"; exit 1; }
-grep -qF 'function repushStage(sev, ageMs)' server-push/worker/src/index.js || { echo "FAIL v4.16 repushStage"; exit 1; }
+grep -qF 'function repushStage(sev, ageMs, action)' server-push/worker/src/index.js || { echo "FAIL v4.16 repushStage"; exit 1; }
 grep -qF 'ageMs >= 60*1000 ? 1' server-push/worker/src/index.js || { echo "FAIL v4.16 sev3 repush +1"; exit 1; }
 grep -qF 'ageMs >= 2*60*1000 ? 1' server-push/worker/src/index.js || { echo "FAIL v4.16 sev2 repush +2"; exit 1; }
 grep -qF 'dual-track sev2' server-push/worker/src/index.js || { echo "FAIL v4.16 dual sev2"; exit 1; }
@@ -1592,7 +1592,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=236'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=237'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1699,5 +1699,94 @@ done
 node --check server-push/worker/src/index.js \
   || { echo "FAIL step2 worker syntax"; exit 1; }
 echo "PASS step2 update cancel all-clear present"
+
+# Gemini audit fixes wiring.
+for pat in 'step2CancelLocalAllowed' 'step2UpdateAction' \
+           'tafResponseOk' '.place(meta.placeId)'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL gemini engine: $pat"; exit 1; }
+done
+for pat in 'prevAlertId TEXT' 'scopeKind TEXT' \
+           'replaceEvent' 'alertId: cancelId' \
+           'polled/none' 'scopeKind: "dual"' \
+           'scopeKind: "primary"' 'fogCode'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL gemini server: $pat"; exit 1; }
+done
+grep -qF '"all_clear".equals(fetchAction)' \
+  android/src/com/asif/abohawa/PendingAlerts.java \
+  || { echo "FAIL gemini fetch all_clear"; exit 1; }
+if grep -qF 'alertId: active.alertId || "",' \
+    server-push/worker/src/index.js; then
+  echo "FAIL gemini cancel alertId old"; exit 1; fi
+echo "PASS gemini audit fixes present"
+
+# Audit remainder: AQI/lightning unknown, expired replace,
+# no-slot double buzz, server pure tests.
+for pat in 'step2AqiKnown' 'step2LightningKnown' \
+           'pendingRowLive' 'throttled:none' \
+           'unknown.add("aqi")'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL audit2 server: $pat"; exit 1; }
+done
+for pat in 'step2AqiKnown' 'alreadyBuzzed'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java \
+    || { echo "FAIL audit2 app: $pat"; exit 1; }
+done
+node tests/step2-pure-test.mjs \
+  || { echo "FAIL audit2 step2 pure"; exit 1; }
+echo "PASS audit remainder fixes present"
+
+
+# Step 2 server remainder wiring.
+for pat in 'effectiveReplace' 'step2PrevAqi' \
+           'step2FogVisKnown' 'step2TafKnown' \
+           'activeKeepEpisodes' 'identifier: v.identifier' \
+           'cancelBmdRefs(v.references)' \
+           'sources.route = "expired"'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL step2 server remainder: $pat"; exit 1; }
+done
+echo "PASS step2 server remainder present"
+
+# Blocker: AQI crossing needs a known prev (never -1),
+# overlap supersede keeps higher-sev local slot/queue.
+[ "$(grep -cF 'prevAqi !== -1 && prevAqi <= 150' \
+    server-push/worker/src/index.js)" = "2" ] \
+  || { echo "FAIL blocker aqi prev guard"; exit 1; }
+grep -qF 'step2OverlapDropPure' \
+  android/src/com/asif/abohawa/WeatherEngine.java \
+  || { echo "FAIL blocker overlap sev guard"; exit 1; }
+grep -qF 'hasQueuedHigherSev' \
+  android/src/com/asif/abohawa/PendingAlerts.java \
+  || { echo "FAIL blocker queued sev guard"; exit 1; }
+echo "PASS blocker aqi/overlap sev guards present"
+
+# Defer batch: deferred sound sev cap, tombstone reuse,
+# merge action, adopt sev/tag, hc0 null, prevId length,
+# sev1 cancel/update repush, orphan scopes, BMD dead link.
+for pat in 'stopIfOwnerCapped' 'cancelDeferredLocked'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/DirectSound.java \
+    || { echo "FAIL defer sound: $pat"; exit 1; }
+done
+for pat in 'tombstoneReuseRefreshPure' 'mergeActionPure' \
+           'entryDeferred'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java \
+    || { echo "FAIL defer pending: $pat"; exit 1; }
+done
+for pat in 'adoptHazardPure' 'hc0!=null'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL defer engine: $pat"; exit 1; }
+done
+grep -qF 'prevId.length()>0' \
+  android/src/com/asif/abohawa/PushReceiver.java \
+  || { echo "FAIL defer prevId length"; exit 1; }
+for pat in 'cleanupOrphanScopes' 'activeListStrict' \
+           'bmdRefEvents'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL defer server: $pat"; exit 1; }
+done
+echo "PASS defer guards present"
 
 echo ALL_SELFCHECKS_OK

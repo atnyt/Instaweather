@@ -1608,6 +1608,242 @@ public class SelfCheck{
            "step2 local scope skips dual place");
         ok(!(Boolean)s2s.invoke(null,"ev-2","route"),
            "step2 local scope skips route");
+        // Gemini audit fixes: resolveMeta keeps placeId.
+        Method placeM=metaCls.getDeclaredMethod("place",
+            String.class);
+        placeM.setAccessible(true);
+        Object dhakaMeta=metaCtor.newInstance(
+            "thunderstorm_now",pt0,pt0+3600000L,false);
+        placeM.invoke(dhakaMeta,"dhaka");
+        Object resolvedDhaka=resolve.invoke(null,dhakaMeta,
+            "Thunderstorm now","Thunderstorm now.",3,pt0,
+            "alert-2");
+        Field placeIdField=metaCls.getDeclaredField("placeId");
+        placeIdField.setAccessible(true);
+        ok("dhaka".equals(placeIdField.get(resolvedDhaka)),
+           "step2 resolveMeta keeps placeId");
+        // Cancel isolation: dual never removes local copy,
+        // primary does, route only route keys, BMD only cap.
+        Method s2c=we.getDeclaredMethod(
+            "step2CancelLocalAllowed",String.class,
+            String.class,String.class,String.class);
+        s2c.setAccessible(true);
+        ok(!(Boolean)s2c.invoke(null,"dhaka","dual","",
+            "thunder"),"step2 dual cancel keeps local");
+        ok((Boolean)s2c.invoke(null,"munshiganj","primary",
+            "","thunder"),"step2 primary cancel removes local");
+        ok(!(Boolean)s2c.invoke(null,"route","route","",
+            "thunder"),"step2 route cancel keeps local thunder");
+        ok((Boolean)s2c.invoke(null,"route","route","",
+            "route_emergency"),
+           "step2 route cancel removes route local");
+        ok((Boolean)s2c.invoke(null,"dhaka","bmd","",
+            "bmd_cap"),"step2 bmd cancel removes bmd local");
+        ok(!(Boolean)s2c.invoke(null,"dhaka","bmd","",
+            "thunder"),"step2 bmd cancel keeps local thunder");
+        ok((Boolean)s2c.invoke(null,"dhaka","dual","dhaka",
+            "thunder"),"step2 same place cancel allowed");
+        ok(!(Boolean)s2c.invoke(null,"dhaka","","",
+            "thunder"),"step2 unknown place cancel keeps local");
+        ok(!(Boolean)s2s.invoke(null,"local:fog","dhaka"),
+           "step2 local scope skips placed local id");
+        // Update with no active slot buzzes by severity.
+        Method s2a=we.getDeclaredMethod("step2UpdateAction",
+            boolean.class,int.class,int.class);
+        s2a.setAccessible(true);
+        ok("update".equals(s2a.invoke(null,false,0,3)),
+           "step2 no-slot sev3 update buzzes");
+        ok("update".equals(s2a.invoke(null,false,0,2)),
+           "step2 no-slot sev2 update buzzes");
+        ok("update-silent".equals(s2a.invoke(null,true,3,2)),
+           "step2 de-escalation silent");
+        ok("update".equals(s2a.invoke(null,true,2,3)),
+           "step2 escalation buzzes");
+        // Empty/invalid TAF is unknown, real TAF is ok.
+        Method tafOk=we.getDeclaredMethod("tafResponseOk",
+            String.class);
+        tafOk.setAccessible(true);
+        ok(!(Boolean)tafOk.invoke(null,""),
+           "step2 empty taf unknown");
+        ok(!(Boolean)tafOk.invoke(null,"[]"),
+           "step2 taf no raw unknown");
+        ok((Boolean)tafOk.invoke(null,
+            "[{\"rawTAF\":\"TAF VGHS 301200Z 3012/3112"
+            +" 00000KT 9999 FEW020\"}]"),
+           "step2 real taf ok");
+        // AQI unknown guard + no-slot double buzz.
+        Method s2aq=we.getDeclaredMethod("step2AqiKnown",
+            boolean.class,int.class,long.class,long.class);
+        s2aq.setAccessible(true);
+        ok((Boolean)s2aq.invoke(null,true,180,1000L,2000L),
+           "step2 aqi fresh known");
+        ok(!(Boolean)s2aq.invoke(null,false,-1,0L,2000L),
+           "step2 aqi failed unknown");
+        ok((Boolean)s2aq.invoke(null,false,120,1000L,
+            1000L+30*60*1000L),"step2 aqi fallback recent known");
+        ok(!(Boolean)s2aq.invoke(null,false,120,1000L,
+            1000L+90*60*1000L),"step2 aqi fallback old unknown");
+        Method s2ab=we.getDeclaredMethod("step2UpdateAction",
+            boolean.class,int.class,int.class,boolean.class);
+        s2ab.setAccessible(true);
+        ok("update-silent".equals(s2ab.invoke(null,false,0,3,
+            true)),"step2 no-slot already buzzed silent");
+        ok("update".equals(s2ab.invoke(null,false,0,3,false)),
+           "step2 no-slot not buzzed buzzes");
+        // Step2 audit batch: tombstone floor (server 6h,
+        // local id reused so no floor).
+        Method tomb=we.getDeclaredMethod(
+            "tombstoneUntilPure",String.class,long.class,
+            long.class);
+        tomb.setAccessible(true);
+        long tombNow=1700000000000L;
+        ok((Long)tomb.invoke(null,"ev-1",tombNow+60000L,tombNow)
+            ==tombNow+6L*3600*1000,"step2 tombstone floor 6h");
+        ok((Long)tomb.invoke(null,"ev-1",
+            tombNow+12L*3600*1000,tombNow)==tombNow+12L*3600*1000,
+           "step2 tombstone later until kept");
+        ok((Long)tomb.invoke(null,"local:fog",
+            tombNow+60000L,tombNow)==tombNow+60000L,
+           "step2 local tombstone no floor");
+        // Silent update blocked channel never sounds.
+        Method sbM=we.getDeclaredMethod(
+            "step2SilentBlocked",String.class,boolean.class);
+        sbM.setAccessible(true);
+        ok((Boolean)sbM.invoke(null,"update-silent",true),
+           "step2 silent blocked terminal");
+        ok(!(Boolean)sbM.invoke(null,"update",true),
+           "step2 escalation blocked not silent");
+        ok(!(Boolean)sbM.invoke(null,"update-silent",false),
+           "step2 silent unblocked posts");
+        // Fog/rain unknown guards.
+        Method fk=we.getDeclaredMethod("fogKnownPure",
+            double[].class,double[].class);
+        fk.setAccessible(true);
+        ok(!(Boolean)fk.invoke(null,new double[]{-1,0,0},
+            new double[]{-1,0,0}),"step2 fog dead unknown");
+        ok((Boolean)fk.invoke(null,new double[]{3,0,1},
+            new double[]{-1,0,0}),"step2 fog vis known");
+        ok((Boolean)fk.invoke(null,new double[]{-1,1,0},
+            new double[]{-1,0,0}),"step2 fog measured known");
+        Method rk=we.getDeclaredMethod("rainKnownPure",
+            boolean.class,boolean.class,boolean.class);
+        rk.setAccessible(true);
+        ok(!(Boolean)rk.invoke(null,false,false,false),
+           "step2 rain degraded unknown");
+        ok((Boolean)rk.invoke(null,true,false,false),
+           "step2 rain blend known");
+        // Stale TAF unknown, current TAF ok.
+        Method tafNowM=we.getDeclaredMethod(
+            "tafResponseOk",String.class,long.class);
+        tafNowM.setAccessible(true);
+        java.util.Calendar tafCal=java.util.Calendar
+            .getInstance(java.util.TimeZone
+                .getTimeZone("UTC"));
+        tafCal.setTimeInMillis(tombNow);
+        int dd=tafCal.get(java.util.Calendar.DAY_OF_MONTH);
+        int hh=tafCal.get(java.util.Calendar.HOUR_OF_DAY);
+        String curTaf=String.format(
+            "[{\"rawTAF\":\"TAF VGHS %02d%02d00Z "
+            +"%02d%02d/%02d%02d 00000KT 9999 FEW020\"}]",
+            dd,hh,dd,hh,dd,(hh+12)%24);
+        ok((Boolean)tafNowM.invoke(null,curTaf,tombNow),
+           "step2 current taf ok");
+        long staleNow=tombNow+3L*24*3600*1000;
+        ok(!(Boolean)tafNowM.invoke(null,curTaf,staleNow),
+           "step2 stale taf unknown");
+        // Pending: update exempt from normal collapse,
+        // union merge, held supersede.
+        Class<?> pa2=Class.forName(
+            "com.asif.abohawa.PendingAlerts");
+        Method ine=pa2.getDeclaredMethod(
+            "isNormalEntryPure",String.class,boolean.class,
+            String.class,int.class,String.class,
+            String.class);
+        ine.setAccessible(true);
+        ok(!(Boolean)ine.invoke(null,"update-silent",
+            false,"Dense fog",2,"fog_now","fog"),
+           "step2 update not normal collapse");
+        ok((Boolean)ine.invoke(null,"",false,"Dense fog",
+            2,"fog_now","fog"),"step2 fog normal entry");
+        Method uk=pa2.getDeclaredMethod("unionKeysCsv",
+            String.class,String.class);
+        uk.setAccessible(true);
+        ok("fog,wind,rain_start".equals(uk.invoke(null,
+            "fog,wind","fog,rain_start")),
+           "step2 union keys no narrow");
+        Method ulk=pa2.getDeclaredMethod(
+            "unionLocalKeys",String.class,String.class);
+        ulk.setAccessible(true);
+        ok("fog:3,wind:2".equals(ulk.invoke(null,
+            "fog:2,wind:2","fog:3")),
+           "step2 union local keys max sev");
+        Method hls=pa2.getDeclaredMethod(
+            "heldLocalSupersedePure",String.class,
+            String[].class,int.class);
+        hls.setAccessible(true);
+        ok((Boolean)hls.invoke(null,"fog:2",
+            new String[]{"fog","fog_taf"},2)==false,
+           "step2 held partial no supersede");
+        ok((Boolean)hls.invoke(null,"fog:2,fog_taf:2",
+            new String[]{"fog","fog_taf"},2),
+           "step2 held full supersede");
+        ok(!(Boolean)hls.invoke(null,"fog:2,wind:2",
+            new String[]{"fog"},2),
+           "step2 held extra key no supersede");
+        // Blocker 1: queued escalation / in-flight /
+        // deferred copy is never ack-dropped by cancel.
+        Method cdp=pa2.getDeclaredMethod("cancelDropPure",
+            int.class,int.class,boolean.class,boolean.class);
+        cdp.setAccessible(true);
+        ok(!(Boolean)cdp.invoke(null,3,2,false,false),
+           "blocker1 sev3 above covering sev kept");
+        ok(!(Boolean)cdp.invoke(null,3,99,true,false),
+           "blocker1 in-flight sev3 kept");
+        ok(!(Boolean)cdp.invoke(null,3,99,false,true),
+           "blocker1 deferred sev3 kept");
+        ok((Boolean)cdp.invoke(null,2,99,false,false),
+           "blocker1 plain cancelled copy drops");
+        Method sdp=pa2.getDeclaredMethod(
+            "supersedeDropPure",int.class,int.class,
+            boolean.class,boolean.class,long.class,
+            long.class);
+        sdp.setAccessible(true);
+        ok(!(Boolean)sdp.invoke(null,3,2,false,false,
+            1000L,2000L),
+           "blocker1 queued sev3 escalation kept");
+        ok(!(Boolean)sdp.invoke(null,3,3,true,false,
+            1000L,2000L),
+           "blocker1 in-flight update copy kept");
+        // Blocker 2: empty current / failed route point
+        // is unknown, never clear (no cancel).
+        Method cap=we.getDeclaredMethod(
+            "currentAnsweredPure",boolean.class,
+            boolean.class,boolean.class);
+        cap.setAccessible(true);
+        ok(!(Boolean)cap.invoke(null,true,false,true),
+           "blocker2 empty current unanswered");
+        ok((Boolean)cap.invoke(null,true,true,true),
+           "blocker2 full current answered");
+        Method rkp=we.getDeclaredMethod("routeKnownPure",
+            int.class,int.class);
+        rkp.setAccessible(true);
+        ok(!(Boolean)rkp.invoke(null,2,1),
+           "blocker2 one route point failed unknown");
+        ok(!(Boolean)rkp.invoke(null,2,0),
+           "blocker2 route fetch fail unknown");
+        ok((Boolean)rkp.invoke(null,2,2),
+           "blocker2 all route points answered known");
+        // Blocker: overlap supersede never drops a local
+        // slot above the covering sev (sev3 under sev2).
+        Method odp=we.getDeclaredMethod(
+            "step2OverlapDropPure",int.class,int.class);
+        odp.setAccessible(true);
+        ok(!(Boolean)odp.invoke(null,3,2),
+           "blocker sev3 local slot kept under sev2 cover");
+        ok((Boolean)odp.invoke(null,2,2),
+           "blocker sev2 local slot drops under sev2 cover");
+        ok((Boolean)odp.invoke(null,2,3),
+           "blocker sev2 local slot drops under sev3 cover");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
