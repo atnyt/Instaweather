@@ -1519,6 +1519,49 @@ public class MainActivity extends Activity{
             }},10000);
         }
     }
+    // Step 2 phone proof: post -> silent update in place ->
+    // cancel removes the tray alert. Same eventId throughout.
+    void syntheticStep2Test(String action){
+        final String eventId="control:synthetic-weather:step2";
+        final String controlId=eventId;
+        final int id=720010;
+        final long now=System.currentTimeMillis();
+        if("cancel".equals(action)){
+            boolean known=WeatherEngine.cancelEventTray(
+                this,eventId,null,now+3600*1000L);
+            showPopup(known
+                ?"Step 2 cancel sent. Tray alert removed."
+                :"Step 2 cancel sent. No active test alert.");
+            return;
+        }
+        boolean update="update".equals(action);
+        // Update arrives under a NEW tag/id like a real
+        // server send; it must reuse the recorded slot.
+        String postTag=controlId; int postId=id;
+        if(update){
+            org.json.JSONObject active=
+                WeatherEngine.activeEvent(this,eventId);
+            if(active!=null
+                    &&active.optString("tag","").length()>0
+                    &&active.optInt("nid",0)!=0){
+                postTag=active.optString("tag","");
+                postId=active.optInt("nid",0);
+            }else{ postTag=controlId+"-u"; postId=id+1; }
+        }
+        WeatherEngine.AlertMeta meta=new WeatherEngine.AlertMeta(
+            "fog_now",now,now+2*3600*1000L,true)
+            .explicit("fog_now",now+2*3600*1000L)
+            .event(eventId,update?"update-silent":"",
+                "fog");
+        WeatherEngine.notifyAlertSevMeta(this,
+            "Weather suddenly changed",
+            update?"Test alert updated. Dense fog clearing in Munshiganj."
+                :"Test alert. Dense fog in Munshiganj now 19\u00b0C, Fog.",
+            postId,2,postTag,null,null,now,meta);
+        showPopup(update
+            ?"Step 2 update sent. Same tray alert, new text, no sound."
+            :"Step 2 test alert sent.");
+    }
     void retentionCheck(int seq,String controlId,int id,
             String expectedTitle,String when){
         String result;
@@ -2783,6 +2826,21 @@ public class MainActivity extends Activity{
                 syntheticWeatherTest("extreme_heat",720009,
                     "Test alert. Extreme heat in Munshiganj now 41\u00b0C.",
                     3*3600*1000L);
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic Step 2 alert test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticStep2Test("alert");
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic Step 2 update test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticStep2Test("update");
+            }}));
+        testsBox.addView(menuDivider());
+        testsBox.addView(menuRow("Synthetic Step 2 cancel test",new View.OnClickListener(){
+            public void onClick(View v){
+                syntheticStep2Test("cancel");
             }}));
         testsBox.addView(menuDivider());
         testsBox.addView(menuRow("BigPicture fog test",new View.OnClickListener(){

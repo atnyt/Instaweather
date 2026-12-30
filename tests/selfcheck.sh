@@ -1666,4 +1666,38 @@ grep -qF 'holidayNameHash(name)' android/src/com/asif/abohawa/BdCalendar.java ||
 grep -qF 'const eventKey = hday.sentKey;' server-push/worker/src/index.js || { echo FAIL-v502-holiday-hash-server; exit 1; }
 echo PASS-v502-glue
 
+# Step 2 UPDATE/CANCEL/all-clear wiring.
+for pat in 'step2Decision' 'cancelEventTray' 'activeEvents' \
+           'cancelledEvents' 'update-silent' 'step2LocalSweep'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
+    || { echo "FAIL step2 engine: $pat"; exit 1; }
+done
+for pat in '"cancel".equals(step2Action)' 'step2Update' \
+           'eventCancelled'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PushReceiver.java \
+    || { echo "FAIL step2 push: $pat"; exit 1; }
+done
+for pat in 'removePendingByEvent' 'action' \
+           'replaces the original'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/PendingAlerts.java \
+    || { echo "FAIL step2 pending: $pat"; exit 1; }
+done
+for pat in 'step2Decision' 'step2Sweep' 'sendCancelPush' \
+           'sendUpdatePush' 'activePut' 'bmdIsUpdate' \
+           'action: "update"' 'action: "cancel"' \
+           'activeList' 'dataOnly: true' 'dataOnly: isUpdate' \
+           'unknown' 'exceptEventId'; do
+  grep -qF "$pat" server-push/worker/src/index.js \
+    || { echo "FAIL step2 server: $pat"; exit 1; }
+done
+for pat in 'Synthetic Step 2 alert test' \
+           'Synthetic Step 2 update test' \
+           'Synthetic Step 2 cancel test'; do
+  grep -qF "$pat" android/src/com/asif/abohawa/MainActivity.java \
+    || { echo "FAIL step2 synthetic: $pat"; exit 1; }
+done
+node --check server-push/worker/src/index.js \
+  || { echo "FAIL step2 worker syntax"; exit 1; }
+echo "PASS step2 update cancel all-clear present"
+
 echo ALL_SELFCHECKS_OK

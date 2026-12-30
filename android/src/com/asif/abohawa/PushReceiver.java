@@ -1695,6 +1695,41 @@ public class PushReceiver extends BroadcastReceiver {
             // v3.87 bundle identity: every key covered + eventId.
             String bundleKeys = firstOf(intent, "keys", "alertKeys");
             String eventId = firstOf(intent, "eventId", "event_id");
+            // Step 2: UPDATE / CANCEL for a stable eventId.
+            String step2Action = firstOf(intent, "action",
+                "alertAction");
+            if (step2Action == null) step2Action = "";
+            step2Action = step2Action.trim()
+                .toLowerCase(java.util.Locale.US);
+            if ("cancel".equals(step2Action)
+                    || "all_clear".equals(step2Action)
+                    || "all-clear".equals(step2Action)) {
+                long cancelExpires = 0;
+                try { cancelExpires = Long.parseLong(
+                    firstOf(intent, "expiresAt")); }
+                catch (Exception ignored) {}
+                String prevTag = firstOf(intent, "prevAlertId");
+                WeatherEngine.cancelEventTray(ctx, eventId,
+                    prevTag != null ? prevTag : alertId,
+                    cancelExpires, bundleKeys);
+                PendingAlerts.removePendingByEvent(ctx, eventId);
+                prefs(ctx).edit().putLong("fcmLastPushAt", now)
+                    .apply();
+                try { PendingAlerts.ackStageAsync(ctx, alertId,
+                    "shown"); } catch (Exception ignored) {}
+                return;
+            }
+            boolean step2Update = "update".equals(step2Action);
+            if (eventId != null
+                    && WeatherEngine.eventCancelled(ctx, eventId)) {
+                // Late copy of a cancelled episode: never
+                // resurrect the tray alert.
+                prefs(ctx).edit().putLong("fcmLastPushAt", now)
+                    .apply();
+                try { PendingAlerts.ackStageAsync(ctx, alertId,
+                    "shown"); } catch (Exception ignored) {}
+                return;
+            }
             // Alert type: explicit type wins; generic type=alert
             // falls back to tag, then to the alertId prefix.
             String serverType = normType;
@@ -1730,7 +1765,7 @@ public class PushReceiver extends BroadcastReceiver {
             }
             // v4.16 tray track already buzzed this alertId:
             // record + ack, never buzz the data copy again.
-            if (sev >= 2 && alertId != null
+            if (!step2Update && sev >= 2 && alertId != null
                     && alertId.length() > 0
                     && trayAlertSeen(pr, alertId, now)) {
                 recordServerAlert(ctx, alertId, serverType,
@@ -1749,7 +1784,8 @@ public class PushReceiver extends BroadcastReceiver {
             // push copy is recorded + acked, never buzzed again.
             // A severity escalation still buzzes below.
             String[] localKeys = bundleLocalKeys(bundleKeys, serverType);
-            if (localAlreadyBuzzed(pr, localKeys, eventId, sev, now)) {
+            if (!step2Update
+                    && localAlreadyBuzzed(pr, localKeys, eventId, sev, now)) {
                 recordServerAlert(ctx, alertId, serverType,
                     bundleKeys, eventId, now, true,
                     originalBuzzStamp(pr, alertId, localKeys,
@@ -1795,11 +1831,25 @@ public class PushReceiver extends BroadcastReceiver {
                 ||WeatherEngine.nonNormalKeys(bundleKeys)
                 ||WeatherEngine.nonNormalKeys(serverType)
                 ||"BMD warning".equals(WeatherEngine.plainTitle(title));
+            String metaAction = "";
+            if (step2Update) {
+                org.json.JSONObject active =
+                    WeatherEngine.activeEvent(ctx, eventId);
+                int activeSev = active == null ? 0
+                    : active.optInt("sev", 0);
+                // No active slot: nothing to escalate from,
+                // never buzz as a fresh alert.
+                metaAction = active != null
+                    && sev > activeSev ? "update"
+                    : "update-silent";
+            }
             WeatherEngine.AlertMeta pushMeta=
                 WeatherEngine.resolveMeta(
                     new WeatherEngine.AlertMeta(pushHazard,
                         pushCreatedAt,pushExpiresAt,pushNonNormal)
-                        .explicit(rawPushHazard,pushExpiresAt),
+                        .explicit(rawPushHazard,pushExpiresAt)
+                        .event(eventId, metaAction, bundleKeys)
+                        .place(firstOf(intent, "placeId")),
                     title,body,sev,pushCreatedAt,alertId);
             try { PendingAlerts.ackStageAsync(ctx, alertId, "received"); } catch (Exception ignored) {}
             PendingAlerts.enqueueServerResultMeta(ctx, alertId, serverType,

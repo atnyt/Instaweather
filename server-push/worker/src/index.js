@@ -1563,7 +1563,7 @@ async function pendingInitOnce() {
       // Calendar backup rows repush as their own type with
       // the eventKey the phone dedupes by (claimShown).
       "type TEXT", "eventKey TEXT", "important INTEGER",
-      "hazard TEXT"]) {
+      "hazard TEXT", "action TEXT"]) {
     try {
       bumpSubreq();
       await ENV.DB.prepare(
@@ -1598,6 +1598,7 @@ function normalizePendingRow(x) {
     keys: keys.join(","), dedupeKeys: keys,
     place: x.place || "", placeId: x.placeId || "",
     type: x.type || "alert", eventKey: x.eventKey || "",
+    action: x.action || "",
     important: x.important ? 1 : 0,
     hazard: x.hazard || hazardFromKeys(keys.join(","),
       x.sev || 1, x.body || "") ||
@@ -1626,6 +1627,7 @@ async function pendingStore(a) {
     eventId: a.eventId || a.alertId || "", keys: keys.join(","),
     place: a.place || "", placeId: a.placeId || "",
     type: a.type || "alert", eventKey: a.eventKey || "",
+    action: a.action || "",
     important: a.important ? 1 : 0 };
   if (await pendingInit().catch(() => false)) {
     // Atomic dedupe: the old SELECT-then-INSERT let two
@@ -1638,15 +1640,16 @@ async function pendingStore(a) {
       ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
         .bind(now),
       ENV.DB.prepare(
-        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard)" +
-        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?" +
+        "INSERT OR IGNORE INTO pending_alerts (alertId,key,title,body,sev,createdAt,expiresAt,ackedAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action)" +
+        " SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?" +
         " WHERE NOT EXISTS (SELECT 1 FROM pending_alerts" +
         " WHERE eventId = ? AND ackedAt IS NULL AND expiresAt > ?)")
         .bind(row.alertId, row.key || "", row.title || "", row.body || "",
           row.sev || 1, row.createdAt, row.expiresAt,
           row.repushCount, row.lastPushAt, row.eventId, row.keys,
           row.place, row.placeId, row.type, row.eventKey,
-          row.important, row.hazard, row.eventId, now),
+          row.important, row.hazard, row.action,
+          row.eventId, now),
     ]);
     bumpSubreq();
     const r = await ENV.DB.prepare(
@@ -1694,7 +1697,7 @@ async function pendingRows() {
     await ENV.DB.prepare("DELETE FROM pending_alerts WHERE expiresAt <= ?")
       .bind(now).run();
     const r = await ENV.DB.prepare(
-      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard" +
+      "SELECT alertId,key,title,body,sev,createdAt,expiresAt,repushCount,lastPushAt,eventId,keys,place,placeId,type,eventKey,important,hazard,action" +
       " FROM pending_alerts WHERE ackedAt IS NULL ORDER BY createdAt ASC")
       .all();
     return ((r && r.results) || []).map(normalizePendingRow);
@@ -1735,6 +1738,216 @@ async function pendingAckByEvent(eventId) {
   if (kept.length !== list.length)
     await cachePut("pending-list", kept, 365 * 24 * 3600);
   return list.length - kept.length;
+}
+
+// ---- Step 2: UPDATE / CANCEL / all-clear ----
+// Deploy order: app first, server second. An old app does
+// not understand action=cancel/update (blank/duplicate).
+// Active episodes per scope (primary / dual place /
+// route / BMD), several at once: a fresh unrelated bundle
+// must never erase an older episode's cancel. eventId is
+// the stable identity: an UPDATE
+// reuses it (new alertId per send), a CANCEL removes the
+// tray alert on the phone and acks every pending row so
+// nothing repushes a finished danger. Cancel needs the
+// danger absent on 2 consecutive checks (flap guard);
+// source failure never cancels (caller only sweeps on a
+// successful check).
+function step2Decision(activeKeys, activeSev, danger, clearStreak) {
+  let any = false, dangerSev = 0, checkable = false;
+  for (const k of activeKeys || []) {
+    const key = String(k || "").trim();
+    if (!key || key.startsWith("temp_") || key === "rain_stop" ||
+        key === "route_departure" || key === "bmd_cap")
+      continue;
+    checkable = true;
+    const sev = danger && danger[key];
+    if (sev) { any = true; dangerSev = Math.max(dangerSev, sev); }
+  }
+  if (!checkable) return "";
+  if (!any) return clearStreak >= 2 ? "cancel" : "";
+  if (dangerSev && dangerSev !== activeSev) return "update";
+  return "";
+}
+function activeKey(scope) { return "active/" + hashStr(scope); }
+function activeEpisodes(rec) {
+  if (!rec || rec.cleared) return [];
+  if (Array.isArray(rec.episodes))
+    return rec.episodes.filter(e => e && e.eventId);
+  return rec.eventId ? [rec] : []; // legacy single record
+}
+async function activeGet(scope) {
+  const eps = activeEpisodes(
+    await cacheGet(activeKey(scope)).catch(() => null));
+  return eps.length ? eps[eps.length - 1] : null;
+}
+async function activeList(scope) {
+  return activeEpisodes(
+    await cacheGet(activeKey(scope)).catch(() => null));
+}
+async function activeSave(scope, episodes) {
+  const now = Date.now();
+  const kept = episodes.filter(e => e && e.eventId &&
+    (!e.expiresAt || e.expiresAt > now)).slice(-8);
+  if (!kept.length) {
+    await cachePut(activeKey(scope), { cleared: 1 }, 60)
+      .catch(() => {});
+    return;
+  }
+  const ttl = Math.max(3600, Math.ceil(
+    (Math.max(...kept.map(e => e.expiresAt || 0)) - now)
+      / 1000) + 3600);
+  await cachePut(activeKey(scope), { episodes: kept }, ttl)
+    .catch(() => {});
+}
+async function activePut(scope, rec) {
+  const eps = (await activeList(scope))
+    .filter(e => e.eventId !== rec.eventId);
+  eps.push(rec);
+  await activeSave(scope, eps);
+}
+async function activeClear(scope, eventId) {
+  if (!eventId) {
+    await cachePut(activeKey(scope), { cleared: 1 }, 60)
+      .catch(() => {});
+    return;
+  }
+  await activeSave(scope, (await activeList(scope))
+    .filter(e => e.eventId !== eventId));
+}
+// Data-only cancel push + pending ack. The phone cancels
+// the tray slot and tombstones the eventId.
+async function sendCancelPush(env, token, active, now) {
+  await pendingAckByEvent(active.eventId).catch(() => 0);
+  if (active.alertId)
+    await pendingAck(active.alertId).catch(() => false);
+  // Cancel also rides pending: app-open fetch cancels the
+  // tray even if this push fails / no token yet (retry).
+  const kept = await pendingStore({
+    alertId: "cancel-" + hashStr(active.eventId || "") +
+      "-" + now.toString(36),
+    eventId: active.eventId, key: (active.keys || [])[0] || "",
+    keys: active.keys || [], place: active.place || "",
+    placeId: active.placeId || "", hazard: active.hazard || "",
+    title: "", body: "", sev: active.sev || 1,
+    createdAt: now, action: "cancel",
+    prevAlertId: active.alertId || "",
+    expiresAt: Math.max(active.expiresAt || 0,
+      now + 3600 * 1000),
+    lastPushAt: token ? now : null }).catch(() => false);
+  if (!token) return { ok: false, noToken: true, kept };
+  const r = await sendPush(env, token, {
+    ttlSec: 6 * 3600, priority: "HIGH",
+    collapseKey: "cancel-" + hashStr(active.eventId || ""),
+    data: { type: "alert", action: "cancel",
+      alertId: active.alertId || "",
+      prevAlertId: active.alertId || "",
+      eventId: active.eventId || "",
+      key: (active.keys || [])[0] || "",
+      keys: (active.keys || []).join(","),
+      hazard: active.hazard || "",
+      sev: String(active.sev || 1),
+      title: "", body: "",
+      expiresAt: String(active.expiresAt || 0),
+      ts: String(now) },
+  }).catch(() => ({ ok: false }));
+  return { ...r, kept };
+}
+// UPDATE push: same eventId, new alertId, replaces the
+// tray slot in place. Escalation buzzes on the phone,
+// de-escalation is silent (phone decides by active sev).
+// Pending: old rows acked first so the update row stores.
+async function sendUpdatePush(env, token, active, upd, now) {
+  const alertId = (upd.keys || active.keys).join("+") + "-" +
+    upd.sev + "-u" + now.toString(36);
+  const meta = { hazard: upd.hazard || active.hazard,
+    createdAt: now, expiresAt: upd.expiresAt || active.expiresAt,
+    nonNormal: !!active.nonNormal };
+  await pendingAckByEvent(active.eventId).catch(() => 0);
+  const kept = await pendingStore({ alertId,
+    eventId: active.eventId, key: (upd.keys || active.keys)[0],
+    keys: upd.keys || active.keys, place: active.place,
+    placeId: active.placeId, hazard: meta.hazard,
+    expiresAt: meta.expiresAt, title: upd.title, body: upd.body,
+    sev: upd.sev, createdAt: now, action: "update",
+    lastPushAt: token ? now : null }).catch(() => false);
+  let delivered = false;
+  if (token) {
+    const r = await sendPush(env, token, {
+      title: upd.title, body: upd.body,
+      // Always data-only: a notification track would post
+      // under the new alertId beside the old slot. The app
+      // replaces the recorded slot and buzzes on escalation.
+      dataOnly: true,
+      ttlSec: ttlSecUntil(meta.expiresAt, now),
+      data: { type: "alert", action: "update", alertId,
+        prevAlertId: active.alertId || "",
+        ...eventData(active.eventId, upd.keys || active.keys,
+          active.place, active.placeId, meta),
+        sev: String(upd.sev), title: upd.title, body: upd.body,
+        ts: String(now) },
+      tag: (upd.keys || active.keys)[0],
+    }).catch(() => ({ ok: false }));
+    delivered = !!r.ok;
+  }
+  return { alertId, delivered, kept };
+}
+// Sweep one scope after a successful check. danger maps
+// key -> current severity. Returns action taken or "".
+async function step2Sweep(env, token, scope, danger, now,
+    makeUpdate, opts) {
+  const unknown = (opts && opts.unknown) || null;
+  const exceptId = (opts && opts.exceptEventId) || null;
+  let episodes = await activeList(scope);
+  if (!episodes.length) return "";
+  let acted = "";
+  const kept = [];
+  for (const active of episodes) {
+    if (active.expiresAt && active.expiresAt <= now) continue;
+    if (exceptId && active.eventId === exceptId) {
+      kept.push(active); continue;
+    }
+    const anyDanger = (active.keys || []).some(k =>
+      danger && danger[k]);
+    const unknownBlocks = !anyDanger && unknown &&
+      (active.keys || []).some(k => unknown.has(k));
+    if (unknownBlocks) { kept.push(active); continue; }
+    const clear = anyDanger ? 0 : (active.clear || 0) + 1;
+    const decision = step2Decision(active.keys, active.sev,
+      danger, clear);
+    if (decision === "cancel") {
+      const r = await sendCancelPush(env, token, active, now);
+      if (r.ok || r.kept) { acted = "cancel"; continue; }
+      // Push and pending both failed: keep the episode so
+      // the next sweep retries the cancel.
+      kept.push({ ...active, clear, updatedAt: now });
+      continue;
+    }
+    if (decision === "update" && makeUpdate) {
+      const upd = makeUpdate(active);
+      if (upd) {
+        const r = await sendUpdatePush(env, token, active,
+          upd, now);
+        if (r.delivered || r.kept) {
+          kept.push({ ...active, alertId: r.alertId,
+            sev: upd.sev, hazard: upd.hazard || active.hazard,
+            title: upd.title, body: upd.body,
+            expiresAt: upd.expiresAt || active.expiresAt,
+            clear: 0, updatedAt: now });
+          acted = "update";
+        } else {
+          // Neither leg landed: keep old sev so the next
+          // sweep retries instead of believing it updated.
+          kept.push({ ...active, clear: 0, updatedAt: now });
+        }
+        continue;
+      }
+    }
+    kept.push(clear === (active.clear || 0) ? active
+      : { ...active, clear, updatedAt: now });
+  }
+  await activeSave(scope, kept);
+  return acted;
 }
 // Unacked repush (v4.16 early stages): sev3 at +1/+3/+10 min,
 // sev2 at +2/+5 min, sev1 never. Claim-before-send (conditional
@@ -1823,6 +2036,8 @@ async function maybeRepushPending(env, maxSends) {
       row.type === "calendar_holiday";
     const r = await sendPush(env, token, {
       title: row.title, body: row.body,
+      dataOnly: row.action === "update" ||
+        row.action === "cancel",
       ttlSec: ttlSecUntil(row.expiresAt, now),
       data: isCal
         ? { type: row.type, alertId: row.alertId,
@@ -1845,6 +2060,7 @@ async function maybeRepushPending(env, maxSends) {
                 nonNormal: row.nonNormal }),
             sev: String(row.sev), title: row.title,
             body: row.body, ts: String(row.createdAt),
+            action: row.action || "",
             repush: String(stage) },
       tag: isCal ? row.alertId : (row.key || "instaweather"),
     }).catch(() => ({ ok: false }));
@@ -3183,7 +3399,34 @@ async function runCheck(env, fast) {
     fresh.push(a);
   }
 
+  // Step 2 current danger state (not crossing alerts).
+  const danger = {};
+  if (isThunder(code)) danger.thunder = 3;
+  else if (thunderNext) danger.thunder = 2;
+  if (code === 65 || code === 82) danger.heavy_rain = 3;
+  if (nowRaining) { danger.rain_now = 2; danger.rain_start = 2; }
+  else if (rainProbNext >= 50 || minutelyRain >= 0.5)
+    danger.rain_start = (rainProbNext >= 80 ||
+      rainAmtNext >= 5) ? 3 : 2;
+  if (code === 45) danger.fog = 2;
+  if (fogTaf) danger.fog_taf = 2;
+  if (feels >= 40) danger.heat = 3;
+  else if (feels >= 38) danger.heat = 2;
+  if (gustNext >= 50) danger.wind = 3;
+  else if (gustNext >= 40) danger.wind = 2;
+  if (aqiVal > 300) danger.aqi = 3;
+  else if (aqiVal > 150) danger.aqi = 2;
+  for (const a of alerts) {
+    if (a.key === "lightning") danger.lightning = a.sev;
+    if (a.key === "route_emergency")
+      danger.route_emergency = a.sev;
+  }
+  const primaryScope = placeId + "@" + locKey;
+  const routeScope = sync && sync.route
+    ? "route@" + locKeyOf(sync.route.lat, sync.route.lon) : null;
+
   let delivered = true, keptPending = true;
+  let step2Scope = primaryScope, step2EventId = null;
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -3199,8 +3442,20 @@ async function runCheck(env, fast) {
     const bundlePlaceId = routeOnly ? "route" : placeId;
     const scope = bundlePlaceId + "@" + (routeOnly
       ? locKeyOf(sync.route.lat, sync.route.lon) : locKey);
-    const eventId = await resolveEventId(scope, keys, maxSev, now)
-      .catch(() => makeEventId(scope, keys, maxSev, now));
+    step2Scope = scope;
+    // Step 2: a fresh bundle overlapping the active episode
+    // (escalation / route emergency change) is an UPDATE of
+    // that episode: same eventId, tray slot replaced.
+    const prevActive = (await activeList(scope)).find(e =>
+      e.expiresAt > now &&
+      (e.keys || []).some(k => keys.includes(k))) || null;
+    const isUpdate = !!prevActive;
+    const eventId = isUpdate ? prevActive.eventId
+      : await resolveEventId(scope, keys, maxSev, now)
+        .catch(() => makeEventId(scope, keys, maxSev, now));
+    step2EventId = eventId;
+    if (isUpdate)
+      await pendingAckByEvent(eventId).catch(() => 0);
     const body = bodyWithAction(
       fresh.map(a => a.text).join("\n"), meta, maxSev) +
       `\n${bundlePlace} - now ${Math.round(temp)}°C, ${condition(code)}`;
@@ -3214,12 +3469,16 @@ async function runCheck(env, fast) {
       key: keys[0], keys, place: bundlePlace, placeId: bundlePlaceId,
       hazard: meta.hazard, expiresAt: meta.expiresAt,
       title, body, sev: maxSev, createdAt: now,
+      action: isUpdate ? "update" : "",
       lastPushAt: token ? now : null }).catch(() => false);
     if (!keptPending) sources.pendingEvicted = true;
     if (token) {
       const r = await sendPush(env, token, {
         title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
+        dataOnly: isUpdate,
         data: { type: "alert", alertId,
+          action: isUpdate ? "update" : "",
+          prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
           ...eventData(eventId, keys, bundlePlace, bundlePlaceId, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
@@ -3240,6 +3499,64 @@ async function runCheck(env, fast) {
         createdAt: now, sentAt: null, fcmOk: false, noToken: true })
         .catch(() => {});
     }
+  }
+
+  // Step 2: remember the active episode; when nothing
+  // fresh fired, sweep for de-escalation UPDATE / all-clear
+  // CANCEL (2 clear checks). Route scope sweeps only when
+  // the route was actually checked this run.
+  const makeUpd = active => {
+    const sev = Math.max(...(active.keys || [])
+      .map(k => danger[k] || 0));
+    if (!sev) return null;
+    const hazard = hazardFromKeys(
+      (active.keys || []).join(","), sev, active.body || "");
+    const title = titleForHazard(hazard, active.title);
+    return { sev, hazard, title,
+      keys: active.keys,
+      expiresAt: now + hazardExpiryMs(hazard, sev),
+      body: bodyWithAction(
+        `${title} update. ${active.place || place} - now ` +
+        `${Math.round(temp)}°C, ${condition(code)}`,
+        { hazard }, sev) };
+  };
+  // Unknown != gone: gated/degraded lightning, failed TAF,
+  // unchecked route never count as danger absent.
+  const unknown = new Set();
+  if (!sources.xweather || sources.xweather !== "alert" &&
+      !(danger.lightning))
+    unknown.add("lightning");
+  if (!taf) unknown.add("fog_taf");
+  if (sources.route !== "ok") unknown.add("route_emergency");
+  if (fresh.length && delivered && keptPending) {
+    const keys = fresh.map(a => a.key);
+    const maxSev = Math.max(...fresh.map(a => a.sev));
+    const meta2 = bundleMeta(fresh, now);
+    await activePut(step2Scope, { eventId: step2EventId,
+      alertId: keys.join("+") + "-" + maxSev + "-" +
+        now.toString(36),
+      keys, sev: maxSev, hazard: meta2.hazard,
+      title: meta2.title, place: step2Scope === routeScope &&
+        sync && sync.route ? sync.route.name : place,
+      placeId: step2Scope === routeScope ? "route" : placeId,
+      nonNormal: meta2.nonNormal, expiresAt: meta2.expiresAt,
+      clear: 0, updatedAt: now });
+    // Older unrelated episodes still sweep this check.
+    sources.step2 = await step2Sweep(env, token, primaryScope,
+      danger, now, makeUpd,
+      { unknown, exceptEventId: step2EventId })
+      .catch(() => "err");
+    if (routeScope && step2Scope !== routeScope)
+      sources.step2Route = await step2Sweep(env, token,
+        routeScope, danger, now, makeUpd, { unknown })
+        .catch(() => "err");
+  } else if (!fresh.length) {
+    sources.step2 = await step2Sweep(env, token, primaryScope,
+      danger, now, makeUpd, { unknown }).catch(() => "err");
+    if (routeScope)
+      sources.step2Route = await step2Sweep(env, token,
+        routeScope, danger, now, makeUpd, { unknown })
+        .catch(() => "err");
   }
 
   // Baseline + dedupe written only after delivery (app rule), so a
@@ -3447,7 +3764,24 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     if (seen && a.sev <= seen.sev) continue;
     fresh.push(a);
   }
+  // Step 2 danger state for this place.
+  const danger = {};
+  if (isThunder(code)) danger.thunder = 3;
+  else if (agg.thunderNext) danger.thunder = 2;
+  if (code === 65 || code === 82) danger.heavy_rain = 3;
+  if (nowRaining) { danger.rain_now = 2; danger.rain_start = 2; }
+  else if (agg.rainProbNext >= 50)
+    danger.rain_start = (agg.rainProbNext >= 80 ||
+      agg.rainAmtNext >= 5) ? 3 : 2;
+  if (feels >= 40) danger.heat = 3;
+  else if (feels >= 38) danger.heat = 2;
+  if (gustNext >= 50) danger.wind = 3;
+  else if (gustNext >= 40) danger.wind = 2;
+  if (aqiVal > 300) danger.aqi = 3;
+  else if (aqiVal > 150) danger.aqi = 2;
+  const scope = p.id + "@" + loc;
   let delivered = true, keptPending = true;
+  let step2EventId = null, step2AlertId = null;
   if (fresh.length) {
     const keys = fresh.map(a => a.key);
     const maxSev = Math.max(...fresh.map(a => a.sev));
@@ -3457,20 +3791,32 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     const body = bodyWithAction(
       fresh.map(a => a.text).join("\n"), meta, maxSev) +
       `\n${p.name} - now ${Math.round(temp)}°C, ${condition(code)}`;
-    const scope = p.id + "@" + loc;
-    const eventId = await resolveEventId(scope, keys, maxSev, now)
-      .catch(() => makeEventId(scope, keys, maxSev, now));
+    const prevActive = (await activeList(scope)).find(e =>
+      e.expiresAt > now &&
+      (e.keys || []).some(k => keys.includes(k))) || null;
+    const isUpdate = !!prevActive;
+    const eventId = isUpdate ? prevActive.eventId
+      : await resolveEventId(scope, keys, maxSev, now)
+        .catch(() => makeEventId(scope, keys, maxSev, now));
+    step2EventId = eventId;
+    if (isUpdate)
+      await pendingAckByEvent(eventId).catch(() => 0);
     const alertId = p.id + "-" + keys.join("+") + "-" + maxSev +
       "-" + now.toString(36);
+    step2AlertId = alertId;
     keptPending = await pendingStore({ alertId, eventId,
       key: keys[0], keys, place: p.name, placeId: p.id, title,
       hazard: meta.hazard, expiresAt: meta.expiresAt,
       body, sev: maxSev, createdAt: now,
+      action: isUpdate ? "update" : "",
       lastPushAt: token ? now : null }).catch(() => false);
     if (token) {
       const r = await sendPush(env, token, {
         title, body, ttlSec: ttlSecUntil(meta.expiresAt, now),
+        dataOnly: isUpdate,
         data: { type: "alert", alertId,
+          action: isUpdate ? "update" : "",
+          prevAlertId: isUpdate ? (prevActive.alertId || "") : "",
           ...eventData(eventId, keys, p.name, p.id, meta),
           sev: String(maxSev), title, body, ts: String(now) },
         tag: keys[0],
@@ -3485,6 +3831,34 @@ async function lightPlaceCheck(env, p, token, now, sources) {
         placeId: p.id, key: keys[0], sev: maxSev, createdAt: now,
         sentAt: null, fcmOk: false, noToken: true }).catch(() => {});
     }
+  }
+  if (fresh.length && delivered && keptPending) {
+    const keys = fresh.map(a => a.key);
+    const maxSev = Math.max(...fresh.map(a => a.sev));
+    const meta2 = bundleMeta(fresh, now);
+    await activePut(scope, { eventId: step2EventId,
+      alertId: step2AlertId, keys, sev: maxSev,
+      hazard: meta2.hazard, title: meta2.title,
+      place: p.name, placeId: p.id,
+      nonNormal: meta2.nonNormal, expiresAt: meta2.expiresAt,
+      clear: 0, updatedAt: now });
+  }
+  if (!fresh.length || (delivered && keptPending)) {
+    await step2Sweep(env, token, scope, danger, now, active => {
+      const sev = Math.max(...(active.keys || [])
+        .map(k => danger[k] || 0));
+      if (!sev) return null;
+      const hazard = hazardFromKeys(
+        (active.keys || []).join(","), sev, active.body || "");
+      const title = p.name + ": " +
+        titleForHazard(hazard, active.title);
+      return { sev, hazard, title, keys: active.keys,
+        expiresAt: now + hazardExpiryMs(hazard, sev),
+        body: bodyWithAction(
+          `${title} update. ${p.name} - now ` +
+          `${Math.round(temp)}°C, ${condition(code)}`,
+          { hazard }, sev) };
+    }, { exceptEventId: step2EventId }).catch(() => "");
   }
   if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
@@ -5040,6 +5414,19 @@ async function pollBmdCapLocked(env, maxItems) {
             await pendingAckByEvent(map.eventId);
           await pendingAck("bmd-" + hashStr(ref));
           await pendingAckByEvent("ev-bmd-" + hashStr(ref));
+          // Step 2: BMD withdrew the warning -> remove it
+          // from the phone tray too, not only pending.
+          const cr = await sendCancelPush(env, token, {
+            eventId: (map && map.eventId) ||
+              "ev-bmd-" + hashStr(ref),
+            alertId: (map && map.alertId) ||
+              "bmd-" + hashStr(ref),
+            keys: ["bmd_cap"], hazard: "bmd_warning",
+            sev: 3, expiresAt: now + 6 * 3600 * 1000,
+          }, now);
+          if (token && !cr.ok && !cr.kept) ackFailed = true;
+          await activeClear("bmd",
+            (map && map.eventId) || "ev-bmd-" + hashStr(ref));
         } catch { ackFailed = true; }
       }
       if (ackFailed) { await retryLater(); continue; }
@@ -5052,7 +5439,24 @@ async function pollBmdCapLocked(env, maxItems) {
     // different warnings into one pending/ack row.
     const alertId = "bmd-" + hashStr(item.guid);
     // Deterministic from the CAP GUID: same warning, same event.
-    const eventId = "ev-bmd-" + hashStr(item.guid);
+    // Step 2: a CAP Update keeps the referenced warning's
+    // eventId so the phone replaces the tray slot in place.
+    let eventId = "ev-bmd-" + hashStr(item.guid);
+    let bmdIsUpdate = false, bmdPrevAlertId = "";
+    if (v.msgType === "Update") {
+      for (const ref of v.references || []) {
+        try {
+          const map = await cacheGetStrict(
+            "bmd-id/" + hashStr(ref));
+          if (map && map.eventId) {
+            eventId = map.eventId;
+            bmdPrevAlertId = map.alertId || "";
+            bmdIsUpdate = true;
+            break;
+          }
+        } catch {}
+      }
+    }
     const bmdHazard = hazardFromText(v.event || "", v.headline || "") ||
       "bmd_warning";
     const meta = { hazard: bmdHazard, createdAt: now,
@@ -5068,11 +5472,14 @@ async function pollBmdCapLocked(env, maxItems) {
       "\nSource: Bangladesh Meteorological Department (BMD)",
       1200);
     // Enqueue first; only a successful enqueue earns seen+push.
+    if (bmdIsUpdate)
+      await pendingAckByEvent(eventId).catch(() => 0);
     const enqueued = await pendingStore({ alertId, eventId,
       key: "bmd_cap", keys: ["bmd_cap"], place: v.place || "",
       placeId: v.placeId || "",
       title, body, sev: v.sev, createdAt: now, lastPushAt: now,
       hazard: meta.hazard,
+      action: bmdIsUpdate ? "update" : "",
       expiresAt: v.expires }) // never outlive the CAP warning
       .catch(() => false);
     if (!enqueued) { await retryLater(); continue; }
@@ -5113,9 +5520,11 @@ async function pollBmdCapLocked(env, maxItems) {
     let fcmOk = false;
     if (token) {
       const r = await sendPush(env, token, {
-        title, body,
+        title, body, dataOnly: bmdIsUpdate,
         ttlSec: ttlSecUntil(v.expires, now),
         data: { type: "alert", alertId,
+          action: bmdIsUpdate ? "update" : "",
+          prevAlertId: bmdPrevAlertId,
           ...eventData(eventId, ["bmd_cap"], v.place, v.placeId, meta),
           sev: String(v.sev), title, body, ts: String(now) },
         tag: "bmd_cap",
@@ -5126,6 +5535,11 @@ async function pollBmdCapLocked(env, maxItems) {
       place: v.place, placeId: v.placeId, key: "bmd_cap", sev: v.sev,
       createdAt: now, sentAt: token ? Date.now() : null,
       fcmOk, noToken: !token }).catch(() => {});
+    await activePut("bmd", { eventId, alertId,
+      keys: ["bmd_cap"], sev: v.sev, hazard: meta.hazard,
+      title, body, place: v.place || "",
+      placeId: v.placeId || "", nonNormal: true,
+      expiresAt: v.expires, clear: 0, updatedAt: now });
     alerted++;
   }
   if (rssError) {
@@ -6276,7 +6690,7 @@ async function sendPush(env, token, msg) {
       ttl: ttlSec + "s",
       ...(singleCollapseKey
         ? { collapse_key: singleCollapseKey } : {}) } };
-  if (msg.title) {
+  if (msg.title && !msg.dataOnly) {
     message.notification = { title: displayTitle, body: msg.body };
     message.android.notification = { channel_id: "alerts", sound: "default",
       tag: msg.tag || "instaweather" };
@@ -6311,7 +6725,7 @@ async function sendPush(env, token, msg) {
   // data track (app wakes, sound loop). Notification tag =
   // alertId; app dedupe by alertId/eventId/tray record
   // prevents double buzz whichever track lands first.
-  if (sev >= 2 && msg.title && data.alertId) {
+  if (sev >= 2 && msg.title && data.alertId && !msg.dataOnly) {
     // Separate collapse keys per track: sharing one key (the
     // normal-weather "weather-normal") let FCM's offline queue
     // collapse the notification and data tracks into ONE,

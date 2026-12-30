@@ -1559,6 +1559,55 @@ public class SelfCheck{
         ok(!holOut.containsKey("2027-03-10")
             &&holOut.containsKey("2027-03-11"),
            "holiday deletion removes built-in v4.97");
+        // Step 2 decision: flap guard, update, cancel.
+        Method s2=we.getDeclaredMethod("step2Decision",
+            String[].class,int.class,java.util.Set.class,
+            int.class,int.class);
+        s2.setAccessible(true);
+        java.util.Set<String> danger=new java.util.HashSet<>(
+            java.util.Arrays.asList("thunder"));
+        ok("".equals(s2.invoke(null,new String[]{"thunder"},3,
+            new java.util.HashSet<String>(),0,1)),
+           "step2 one clear check stays");
+        ok("cancel".equals(s2.invoke(null,
+            new String[]{"thunder"},3,
+            new java.util.HashSet<String>(),0,2)),
+           "step2 two clear checks cancel");
+        ok("update".equals(s2.invoke(null,
+            new String[]{"thunder"},3,danger,2,0)),
+           "step2 de-escalation updates");
+        ok("".equals(s2.invoke(null,new String[]{"thunder"},2,
+            danger,2,0)),"step2 same sev stays");
+        ok("".equals(s2.invoke(null,
+            new String[]{"temp_change"},2,
+            new java.util.HashSet<String>(),0,5)),
+           "step2 transient never cancels");
+        Method s2u=we.getDeclaredMethod("step2UnknownBlocks",
+            String[].class,java.util.Set.class,
+            java.util.Set.class);
+        s2u.setAccessible(true);
+        ok((Boolean)s2u.invoke(null,
+            new String[]{"lightning"},
+            new java.util.HashSet<String>(),
+            new java.util.HashSet<String>(
+                java.util.Arrays.asList("lightning"))),
+           "step2 unknown source blocks cancel");
+        ok(!(Boolean)s2u.invoke(null,
+            new String[]{"lightning"},
+            new java.util.HashSet<String>(
+                java.util.Arrays.asList("lightning")),
+            new java.util.HashSet<String>(
+                java.util.Arrays.asList("lightning"))),
+           "step2 known danger not blocked");
+        Method s2s=we.getDeclaredMethod("step2LocalScope",
+            String.class,String.class);
+        s2s.setAccessible(true);
+        ok((Boolean)s2s.invoke(null,"local:fog",""),
+           "step2 local scope local-first");
+        ok(!(Boolean)s2s.invoke(null,"ev-1","dhaka"),
+           "step2 local scope skips dual place");
+        ok(!(Boolean)s2s.invoke(null,"ev-2","route"),
+           "step2 local scope skips route");
         System.out.println(fails==0?"SELFCHECK_OK":"SELFCHECK_FAILED "+fails);
         if(fails>0) System.exit(1);
     }
