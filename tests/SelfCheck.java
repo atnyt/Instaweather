@@ -2144,8 +2144,20 @@ public class SelfCheck{
            "step2 empty taf unknown");
         ok(!(Boolean)tafOk.invoke(null,"[]"),
            "step2 taf no raw unknown");
+        // Validity window built from now (UTC) so the test
+        // never goes stale: from 1h ago to 23h ahead.
+        Calendar tafWinCal=Calendar.getInstance(
+            TimeZone.getTimeZone("UTC"));
+        tafWinCal.add(Calendar.HOUR_OF_DAY,-1);
+        String tafFrom=String.format(Locale.US,"%02d%02d",
+            tafWinCal.get(Calendar.DAY_OF_MONTH),
+            tafWinCal.get(Calendar.HOUR_OF_DAY));
+        tafWinCal.add(Calendar.HOUR_OF_DAY,24);
+        String tafTo=String.format(Locale.US,"%02d%02d",
+            tafWinCal.get(Calendar.DAY_OF_MONTH),
+            tafWinCal.get(Calendar.HOUR_OF_DAY));
         ok((Boolean)tafOk.invoke(null,
-            "[{\"rawTAF\":\"TAF VGHS 301200Z 3012/3112"
+            "[{\"rawTAF\":\"TAF VGHS 010000Z "+tafFrom+"/"+tafTo
             +" 00000KT 9999 FEW020\"}]"),
            "step2 real taf ok");
         // AQI unknown guard + no-slot double buzz.
