@@ -172,6 +172,138 @@ function blendStaleForThunder(ageMin) {
 }
 // v4.19 calibration evaluation window (pure): score a sample
 // only 50-90 min after it was taken; older truth is expired.
+// Temperature accuracy gate (pure, 2027-01-02): a blend-median
+// jump >=3C in one check is NOT proof of a real sudden change
+// (1 Jan: median 22->19 while app/station stayed 21). The jump
+// is rejected and the last accepted value stays canonical
+// unless fresh VGHS METAR confirms the same direction by >=2C
+// (integer station temp; -1/+1 is uncertain = hold, flat or
+// opposite = veto). METAR stale/unavailable: strict WeatherAPI
+// backup only. No clamp/interpolation/artificial smoothing.
+function tempGatePure(o) {
+  const cand = o.candidate, acc = o.accepted, now = o.now;
+  const hold = (reason, by) => ({ action: "hold", alert: false,
+    canonical: acc, reason, verifiedBy: by || "" });
+  if (!Number.isFinite(cand)) return hold("invalid-candidate");
+  if (!Number.isFinite(acc) || !o.acceptedAt ||
+      now - o.acceptedAt > 60 * 60 * 1000 ||
+      (o.members !== undefined && o.members !== o.prevMembers))
+    return { action: "reset", alert: false, canonical: cand,
+      reason: "baseline-reset", verifiedBy: "" };
+  const d = cand - acc;
+  if (Math.abs(d) < 3.0)
+    return { action: "accept", alert: false, canonical: cand,
+      reason: "normal", verifiedBy: "" };
+  const dir = d > 0 ? 1 : -1;
+  const m = o.metar;
+  if (m && Number.isFinite(m.temp) && m.obsMs &&
+      now - m.obsMs <= 90 * 60 * 1000 && now - m.obsMs >= -5 * 60 * 1000 &&
+      Number.isFinite(m.prevTemp) && m.prevObsMs &&
+      m.obsMs - m.prevObsMs >= 15 * 60 * 1000 &&
+      m.obsMs - m.prevObsMs <= 105 * 60 * 1000) {
+    const md = (m.temp - m.prevTemp) * dir;
+    if (md >= 2) return { action: "accept", alert: true,
+      canonical: cand, reason: "metar-confirm",
+      verifiedBy: "metar" };
+    if (md >= 1) return hold("metar-uncertain", "metar");
+    return hold("metar-veto", "metar");
+  }
+  const w = o.weatherapi;
+  if (w && Number.isFinite(w.temp) && Number.isFinite(w.prevTemp) &&
+      w.at && now - w.at <= 30 * 60 * 1000 &&
+      now - w.at >= -5 * 60 * 1000 &&
+      w.prevAt && now - w.prevAt >= 45 * 60 * 1000 &&
+      now - w.prevAt <= 90 * 60 * 1000 && w.at > w.prevAt &&
+      (w.temp - w.prevTemp) * dir >= 2.5 &&
+      Math.abs(w.temp - cand) <= 2)
+    return { action: "accept", alert: true, canonical: cand,
+      reason: "weatherapi-confirm",
+      verifiedBy: "weatherapi_fallback" };
+  return hold("unverified-jump");
+}
+// Hold neighbours (pure): while a jump is held/vetoed the
+// candidate feels must not cross heat thresholds and the
+// forecast swing must not be measured from the held temp
+// against a candidate forecast. Held feels = prev feels.
+function tempGateHeldFeels(action, feels, prevFeels) {
+  return action === "hold" && Number.isFinite(prevFeels)
+    ? prevFeels : feels;
+}
+function tempGateSwingOk(action) { return action !== "hold"; }
+// Secondary baseline keep (pure): a light place check must
+// never clobber gate state a primary check wrote at the
+// same locKey (waHist/METAR pair). Identity: preserved on
+// hold/accept; a reset adopts "main" (this check's source)
+// so the next secondary check can gate normally instead
+// of resetting forever.
+function secondaryBaselineKeep(prevRaw, action) {
+  const p = prevRaw || {};
+  return {
+    blendMembers: action === "reset" ? "main"
+      : (p.blendMembers || "main"),
+    waHist: p.waHist, waTemp: p.waTemp, waTempAt: p.waTempAt,
+    metarTemp: p.metarTemp, metarObsMs: p.metarObsMs };
+}
+// WeatherAPI baseline history (pure): entries {temp, at} kept
+// ~2h; the confirm baseline must be 45-90 min old, never a
+// stale value of unknown age. Refreshed regularly through the
+// tiered/quota path so a baseline exists before any trigger.
+function waHistAdd(hist, temp, at, now) {
+  const out = (Array.isArray(hist) ? hist : []).filter(e =>
+    e && Number.isFinite(e.temp) && e.at &&
+    now - e.at <= 120 * 60 * 1000 && e.at <= now + 5 * 60 * 1000);
+  if (Number.isFinite(temp) && at &&
+      (!out.length || at > out[out.length - 1].at + 5 * 60 * 1000))
+    out.push({ temp, at });
+  return out.slice(-16);
+}
+function waBaselinePick(hist, now) {
+  let best = null;
+  for (const e of (Array.isArray(hist) ? hist : [])) {
+    if (!e || !Number.isFinite(e.temp) || !e.at) continue;
+    const age = now - e.at;
+    if (age >= 45 * 60 * 1000 && age <= 90 * 60 * 1000 &&
+        (!best || e.at > best.at)) best = e;
+  }
+  return best;
+}
+// METAR pair rows (pure): VGHS only, never a nearer/newer
+// other station; latest + previous 15-105 min earlier.
+function metarPairPick(rows, lat, lon) {
+  const vg = (Array.isArray(rows) ? rows : []).filter(o =>
+    o && o.icaoId === "VGHS" && validLatLon(o.lat, o.lon) &&
+    Number.isFinite(o.temp) && o.obsTime &&
+    distKm(lat, lon, o.lat, o.lon) <= 90)
+    .sort((a, b) => b.obsTime - a.obsTime);
+  if (!vg.length) return null;
+  const latest = vg[0];
+  const prev = vg.find(o =>
+    latest.obsTime - o.obsTime >= 15 * 60 &&
+    latest.obsTime - o.obsTime <= 105 * 60);
+  return { tempC: latest.temp, obsMs: latest.obsTime * 1000,
+    prevTemp: prev ? prev.temp : undefined,
+    prevObsMs: prev ? prev.obsTime * 1000 : undefined };
+}
+// METAR usable for gate (pure): fresh latest AND a prev
+// 15-105 min earlier (pair or stored baseline). A lone or
+// future report must not block the WeatherAPI fallback.
+function metarGateUsable(gm, prevRaw, now) {
+  if (!gm || gm.tempC == null || !gm.obsMs) return false;
+  const age = now - gm.obsMs;
+  if (age > 90 * 60 * 1000 || age < -5 * 60 * 1000) return false;
+  const prevTemp = gm.prevTemp != null ? gm.prevTemp
+    : (prevRaw ? prevRaw.metarTemp : undefined);
+  const prevObsMs = gm.prevObsMs || (prevRaw ? prevRaw.metarObsMs : 0);
+  if (!Number.isFinite(prevTemp) || !prevObsMs) return false;
+  const gap = gm.obsMs - prevObsMs;
+  return gap >= 15 * 60 * 1000 && gap <= 105 * 60 * 1000;
+}
+function dhakaClock(ms) {
+  const d = new Date(ms + 6 * 3600000);
+  let h = d.getUTCHours(); const ap = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return h + ":" + String(d.getUTCMinutes()).padStart(2, "0") + " " + ap;
+}
 function calibrationAgeOk(ageMs) {
   return ageMs >= 50 * 60 * 1000 && ageMs <= 90 * 60 * 1000;
 }
@@ -3780,6 +3912,73 @@ async function runCheck(env, fast) {
     if (!staleBlendThunder && isThunder(code) && !thunderConfirmed(blend.thunderVotes, blend.answered))
       code = (precip >= 0.1 || blend.precip >= 0.1) ? 63 : 3;
   }
+// Temperature accuracy gate: canonical temp for display
+  // body + notification Now is ONE value. A >=3C median jump
+  // is verified same-check (METAR, else strict WeatherAPI)
+  // or rejected; baseline does not advance on hold/veto.
+  const prevRaw = await cacheGet("baseline/" + locKey);
+  let tempGate = { action: "accept", alert: false,
+    canonical: temp, reason: "no-baseline", verifiedBy: "" };
+  let gateMetar = null, gateWa = null, waHistState = null;
+  {
+    const acc = prevRaw && Number.isFinite(prevRaw.temp)
+      ? prevRaw.temp : NaN;
+    const accAt = prevRaw ? (prevRaw.tempAt || prevRaw.at || 0) : 0;
+    // Source identity on every path: blend members, or
+    // "main" when no blend answered. A source change resets
+    // the baseline instead of reading as a temperature jump.
+    const members = blend && blend.members ? blend.members : "main";
+    const prevMembers = prevRaw ? prevRaw.blendMembers || "" : "";
+    const trigger = Number.isFinite(acc) && accAt &&
+      now - accAt <= 60 * 60 * 1000 &&
+      Math.abs(temp - acc) >= 3.0 && members === prevMembers;
+    // WeatherAPI baseline history, refreshed regularly via
+    // the tiered quota path (shared cache with the sky vote,
+    // ledger-counted; hold cannot re-call every check).
+    let waHist = waHistAdd(prevRaw && prevRaw.waHist,
+      NaN, 0, now);
+    if (!waHist.length && prevRaw &&
+        Number.isFinite(prevRaw.waTemp) && prevRaw.waTempAt)
+      waHist = waHistAdd(waHist, prevRaw.waTemp,
+        prevRaw.waTempAt, now);
+    let mFresh = false;
+    if (trigger) {
+      gateMetar = await fetchMetarTempPair(lat, lon).catch(() => null);
+      mFresh = metarGateUsable(gateMetar, prevRaw, now);
+    }
+    const waDue = !waHist.length ||
+      now - waHist[waHist.length - 1].at > 20 * 60 * 1000;
+    if (env.WEATHERAPI_KEY && (waDue || (trigger && !mFresh))) {
+      const wa = await tiered("weatherapi", locKey,
+        (night ? 30 : 10) * 60,
+        () => fetchWeatherApi(env, lat, lon),
+        { quotaName: "weatherapi", reserve: 8 }).catch(() => null);
+      if (wa && wa.tempC != null) {
+        const at = wa.obsMs || 0; // no obs time: never confirm
+        if (trigger && !mFresh) {
+          const pick = waBaselinePick(waHist, now);
+          gateWa = { temp: wa.tempC,
+            prevTemp: pick ? pick.temp : undefined,
+            prevAt: pick ? pick.at : 0, at };
+        }
+        waHist = waHistAdd(waHist, wa.tempC, at, now);
+      }
+    }
+    waHistState = waHist;
+    tempGate = tempGatePure({ candidate: temp, accepted: acc,
+      acceptedAt: accAt, now, members, prevMembers,
+      metar: gateMetar && gateMetar.tempC != null ? {
+        temp: gateMetar.tempC, obsMs: gateMetar.obsMs,
+        prevTemp: gateMetar.prevTemp != null
+          ? gateMetar.prevTemp : prevRaw.metarTemp,
+        prevObsMs: gateMetar.prevObsMs || prevRaw.metarObsMs } : null,
+      weatherapi: gateWa });
+    if (tempGate.action === "hold")
+      sources.tempGate = tempGate.reason;
+    temp = tempGate.canonical;
+    feels = tempGateHeldFeels(tempGate.action, feels,
+      prevRaw ? prevRaw.feels : NaN);
+  }
   // Fast mode has no blend vote: main-only thunder needs real
   // rain proof, else it waits for the next full 5-min check.
   if (fast && isThunder(code) && precip < 0.5)
@@ -3876,7 +4075,6 @@ async function runCheck(env, fast) {
     }
   }
 
-  const prevRaw = await cacheGet("baseline/" + locKey);
   // Stale (or future-dated) baseline is NO baseline for crossing
   // checks: a days-old prev above a threshold used to suppress
   // today's sev3 heat/wind/aqi crossing forever. prevRaw is kept
@@ -3957,14 +4155,15 @@ async function runCheck(env, fast) {
   if (code === 65 || code === 82)
     alerts.push({ key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." });
 
-  if (recent && Math.abs(temp - prev.temp) >= 3.0) {
+  if (tempGate.alert && prev) {
     const dir = temp > prev.temp ? "risen" : "dropped";
     alerts.push({ key: "temp_change", sev: 2,
-      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C.` });
-  } else if (Math.abs(tempIn3h - temp) >= 6.0) {
+      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C at ${dhakaClock(prev.tempAt || prev.at)}.` });
+  } else if (tempGateSwingOk(tempGate.action) &&
+      Math.abs(tempIn3h - temp) >= 6.0) {
     const dir = tempIn3h > temp ? "rise" : "drop";
     alerts.push({ key: "temp_swing", sev: 1,
-      text: `Temperature will suddenly ${dir} in the next 3 hours. Now ${Math.round(temp)}°C, later about ${Math.round(tempIn3h)}°C.` });
+      text: `Temperature will suddenly ${dir}. Now ${Math.round(temp)}°C, expected ${Math.round(tempIn3h)}°C by ${dhakaClock(now + 3 * 3600 * 1000)}.` });
   }
 
   if (feels >= 40 && (!hasPrev || prev.feels < 40))
@@ -4228,6 +4427,21 @@ async function runCheck(env, fast) {
   if (delivered && keptPending) {
     endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, gustNext, at: now,
+      tempAt: tempGate.action === "hold" && prevRaw
+        ? (prevRaw.tempAt || prevRaw.at || now) : now,
+      blendMembers: blend && blend.members ? blend.members
+        : "main",
+      metarTemp: gateMetar && gateMetar.tempC != null
+        ? gateMetar.tempC
+        : (prevRaw ? prevRaw.metarTemp : undefined),
+      metarObsMs: gateMetar && gateMetar.tempC != null
+        ? gateMetar.obsMs
+        : (prevRaw ? prevRaw.metarObsMs : undefined),
+      waHist: waHistState || undefined,
+      waTemp: waHistState && waHistState.length
+        ? waHistState[waHistState.length - 1].temp : undefined,
+      waTempAt: waHistState && waHistState.length
+        ? waHistState[waHistState.length - 1].at : undefined,
       // Unknown AQI keeps the OLD value+timestamp (never
       // refreshed): prevAqi above ages it out in 45 min.
       aqi: aqiKnown ? aqiVal
@@ -4373,6 +4587,34 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     now - prevRaw.at >= -5 * 60 * 1000;
   const prev = recent ? prevRaw : null; // stale = absent, as primary
   const hasPrev = !!prev;
+  // Temperature accuracy gate (as primary; no WeatherAPI
+  // here by quota design, METAR pair only on trigger).
+  let tempGate = { action: "accept", alert: false,
+    canonical: temp, reason: "no-baseline", verifiedBy: "" };
+  {
+    const acc = prevRaw && Number.isFinite(prevRaw.temp)
+      ? prevRaw.temp : NaN;
+    const accAt = prevRaw ? (prevRaw.tempAt || prevRaw.at || 0) : 0;
+    // Source identity (as primary): this check is main-only,
+    // so a blend baseline must reset, never gate/alert
+    // against a main candidate. Without members/prevMembers
+    // tempGatePure cannot see the source change.
+    const prevMembers = prevRaw ? prevRaw.blendMembers || "" : "";
+    let gm = null;
+    if (Number.isFinite(acc) && accAt &&
+        now - accAt <= 60 * 60 * 1000 &&
+        Math.abs(temp - acc) >= 3.0 && prevMembers === "main")
+      gm = await fetchMetarTempPair(p.lat, p.lon).catch(() => null);
+    tempGate = tempGatePure({ candidate: temp, accepted: acc,
+      acceptedAt: accAt, now, members: "main", prevMembers,
+      metar: gm && gm.tempC != null ? { temp: gm.tempC,
+        obsMs: gm.obsMs, prevTemp: gm.prevTemp,
+        prevObsMs: gm.prevObsMs } : null,
+      weatherapi: null });
+    temp = tempGate.canonical;
+    feels = tempGateHeldFeels(tempGate.action, feels,
+      prevRaw ? prevRaw.feels : NaN);
+  }
   const wasRaining = hasPrev &&
     (isRainCode(prev.code) || prev.precip >= 0.1);
   const nowRaining = isRainCode(code) || precip >= 0.1;
@@ -4394,14 +4636,15 @@ async function lightPlaceCheck(env, p, token, now, sources) {
     alerts.push({ key: "rain_stop", sev: 1, text: `Rain has stopped. Sky now: ${condition(code)}.` });
   if (code === 65 || code === 82)
     alerts.push({ key: "heavy_rain", sev: 3, text: "Heavy rain falling. Roads may flood, move carefully." });
-  if (recent && Math.abs(temp - prev.temp) >= 3.0) {
+  if (tempGate.alert && prev) {
     const dir = temp > prev.temp ? "risen" : "dropped";
     alerts.push({ key: "temp_change", sev: 2,
-      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C.` });
-  } else if (Math.abs(agg.tempIn3h - temp) >= 6.0) {
+      text: `Temperature suddenly ${dir}. Now ${Math.round(temp)}°C, was ${Math.round(prev.temp)}°C at ${dhakaClock(prev.tempAt || prev.at)}.` });
+  } else if (tempGateSwingOk(tempGate.action) &&
+      Math.abs(agg.tempIn3h - temp) >= 6.0) {
     const dir = agg.tempIn3h > temp ? "rise" : "drop";
     alerts.push({ key: "temp_swing", sev: 1,
-      text: `Temperature will suddenly ${dir} in the next 3 hours. Now ${Math.round(temp)}°C, later about ${Math.round(agg.tempIn3h)}°C.` });
+      text: `Temperature will suddenly ${dir}. Now ${Math.round(temp)}°C, expected ${Math.round(agg.tempIn3h)}°C by ${dhakaClock(now + 3 * 3600 * 1000)}.` });
   }
   if (feels >= 40 && (!hasPrev || prev.feels < 40))
     alerts.push({ key: "heat", sev: 3, text: `Extreme heat. Feels like ${Math.round(feels)}°C. Drink water, avoid the sun.` });
@@ -4552,6 +4795,9 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   if (delivered && keptPending) {
     const writes = [["baseline/" + loc, {
       temp, feels, code, precip, gustNext, at: now,
+      tempAt: tempGate.action === "hold" && prevRaw
+        ? (prevRaw.tempAt || prevRaw.at || now) : now,
+      ...secondaryBaselineKeep(prevRaw, tempGate.action),
       aqi: aqiKnown ? aqiVal
         : (prevRaw && Number.isFinite(prevRaw.aqi)
             ? prevRaw.aqi : -1),
@@ -4890,12 +5136,18 @@ async function fetchBlend(lat, lon, models) {
         "&models=" + m + "&timezone=Asia%2FDhaka";
       const cur = (await fetchJson(u)).current;
       if (!cur || cur.temperature_2m == null) return null;
-      return { temp: cur.temperature_2m, code: cur.weather_code ?? -1,
+      return { model: m, temp: cur.temperature_2m, code: cur.weather_code ?? -1,
         precip: cur.precipitation || 0, gust: cur.wind_gusts_10m || 0,
         cloud: cur.cloud_cover ?? -1 };
     } catch { return null; }
   }));
-  const ok = results.filter(Boolean);
+  const okAll = results.filter(Boolean);
+  if (okAll.length < 2) return null;
+  // Outlier rejection: a model >4C from the median never
+  // moves the canonical temperature.
+  const allT = okAll.map(x => x.temp).sort((a, b) => a - b);
+  const med0 = allT[Math.floor(allT.length / 2)];
+  const ok = okAll.filter(x => Math.abs(x.temp - med0) <= 4);
   if (ok.length < 2) return null;
   const temps = ok.map(x => x.temp).sort((a, b) => a - b);
   const precs = ok.map(x => x.precip).sort((a, b) => a - b);
@@ -4920,6 +5172,7 @@ async function fetchBlend(lat, lon, models) {
     cloudyVotes, clearVotes) / ok.length);
   return { temp: medT, codeVote, precip: precs[Math.floor(precs.length / 2)],
     gust: gusts[Math.floor(gusts.length / 2)], answered: ok.length,
+    members: ok.map(x => x.model).sort().join(","),
     cloudMean, cloudyVotes, thunderVotes, rainVotes, agreement };
 }
 
@@ -4956,6 +5209,7 @@ async function fetchMetar(lat, lon) {
     const fog = (bestO.wxString || "").includes("FG") &&
       (bestO.visib ?? 99) < 0.62 && best < 40;
     return { sky, fog: fog ? 1 : 0,
+      tempC: Number.isFinite(bestO.temp) ? bestO.temp : null,
       visM: bestO.visib != null ? bestO.visib * 1609.34 : -1,
       obsMs: (bestO.obsTime || 0) * 1000 };
   } catch (e) {
@@ -4969,7 +5223,7 @@ async function fetchMetar(lat, lon) {
     const obsMs = tafDayHourMs(+tok[ti].slice(0, 2), +tok[ti].slice(2, 4), Date.now()) +
       (+tok[ti].slice(4, 6)) * 60000;
     if (Date.now() - obsMs > 90 * 60 * 1000) throw new Error("metar stale");
-    let sky = -1, visM = -1, fg = false;
+    let sky = -1, visM = -1, fg = false, tempC = null;
     for (const t of tok.slice(ti + 1)) {
       if (/^(CLR|SKC|NSC)$/.test(t)) sky = Math.max(sky, 0);
       else if (/^FEW[0-9]/.test(t)) sky = Math.max(sky, 1);
@@ -4977,13 +5231,27 @@ async function fetchMetar(lat, lon) {
       else if (/^(BKN|OVC)[0-9]/.test(t)) sky = Math.max(sky, 3);
       else if (/^[0-9]{4}$/.test(t)) visM = parseInt(t, 10);
       else if (t === "FG" || t === "+FG") fg = true;
+      else if (/^(M?[0-9]{2})\/(M?[0-9]{2})$/.test(t) && tempC == null)
+        tempC = (t.startsWith("M") ? -1 : 1) *
+          parseInt(t.replace("M", "").split("/")[0], 10);
     }
     const fog = fg && visM >= 0 && visM < 1000 &&
       distKm(lat, lon, VGHS_LAT, VGHS_LON) < 40;
-    return { sky, fog: fog ? 1 : 0, visM, via: "noaa", obsMs };
+    return { sky, fog: fog ? 1 : 0, visM, tempC, via: "noaa", obsMs };
   }
 }
 
+// METAR temp pair for the accuracy gate: latest observation
+// plus the previous one 15-105 min earlier, same station,
+// observation timestamps (never fetch time). Trigger-only.
+async function fetchMetarTempPair(lat, lon) {
+  const bbox = [lat - 0.9, lon - 0.9, lat + 0.9, lon + 0.9]
+    .map(x => x.toFixed(2)).join(",");
+  const arr = await fetchJson(
+    "https://aviationweather.gov/api/data/metar?bbox=" + bbox +
+    "&format=json&hours=3");
+  return metarPairPick(arr, lat, lon);
+}
 async function fetchTaf() {
   try {
     const d = await fetchJson("https://aviationweather.gov/api/data/taf?ids=VGHS&format=json");
@@ -5142,7 +5410,8 @@ async function fetchWeatherApi(env, lat, lon) {
   const cur = (await fetchJson(u)).current;
   if (!cur) throw new Error("weatherapi nodata");
   const visM = cur.vis_km != null ? cur.vis_km * 1000 : -1;
-  return { sky: cur.cloud != null ? cloudCode(0, cur.cloud) : -1, visM,
+  return { tempC: Number.isFinite(cur.temp_c) ? cur.temp_c : null,
+    sky: cur.cloud != null ? cloudCode(0, cur.cloud) : -1, visM,
     fog: visM >= 0 && visM < 1000 ? 1 : 0,
     obsMs: cur.last_updated_epoch ? cur.last_updated_epoch * 1000 : 0 };
 }
@@ -7942,7 +8211,10 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   controlFailBackoffMs, dhakaDayKey, cleanTombstones,
   step2Decision, step2AqiKnown, step2LightningKnown,
   pendingRowLive, supersededNormal, pendingEvictIds,
+  waHistAdd, waBaselinePick, metarPairPick,
   step2UnknownBlocks, step2TierKnown, step2UpdateAlertId,
   step2PrevAqi, step2FogVisKnown, step2TafKnown,
   activeKeepEpisodes, bmdQueueOrder, repushStage,
-  step2OrphanPlan, bmdCapDeadStatus };
+  step2OrphanPlan, bmdCapDeadStatus, tempGatePure, dhakaClock,
+  tempGateHeldFeels, tempGateSwingOk, secondaryBaselineKeep,
+  metarGateUsable };

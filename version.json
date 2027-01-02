@@ -1,1 +1,1 @@
-{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v5.19: Step 3 copy polish, quiet sev1 info, Calendar never silent.","versionCode":239,"versionName":"5.19"}
+{"apkUrl":"https://raw.githubusercontent.com/atnyt/Instaweather/main/releases/instaweather.apk.b64","notes":"v5.25: Temperature gate review fixes (duplicate keys, blend outlier, METAR order, baseline save, WeatherAPI fallback).","versionCode":245,"versionName":"5.25"}

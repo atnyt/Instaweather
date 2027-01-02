@@ -4914,6 +4914,7 @@ public class WeatherEngine {
     }
     // Multi-model blend: ECMWF + GFS + ICON + JMA current values in
     // parallel. Median temperature, severe code only on 2-model agreement.
+    static volatile String blendMembers=""; // model identity of last blend
     static double[] modelBlend(final Context ctx,final double lat,final double lon){
         final String[] models={"ecmwf_ifs","gfs_seamless","icon_seamless","jma_seamless","ukmo_seamless","meteofrance_seamless","gem_seamless","cma_grapes_global","ecmwf_aifs025"};
         final double[][] vals=new double[models.length][5]; // temp,code,precip,gust,cloud
@@ -4966,10 +4967,22 @@ public class WeatherEngine {
         try{ for(int i=0;i<models.length;i++) if(ok[i]&&!th[i].isAlive())
             ShadowProof.pending(ctx,lat,lon,"om_"+models[i],"rain",0,false);
         }catch(Throwable ignored){}
-        if(n<2) return null;
+        if(n<2){ blendMembers=""; return null; }
         Collections.sort(temps); Collections.sort(precs); Collections.sort(gusts);
-        double medT=temps.get(temps.size()/2);
-        if(temps.get(temps.size()-1)-temps.get(0)>7) medT=Double.NaN; // models disagree: keep main
+        // Outlier rejection: a model >4C from the median never
+        // moves the canonical temperature, and is not a blend
+        // member (server parity: members = filtered models).
+        double med0=temps.get(temps.size()/2);
+        List<Double> inT=new ArrayList<>();
+        for(double t:temps) if(Math.abs(t-med0)<=4) inT.add(t);
+        if(inT.size()<2){ blendMembers=""; return null; }
+        StringBuilder mb=new StringBuilder();
+        for(int i=0;i<models.length;i++) if(ok[i]&&!th[i].isAlive()
+                &&Math.abs(vals[i][0]-med0)<=4){
+            if(mb.length()>0) mb.append(","); mb.append(models[i]); }
+        blendMembers=mb.toString();
+        double medT=inT.get(inT.size()/2);
+        if(inT.get(inT.size()-1)-inT.get(0)>7) medT=Double.NaN; // inliers disagree: keep main
         double codeVote=thunderVote(thunderVotes,n)?95:heavyVotes>=2?65:rainVotes>=3?63:-1;
         // Trimmed mean: drop lowest+highest cloud outlier (one model
         // saying 0% or 100% alone must not flip the sky status).
@@ -4983,6 +4996,72 @@ public class WeatherEngine {
         return new double[]{medT,codeVote,precs.get(precs.size()/2),gusts.get(gusts.size()/2),n,cloudMean,cloudyVotes,thunderVotes};
     }
 
+    // Temperature accuracy gate (pure, mirrors server): a
+    // >=3C blend-median jump is rejected (last accepted stays
+    // canonical) unless fresh METAR confirms same direction
+    // >=2C; 1C uncertain hold, flat/opposite veto. Returns
+    // {canonical, alert 1/0, hold 1/0}. No clamp/smoothing.
+    static double[] tempGatePure(double cand,double acc,long accAt,
+            long now,double mTemp,long mObs,double mPrev,long mPrevObs){
+        if(Double.isNaN(cand)) return new double[]{acc,0,1};
+        if(Double.isNaN(acc)||accAt<=0||now-accAt>60*60*1000L)
+            return new double[]{cand,0,0};
+        double d=cand-acc;
+        if(Math.abs(d)<3.0) return new double[]{cand,0,0};
+        double dir=d>0?1:-1;
+        if(!Double.isNaN(mTemp)&&mObs>0&&now-mObs<=90*60*1000L
+                &&now-mObs>=-5*60*1000L&&!Double.isNaN(mPrev)
+                &&mPrevObs>0&&mObs-mPrevObs>=15*60*1000L
+                &&mObs-mPrevObs<=105*60*1000L){
+            double md=(mTemp-mPrev)*dir;
+            if(md>=2) return new double[]{cand,1,0};
+            return new double[]{acc,0,1};
+        }
+        return new double[]{acc,0,1};
+    }
+    // METAR temp pair (latest + previous, VGHS only,
+    // observation times). Trigger-only. {temp,obs,prev,prevObs}
+    static double[] metarTempPair(final double lat,final double lon){
+        final double[] out={Double.NaN,0,Double.NaN,0};
+        Thread t=new Thread(new Runnable(){public void run(){
+            try{
+                String url="https://aviationweather.gov/api/data/metar?bbox="
+                    +String.format(Locale.ENGLISH,"%.2f,%.2f,%.2f,%.2f",
+                        lat-0.9,lon-0.9,lat+0.9,lon+0.9)
+                    +"&format=json&hours=3";
+                JSONArray arr=new JSONArray(httpGet(url));
+                JSONObject bestO=null; double best=1e9; long bestObs=0;
+                for(int i=0;i<arr.length();i++){
+                    JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                    double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
+                    if(!validLatLon(la,lo)||o.isNull("temp")
+                        ||!"VGHS".equals(o.optString("icaoId",""))) continue; // VGHS only, never nearest other station
+                    float[] dd=new float[1];
+                    android.location.Location.distanceBetween(lat,lon,la,lo,dd);
+                    long obs=o.optLong("obsTime",0);
+                    // Latest observation wins (all VGHS rows share
+                    // lat/lon, distance cannot order them).
+                    if(dd[0]<=90000&&obs>bestObs){ best=dd[0]; bestO=o; bestObs=obs; }
+                }
+                if(bestO==null||best>90000||bestObs<=0) return;
+                out[0]=bestO.optDouble("temp",Double.NaN);
+                out[1]=bestO.optLong("obsTime",0)*1000L;
+                String id=bestO.optString("icaoId","");
+                for(int i=0;i<arr.length();i++){
+                    JSONObject o=arr.optJSONObject(i); if(o==null) continue;
+                    if(!id.equals(o.optString("icaoId",""))||o.isNull("temp")) continue;
+                    long obs=o.optLong("obsTime",0)*1000L;
+                    long gap=(long)out[1]-obs;
+                    if(gap>=15*60*1000L&&gap<=105*60*1000L
+                            &&(out[3]==0||obs>out[3])){
+                        out[2]=o.optDouble("temp",Double.NaN); out[3]=obs;
+                    }
+                }
+            }catch(Exception e){}
+        }}); t.start();
+        try{ t.join(4000); }catch(Exception e){}
+        return t.isAlive()?new double[]{Double.NaN,0,Double.NaN,0}:out;
+    }
     // Real station observation (METAR, aviationweather.gov, no key):
     // nearest airport within 90 km, obs under 90 min old. Returns
     // {skyCode 0-3 or -1, fog 1/0}. This is measured sky, not a model,
@@ -5766,6 +5845,35 @@ public class WeatherEngine {
                     }
                 }
             }
+            // Temperature accuracy gate: one canonical temp
+            // for display + notification Now.
+            boolean tempGateAlert=false; boolean tempGateHold=false;
+            String tempGateMembers="main";
+            {
+                double accT=pr.contains("lastTemp")
+                    ?pr.getFloat("lastTemp",0):Double.NaN;
+                long accAt=pr.getLong("lastTempAt",pr.getLong("lastCheck",0));
+                String members=blend!=null&&!Double.isNaN(blend[0])
+                    &&blendMembers.length()>0?blendMembers:"main";
+                String prevMembers=pr.getString("lastBlendMembers","");
+                if(prevMembers.length()>0&&!members.equals(prevMembers))
+                    accAt=0; // source identity changed: reset
+                double[] mp={Double.NaN,0,Double.NaN,0};
+                if(!Double.isNaN(accT)&&accAt>0
+                        &&System.currentTimeMillis()-accAt<=60*60*1000L
+                        &&Math.abs(temp-accT)>=3.0)
+                    mp=metarTempPair(fLat,fLon);
+                double[] g=tempGatePure(temp,accT,accAt,
+                    System.currentTimeMillis(),mp[0],(long)mp[1],mp[2],(long)mp[3]);
+                temp=g[0]; tempGateAlert=g[1]==1; tempGateHold=g[2]==1;
+                // Hold neighbours: candidate feels must not
+                // cross heat thresholds while temp is held.
+                if(tempGateHold&&pr.contains("lastFeels"))
+                    feels=pr.getFloat("lastFeels",(float)feels);
+                // Saved only with the final baseline below: a
+                // "moved" return must not overwrite identity.
+                tempGateMembers=members;
+            }
             // Main-model-only thunderstorm against a clear blend
             // field is not emergency proof (see thunderConfirmed).
             if(isThunder(code)&&blend!=null&&blend.length>7
@@ -6037,12 +6145,16 @@ public class WeatherEngine {
             }
             if(code==65||code==82) alerts.add(new Alert("heavy_rain",3,"Heavy rain falling. Roads may flood, move carefully."));
 
-            if(recent && Math.abs(temp-lastTemp)>=3.0){
+            if(tempGateAlert){
                 String dir=temp>lastTemp?"risen":"dropped";
-                alerts.add(new Alert("temp_change",2,"Temperature suddenly "+dir+". Now "+Math.round(temp)+"°C, was "+Math.round(lastTemp)+"°C."));
-            } else if(Math.abs(tempIn3h-temp)>=6.0){
+                java.text.SimpleDateFormat tf=new java.text.SimpleDateFormat("h:mm a",Locale.ENGLISH);
+                tf.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Dhaka"));
+                alerts.add(new Alert("temp_change",2,"Temperature suddenly "+dir+". Now "+Math.round(temp)+"°C, was "+Math.round(lastTemp)+"°C at "+tf.format(new java.util.Date(pr.getLong("lastTempAt",lastCheck)))+"."));
+            } else if(!tempGateHold&&Math.abs(tempIn3h-temp)>=6.0){
                 String dir=tempIn3h>temp?"rise":"drop";
-                alerts.add(new Alert("temp_swing",1,"Temperature will suddenly "+dir+" in the next 3 hours. Now "+Math.round(temp)+"°C, later about "+Math.round(tempIn3h)+"°C."));
+                java.text.SimpleDateFormat tf=new java.text.SimpleDateFormat("h:mm a",Locale.ENGLISH);
+                tf.setTimeZone(java.util.TimeZone.getTimeZone("Asia/Dhaka"));
+                alerts.add(new Alert("temp_swing",1,"Temperature will suddenly "+dir+". Now "+Math.round(temp)+"°C, expected "+Math.round(tempIn3h)+"°C by "+tf.format(new java.util.Date(System.currentTimeMillis()+3*3600*1000L))+"."));
             }
             if(feels>=40 && (!hasPrev||pr.getFloat("lastFeels",0)<40)) alerts.add(new Alert("heat",3,"Extreme heat. Feels like "+Math.round(feels)+"°C. Drink water, avoid the sun."));
             else if(feels>=38 && (!hasPrev||pr.getFloat("lastFeels",0)<38)) alerts.add(new Alert("heat",2,"Heat suddenly increased. Feels like "+Math.round(feels)+"°C."));
@@ -6391,6 +6503,10 @@ public class WeatherEngine {
                     return "moved";
                 SharedPreferences.Editor ed=pr.edit();
                 ed.putFloat("lastTemp",(float)temp).putFloat("lastFeels",(float)feels)
+                  .putString("lastBlendMembers",tempGateMembers)
+                  .putBoolean("tempGateHold",tempGateHold)
+                  .putLong("lastTempAt",tempGateHold
+                      ?pr.getLong("lastTempAt",pr.getLong("lastCheck",now)):now)
                   .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
                   .putInt("lastAqi",aqi).putLong("lastAqiAt",aqiAt).putFloat("lastPm25",(float)pm25)
                   .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
