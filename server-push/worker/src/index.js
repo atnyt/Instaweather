@@ -242,6 +242,28 @@ function secondaryBaselineKeep(prevRaw, action) {
     blendMembers: action === "reset" ? "main"
       : (p.blendMembers || "main"),
     waHist: p.waHist, waTemp: p.waTemp, waTempAt: p.waTempAt,
+    // Legacy primary baseline (code 45, no fog fields):
+    // seed the episode + guard from its write time, or a
+    // secondary rewrite would erase both and the return to
+    // primary could re-alert the same fog episode. Seed
+    // ONLY when fogState is absent (legacy) or already
+    // confirmed (3): a likely (2) episode has never
+    // alerted, and seeding its guard here would suppress
+    // its first confirmed alert forever.
+    fogState: p.fogState != null ? p.fogState
+      : (p.code === 45 || p.code === 48) ? 3 : undefined,
+    fogAlertAt: p.fogAlertAt != null ? p.fogAlertAt
+      : (p.code === 45 || p.code === 48) &&
+        (p.fogState == null || p.fogState === 3)
+        ? p.at : undefined,
+    // Fog recency must survive a secondary rewrite: the
+    // light check refreshes baseline at=now without
+    // evaluating fog, which defeated the long-gap store-2
+    // path on return to primary.
+    fogBaselineAt: p.fogBaselineAt > 0
+      ? p.fogBaselineAt
+      : (p.fogState != null || p.code === 45 || p.code === 48)
+        ? p.at : undefined,
     metarTemp: p.metarTemp, metarObsMs: p.metarObsMs };
 }
 // WeatherAPI baseline history (pure): entries {temp, at} kept
@@ -273,16 +295,30 @@ function metarPairPick(rows, lat, lon) {
   const vg = (Array.isArray(rows) ? rows : []).filter(o =>
     o && o.icaoId === "VGHS" && validLatLon(o.lat, o.lon) &&
     Number.isFinite(o.temp) && o.obsTime &&
-    distKm(lat, lon, o.lat, o.lon) <= 90)
-    .sort((a, b) => b.obsTime - a.obsTime);
+    distKm(lat, lon, o.lat, o.lon) <= 90);
   if (!vg.length) return null;
-  const latest = vg[0];
-  const prev = vg.find(o =>
-    latest.obsTime - o.obsTime >= 15 * 60 &&
-    latest.obsTime - o.obsTime <= 105 * 60);
-  return { tempC: latest.temp, obsMs: latest.obsTime * 1000,
-    prevTemp: prev ? prev.temp : undefined,
-    prevObsMs: prev ? prev.obsTime * 1000 : undefined };
+  // Equal-obsTime duplicates: conflicting temps are
+  // unknown (null), never JSON-order first-wins -- the
+  // gate must not confirm/veto on row order. App parity.
+  const byObs = new Map();
+  for (const o of vg) {
+    const cur = byObs.get(o.obsTime);
+    if (!cur) byObs.set(o.obsTime, { temp: o.temp,
+      conflict: false });
+    else if (cur.temp !== o.temp) cur.conflict = true;
+  }
+  const times = [...byObs.keys()].sort((a, b) => b - a);
+  const latestT = times[0], latest = byObs.get(latestT);
+  const prevT = times.find(t =>
+    latestT - t >= 15 * 60 && latestT - t <= 105 * 60);
+  const prev = prevT != null ? byObs.get(prevT) : null;
+  return { tempC: latest.conflict ? null : latest.temp,
+    obsMs: latestT * 1000,
+    prevTemp: prev && !prev.conflict ? prev.temp : undefined,
+    // Conflicted prev is unknown as a PAIR: returning its
+    // time alone let the caller pair it with a stored
+    // temp from another observation (mixing).
+    prevObsMs: prev && !prev.conflict ? prevT * 1000 : undefined };
 }
 // METAR usable for gate (pure): fresh latest AND a prev
 // 15-105 min earlier (pair or stored baseline). A lone or
@@ -291,9 +327,12 @@ function metarGateUsable(gm, prevRaw, now) {
   if (!gm || gm.tempC == null || !gm.obsMs) return false;
   const age = now - gm.obsMs;
   if (age > 90 * 60 * 1000 || age < -5 * 60 * 1000) return false;
+  // Temp+time must come from the SAME observation:
+  // gm pair together, else stored pair together.
   const prevTemp = gm.prevTemp != null ? gm.prevTemp
     : (prevRaw ? prevRaw.metarTemp : undefined);
-  const prevObsMs = gm.prevObsMs || (prevRaw ? prevRaw.metarObsMs : 0);
+  const prevObsMs = gm.prevTemp != null ? gm.prevObsMs
+    : (prevRaw ? prevRaw.metarObsMs : 0);
   if (!Number.isFinite(prevTemp) || !prevObsMs) return false;
   const gap = gm.obsMs - prevObsMs;
   return gap >= 15 * 60 * 1000 && gap <= 105 * 60 * 1000;
@@ -3993,36 +4032,56 @@ async function runCheck(env, fast) {
   // Tier 2 (15 min): measured sky/fog votes. Only matter for sky codes
   // (app does the same), plus TAF dense-fog forecast.
   let fogNow = false, fogTaf = false, fogKnown = fogCode;
+  let fogState = 0, fogScore = 0, fogEvaluated = false;
   if (code <= 3) {
+    fogEvaluated = true;
     let [metar, extra] = await Promise.all([
-      tiered("metar", locKey, (night ? 60 : 15) * 60, () => fetchMetar(lat, lon)).catch(() => null),
+      // Night TTL 60 but force a refetch at 30: a cached
+      // row's observation ages past fogSkyPure's weight
+      // window while the tier still reads fresh (S1).
+      tiered("metar", locKey, (night ? 60 : 15) * 60,
+        () => fetchMetar(lat, lon),
+        { forceAgeMs: night ? 30 * 60 * 1000 : 0 })
+        .catch(() => null),
       extraSkyVote(env, lat, lon, locKey, sources, night).catch(() => null),
     ]);
     if (metar && metar.obsMs && now - metar.obsMs > 90 * 60 * 1000) {
       metar = null; sources.metar = "degraded:obs-stale";
     } else sources.metar = tierSourceStatus("metar", metar);
-    // Fog is a now-condition: a METAR observation older than
-    // 60 min may still vote sky, but never dense fog.
-    const metarFog = !!(metar && metar.fog && metar.obsMs &&
-      now - metar.obsMs <= 60 * 60 * 1000);
-    if (metar && metar.fog && !metarFog)
-      sources.metarFogStale = true;
-    // Stale-served METAR must not vote sky either.
+    // Stale-served METAR must not vote either (obs age in
+    // fogSkyPure also gates a kept row).
     if (metar && tierStatus.metar !== "ok" &&
         (tierAgeMin.metar == null || tierAgeMin.metar > 30)) {
       metar = null; sources.metar = "degraded:sky-stale";
     }
-    // Fog-clear evidence: a fresh METAR observation or a
-    // fresh measured-visibility vote. Both dead = fog
-    // unknown, never "fog gone" (wrong fog cancel).
-    if ((metar && metar.visM >= 0 && metar.obsMs &&
-        now - metar.obsMs <= 60 * 60 * 1000) ||
-        (extra && extra.fogKnown)) fogKnown = true;
-    if (metarFog || (extra && extra.fog)) { code = 45; fogNow = true; fogKnown = true; }
-    else {
-      if (metar && metar.sky >= 2 && metar.sky > code) code = metar.sky;
-      if (extra && extra.sky > code) code = extra.sky;
-    }
+    // Weighted evidence (fogSkyPure): a far station, stale
+    // votes or model fog alone can no longer raise local
+    // fog; cloudy pct moves both ways with hysteresis.
+    const evidence = [metar,
+      ...(extra && extra.evidence ? extra.evidence : [])]
+      .filter(Boolean);
+    const local = { spread: main.spread, rh: main.rh,
+      modelVisM: main.modelVisM, modelCloudPct: cloudCover,
+      modelFog: fogCode };
+    const prevSkyCode = prevRaw &&
+      Number.isInteger(prevRaw.code) &&
+      prevRaw.code >= 0 && prevRaw.code <= 3 &&
+      prevRaw.at > 0 && now - prevRaw.at <= 6 * 3600 * 1000 &&
+      prevRaw.at - now <= 5 * 60 * 1000
+      ? prevRaw.code : -1;
+    const fogRes = fogSkyPure(evidence, local, now, prevSkyCode);
+    fogState = fogRes.state; fogScore = fogRes.score;
+    sources.fogState = fogState;
+    sources.fogScore = Math.round(fogScore * 100) / 100;
+    sources.fogVisM = Math.round(fogRes.visM);
+    sources.fogVisSource = fogRes.visSource;
+    // Confirmed/likely fog shows code 45; only confirmed
+    // (fogNow) alerts. Clear/confirmed/likely are known
+    // states; possible/unknown never cancel a fog episode.
+    fogKnown = fogState === 3 || fogState === 2 ||
+      fogState === -1;
+    if (fogState >= 2) { code = 45; fogNow = fogState === 3; }
+    else if (fogRes.sky >= 0) code = fogRes.sky;
   }
   const taf = await tiered("taf", "vghs", 15 * 60, () => fetchTaf()).catch(() => null);
   sources.taf = tierSourceStatus("taf", taf);
@@ -4177,7 +4236,9 @@ async function runCheck(env, fast) {
   else if (gustNext >= 40 && lastGustNext < 40)
     alerts.push({ key: "wind", sev: 2, text: `Strong wind suddenly. Gusts about ${Math.round(gustNext)} km/h.` });
 
-  if (code === 45 && (!hasPrev || prev.code !== 45))
+  if (fogAlertDuePure(fogNow, hasPrev,
+      prev ? prev.fogState : null, prev ? prev.code : null,
+      prevRaw ? prevRaw.fogAlertAt || 0 : 0, now))
     alerts.push({ key: "fog", sev: 2, text: "Dense fog. Be careful on the road." });
   if (fogTaf)
     alerts.push({ key: "fog_taf", sev: 2,
@@ -4228,8 +4289,7 @@ async function runCheck(env, fast) {
   else if (rainProbNext >= 50 || minutelyRain >= 0.5)
     danger.rain_start = (rainProbNext >= 80 ||
       rainAmtNext >= 5) ? 3 : 2;
-  if (code === 45 || code === 48 || fogCode || fogNow)
-    danger.fog = 2;
+  if (fogState >= 2) danger.fog = 2; // confirmed or likely
   if (fogTaf) danger.fog_taf = 2;
   if (feels >= 40) danger.heat = 3;
   else if (feels >= 38) danger.heat = 2;
@@ -4427,6 +4487,20 @@ async function runCheck(env, fast) {
   if (delivered && keptPending) {
     endWrites.push(["baseline/" + locKey, {
       temp, feels, code, precip, gustNext, at: now,
+      // Fog episode state/alert time (fogBaselinePure):
+      // fogAlertAt burns only when the fog alert was in
+      // the delivered fresh bundle; rain checks keep the
+      // episode (app parity), never reset it.
+      ...fogBaselinePure({ fogEvaluated, fogState,
+        prevFogState: prevRaw ? prevRaw.fogState : null,
+        prevCode: prevRaw ? prevRaw.code : null,
+        prevFogAlertAt: prevRaw ? prevRaw.fogAlertAt || 0 : 0,
+        prevBaselineAt: prevRaw
+          ? prevRaw.fogBaselineAt || prevRaw.at || 0 : 0,
+        prevFogBaselineAt: prevRaw
+          ? prevRaw.fogBaselineAt || 0 : 0,
+        fogDelivered: fresh.some(a => a.key === "fog"),
+        now }),
       tempAt: tempGate.action === "hold" && prevRaw
         ? (prevRaw.tempAt || prevRaw.at || now) : now,
       blendMembers: blend && blend.members ? blend.members
@@ -4686,7 +4760,7 @@ async function lightPlaceCheck(env, p, token, now, sources) {
   else if (agg.thunderNext) danger.thunder = 2;
   if (code === 65 || code === 82) danger.heavy_rain = 3;
   if (nowRaining) { danger.rain_now = 2; danger.rain_start = 2; }
-  else if (agg.rainProbNext >= 50)
+  else if (agg.rainProbNext >= 50 || agg.minutelyRain >= 0.5)
     danger.rain_start = (agg.rainProbNext >= 80 ||
       agg.rainAmtNext >= 5) ? 3 : 2;
   if (feels >= 40) danger.heat = 3;
@@ -4789,7 +4863,14 @@ async function lightPlaceCheck(env, p, token, now, sources) {
             eventId: active.eventId,
             scopeKind: active.scopeKind }, sev) };
     }, { exceptEventId: step2EventId, scopeKind: "dual",
-      unknown: aqiKnown ? null : new Set(["aqi"]) })
+      // Primary-only hazards are never evaluated here
+      // (no fog evidence/TAF/lightning/route check), so
+      // their absence is unknown, never "gone": a place
+      // moving primary -> secondary must not false
+      // all-clear a live fog (or lightning/route) episode
+      // in 2 checks. It expires or primary re-checks it.
+      unknown: new Set(["fog", "fog_taf", "lightning",
+        "route_emergency", ...(aqiKnown ? [] : ["aqi"])]) })
       .catch(() => "");
   }
   if (delivered && keptPending) {
@@ -5066,8 +5147,8 @@ async function routeAlerts(sync, now, prev) {
 async function fetchMain(lat, lon) {
   const u = "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
     "&longitude=" + lon +
-    "&current=temperature_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_gusts_10m" +
-    "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m" +
+    "&current=temperature_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_gusts_10m,relative_humidity_2m,dew_point_2m" +
+    "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m,visibility,dew_point_2m,relative_humidity_2m" +
     "&minutely_15=precipitation,precipitation_probability,weather_code" +
     "&timezone=Asia%2FDhaka&forecast_days=2";
   const root = await fetchJson(u);
@@ -5079,12 +5160,26 @@ async function fetchMain(lat, lon) {
   if (!curMs || curMs - Date.now() > 30 * 60 * 1000
       || Date.now() - curMs > 3 * 3600 * 1000)
     throw new Error("main stale");
+  // Local fog-saturation inputs: current RH/dew (hourly
+  // bucket fallback), model visibility from the current
+  // hourly bucket. Unknown stays NaN/-1, never a fake 0.
+  const hourly = root.hourly || {};
+  const hIdx = (hourly.time || []).findIndex(x =>
+    x.startsWith(cur.time.slice(0, 13)));
+  const hVal = name => hIdx >= 0 && hourly[name] &&
+    hourly[name][hIdx] != null ? hourly[name][hIdx] : null;
+  const rh = cur.relative_humidity_2m ?? hVal("relative_humidity_2m");
+  const dew = cur.dew_point_2m ?? hVal("dew_point_2m");
+  const modelVisM = hVal("visibility");
   return {
     temp: cur.temperature_2m,
     feels: cur.apparent_temperature ?? cur.temperature_2m,
     code: cur.weather_code, precip: cur.precipitation,
     gust: cur.wind_gusts_10m, cloudCover: cur.cloud_cover ?? -1,
-    curTime: cur.time, hourly: root.hourly || {}, minutely: root.minutely_15 || {},
+    rh: rh ?? NaN, dew: dew ?? NaN,
+    spread: dew != null ? cur.temperature_2m - dew : NaN,
+    modelVisM: modelVisM != null ? modelVisM : -1,
+    curTime: cur.time, hourly, minutely: root.minutely_15 || {},
   };
 }
 
@@ -5185,33 +5280,400 @@ async function fetchAqi(lat, lon) {
   return cur.us_aqi;
 }
 
+// Exact METAR present-weather token -> phenom: 2 exact FG,
+// 1 partial/patchy/vicinity FG, -1 haze/smoke, 0 none.
+// Intensity +/- stripped; substrings never match (BR, FZRA
+// etc. stay 0), so a far station cannot invent fog.
+function metarPhenom(tokens) {
+  let phenom = 0;
+  for (const raw of tokens || []) {
+    const t = String(raw).toUpperCase().replace(/^[+-]+/, "");
+    if (t === "FG" || t === "FZFG") phenom = Math.max(phenom, 2);
+    else if (["MIFG", "BCFG", "PRFG", "VCFG"].includes(t))
+      phenom = Math.max(phenom, 1);
+    else if ((t === "HZ" || t === "FU") && phenom === 0)
+      phenom = -1;
+  }
+  return phenom;
+}
+// METAR visibility (statute miles) -> metres, mirroring
+// Java metarVisibM: number, "10+", fraction "1/2",
+// mixed "1 1/2". parseFloat alone read "1/2" as 1 mile
+// (clear) instead of 805 m (fog).
+function metarVisibM(v) {
+  let miles = -1;
+  if (typeof v === "number") miles = v;
+  else if (typeof v === "string") {
+    const t = v.trim();
+    // Strict shapes only, Java mirror identical:
+    // integer/decimal, integer+ ("10+"), one proper
+    // fraction ("1/2"), one mixed number ("1 1/2").
+    // "1 1 1/2" / "1/2 1/2" / "1 3/2" / "3/2" /
+    // "1.5/2" / "1/2+" are malformed -1, never summed.
+    if (/^[0-9]+\+$/.test(t)) miles = Number(t.slice(0, -1));
+    else if (/^[0-9]+(\.[0-9]+)?$/.test(t)) miles = Number(t);
+    else if (/^[0-9]+\/[0-9]+$/.test(t)) {
+      const [num, den] = t.split("/").map(Number);
+      if (!den || num > den) return -1;
+      miles = num / den;
+    } else if (/^[0-9]+ [0-9]+\/[0-9]+$/.test(t)) {
+      const [whole, frac] = t.split(" ");
+      const [num, den] = frac.split("/").map(Number);
+      if (!den || num >= den) return -1;
+      miles = Number(whole) + num / den;
+    } else return -1;
+  }
+  if (!Number.isFinite(miles) || miles < 0) return -1;
+  return miles * 1609.34;
+}
+function metarCloudPct(cover) {
+  switch (String(cover || "").toUpperCase()) {
+    case "CLR": case "SKC": case "NSC": case "CAVOK": return 0;
+    case "FEW": return 25;
+    case "SCT": return 50;
+    case "BKN": return 75;
+    case "OVC": case "VV": return 100;
+    default: return -1;
+  }
+}
+
+// METAR duplicate merge (pure, mirrors the app): same
+// station, same obsTime duplicates merge deterministically
+// (JSON order must not decide): lowest present visibility,
+// highest phenom, highest present cloud, farthest distance
+// (never inflate weight); conflicting temperatures become
+// null (no verifier may pick a side). A newer obs wins
+// outright. Mirrors WeatherEngine metarSky merge.
+function metarMergePure(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.obsMs !== b.obsMs) return a.obsMs > b.obsMs ? a : b;
+  const vis = a.visM >= 0 && b.visM >= 0
+    ? Math.min(a.visM, b.visM)
+    : Math.max(a.visM != null ? a.visM : -1,
+        b.visM != null ? b.visM : -1);
+  const cloud = Math.max(
+    a.cloudPct != null ? a.cloudPct : -1,
+    b.cloudPct != null ? b.cloudPct : -1);
+  const ta = Number.isFinite(a.tempC) ? a.tempC : null;
+  const tb = Number.isFinite(b.tempC) ? b.tempC : null;
+  // Conflict is a sentinel, not missing: a third
+  // duplicate must not resurrect one side.
+  const tempConflict = !!(a.tempConflict || b.tempConflict ||
+    (ta != null && tb != null && ta !== tb));
+  const tempC = tempConflict ? null
+    : (ta != null ? ta : tb);
+  const id = String(a.id || "") <= String(b.id || "")
+    ? a.id : b.id;
+  return { ...a, id,
+    distKm: Math.max(a.distKm, b.distKm),
+    visM: vis, cloudPct: cloud,
+    phenom: Math.max(a.phenom || 0, b.phenom || 0),
+    tempC, tempConflict,
+    o: tempConflict ? { ...(a.o || b.o || {}),
+        temp: undefined }
+      : ta != null ? a.o : b.o };
+}
+// Deterministic station tie-breaks (array/Map order must
+// not decide an equal tier+distance pick, app parity):
+// phenom/fogDesc desc, vis asc (missing last), cloud
+// desc, newest obs/rep, then station id.
+function metarPickBetterPure(a, b) {
+  if (!b) return true;
+  if (a.phenom !== b.phenom) return a.phenom > b.phenom;
+  const av = a.visM >= 0 ? a.visM : Infinity;
+  const bv = b.visM >= 0 ? b.visM : Infinity;
+  if (av !== bv) return av < bv;
+  const ac = a.cloudPct != null ? a.cloudPct : -1;
+  const bc = b.cloudPct != null ? b.cloudPct : -1;
+  if (ac !== bc) return ac > bc;
+  if (a.obsMs !== b.obsMs) return a.obsMs > b.obsMs;
+  return String(a.id || "") < String(b.id || "");
+}
+function bmdPickBetterPure(a, b) {
+  if (!b) return true;
+  const af = a.fogDesc || 0, bf = b.fogDesc || 0;
+  if (af !== bf) return af > bf;
+  const av = a.visM >= 0 ? a.visM : Infinity;
+  const bv = b.visM >= 0 ? b.visM : Infinity;
+  if (av !== bv) return av < bv;
+  const ac = a.cloud != null ? a.cloud : -1;
+  const bc = b.cloud != null ? b.cloud : -1;
+  if (ac !== bc) return ac > bc;
+  const ar = Math.max(a.visRep || 0, a.pwRep || 0,
+    a.cloudRep || 0);
+  const br = Math.max(b.visRep || 0, b.pwRep || 0,
+    b.cloudRep || 0);
+  if (ar !== br) return ar > br;
+  return String(a.id || "") < String(b.id || "");
+}
+// METAR station pick (pure, mirrors the app): evidence
+// tier before distance, exactly as WeatherEngine
+// metarSky. Tier 1 = fresh (<=75 min, not >5 min
+// future-dated) visibility or exact FG; tier 2 = fresh
+// cloud only; a fresh obs with no usable field is a
+// zero-vote row and is skipped, so a cloud-only or
+// empty nearest station never shadows a farther real
+// fog/visibility station. Within a tier nearest wins,
+// equal distance by metarPickBetterPure.
+function metarPickPure(stations, now) {
+  let best = null, bestTier = 3, cloudCand = null;
+  for (const st of stations || []) {
+    if (!st || !(st.distKm >= 0) || st.distKm > 90) continue;
+    if (!(st.obsMs > 0) || now - st.obsMs > 75 * 60 * 1000 ||
+        st.obsMs > now + 5 * 60 * 1000) continue;
+    let tier = (st.visM >= 0 || st.phenom === 2) ? 1
+      : st.cloudPct >= 0 ? 2 : 3;
+    if (tier >= 3) continue;
+    if (tier === 1 && st.distKm > 45) tier = 2;
+    if (st.cloudPct >= 0 && st.distKm <= 45 &&
+        (!cloudCand || st.distKm < cloudCand.distKm ||
+          (st.distKm === cloudCand.distKm &&
+            metarPickBetterPure(st, cloudCand))))
+      cloudCand = st;
+    if (!best || tier < bestTier ||
+        (tier === bestTier &&
+          (st.distKm < best.distKm ||
+            (st.distKm === best.distKm &&
+              metarPickBetterPure(st, best))))) {
+      best = st; bestTier = tier;
+    }
+  }
+  if (best && !(best.cloudPct >= 0) && cloudCand)
+    // Borrowed cloud keeps its OWN obs time and
+    // distance: fogSkyPure must not age/weight it as
+    // the pick's (app metarSky cols 8-9 parity).
+    return { ...best, cloudPct: cloudCand.cloudPct,
+      cloudObsMs: cloudCand.obsMs,
+      cloudDistKm: cloudCand.distKm };
+  return best;
+}
+// BMD station pick (pure, mirrors the app): evidence
+// tier before distance, exactly as WeatherEngine
+// extraSkyVote. Tier 1 = fresh (<=180 min, not
+// future-dated) visibility or fresh FOG present-weather
+// (a fog-description-only station still counts);
+// tier 2 = fresh cloud only. A fresh NON-fog
+// present-weather alone is a zero-vote row and must not
+// shadow a farther real-fog station. Within a tier
+// nearest wins, equal distance by bmdPickBetterPure.
+function bmdPickPure(stations, now) {
+  let best = null, bestTier = 3, cloudCand = null;
+  for (const st of stations || []) {
+    if (!st || !(st.d >= 0) || st.d > 60) continue;
+    const fresh = rep => rep > 0 &&
+      now - rep <= 180 * 60 * 1000 &&
+      rep <= now + 5 * 60 * 1000;
+    // Exact fog desc (phenom 2) alone is tier 1; a
+    // partial desc (1) votes only beside fresh vis.
+    let tier = ((st.visM >= 0 && fresh(st.visRep)) ||
+        (st.fogDesc === 2 && fresh(st.pwRep))) ? 1
+      : (st.cloud >= 0 && fresh(st.cloudRep)) ? 2 : 3;
+    if (tier >= 3) continue;
+    if (tier === 1 && st.d > 45) tier = 2;
+    if (st.cloud >= 0 && fresh(st.cloudRep) && st.d <= 45 &&
+        (!cloudCand || st.d < cloudCand.d ||
+          (st.d === cloudCand.d &&
+            bmdPickBetterPure(st, cloudCand))))
+      cloudCand = st;
+    if (!best || tier < bestTier ||
+        (tier === bestTier &&
+          (st.d < best.d ||
+            (st.d === best.d &&
+              bmdPickBetterPure(st, best))))) {
+      best = st; bestTier = tier;
+    }
+  }
+  if (best && cloudCand && cloudCand !== best &&
+      !(best.cloud >= 0 &&
+        now - best.cloudRep <= 180 * 60 * 1000 &&
+        best.cloudRep <= now + 5 * 60 * 1000))
+    return { ...best, cloud: cloudCand.cloud,
+      cloudRep: cloudCand.cloudRep,
+      cloudDistKm: cloudCand.d };
+  return best;
+}
+// Google condition type -> phenom: exact FOG only is
+// partial fog evidence (1); LIGHT_FOG/HAZE/etc. never
+// invent a fog vote.
+function googlePhenomPure(type) {
+  return String(type || "").toUpperCase() === "FOG" ? 1 : 0;
+}
+// Google visibility distance -> metres, explicit unit
+// only (mirrors app googleVisMetersPure): KILOMETERS
+// x1000, MILES x1609.34, METERS as-is; anything else
+// (missing/lowercase/unknown) is -1 unknown, never
+// guessed km (metres read as km would fake clear on
+// the primary alert path).
+function googleVisMetersPure(d, unit) {
+  if (!Number.isFinite(d) || d < 0) return -1;
+  if (unit === "KILOMETERS") return d * 1000;
+  if (unit === "MILES") return d * 1609.34;
+  if (unit === "METERS") return d;
+  return -1;
+}
+// BMD present-weather description -> phenom (mirrors
+// app bmdFogPhenomPure). BMD WIS2 labels are WMO BUFR
+// 0-20-003 text (verified live 2027-01-02):
+// "FOG OR ICE FOG, SKY VISIBLE/INVISIBLE" is fog at
+// the station now = exact (2); "...AT A DISTANCE..."
+// (ww40, VCFG analogue) and "...IN PATCHES" (ww41,
+// BCFG analogue) are partial (1), voting only beside
+// measured visibility under 1 km; plain exact
+// "FOG OR ICE FOG" is ww28, fog in the PRECEDING
+// hour, not now = 0 (checked first: it prefixes
+// every other fog label); shallow-fog labels
+// "PATCHES"/"MORE OR LESS CONTINUOUS" (ww11/12, no
+// FOG substring) are partial (1); MIST/HAZE = 0.
+// The old includes("FOG") scored distance, patches
+// and ceased fog all exact, and missed shallow fog.
+function bmdFogPhenomPure(description) {
+  const d = String(description || "").trim().toUpperCase();
+  if (d === "FOG OR ICE FOG") return 0;
+  if (d === "PATCHES" ||
+      d === "MORE OR LESS CONTINUOUS" ||
+      d.includes("SHALLOW")) return 1;
+  if (!d.includes("FOG")) return 0;
+  if (d.includes("AT A DISTANCE") ||
+      d.includes("IN PATCHES") ||
+      d.includes("PATCHES OF") ||
+      d.includes("PATCHY") ||
+      d.includes("VICINITY") ||
+      d.includes("PARTIAL") ||
+      d.includes("NEARBY")) return 1;
+  return 2;
+}
+
+// NOAA raw METAR: only the current observation group.
+// TEMPO/BECMG forecast groups and RMK remarks must never
+// leak FG/visibility/cloud into the current reading.
+function noaaMetarTokensPure(tokens) {
+  const out = [];
+  for (const t of tokens || []) {
+    if (t === "TEMPO" || t === "BECMG" || t === "RMK") break;
+    out.push(t);
+  }
+  return out;
+}
+// Fog episode baseline (pure, mirrors the app): rain /
+// thunder checks (fog not evaluated) keep the episode;
+// fogAlertAt is set to now only when the fog alert was
+// actually in the delivered fresh bundle, so a dropped
+// or deduped first confirmation does not burn the guard
+// and a later re-alert refreshes the 6 h window. An
+// undelivered confirmation with no recent alert stores
+// likely (2) so the next check can still alert once.
+function fogBaselinePure(o) {
+  const prevState = o.prevFogState != null ? o.prevFogState
+    : (o.prevCode === 45 || o.prevCode === 48) ? 3 : 0;
+  // Legacy baseline (code 45, no fogAlertAt): seed the
+  // guard from the baseline write time. Without it the
+  // first confirmed check stored likely (2) guard-free
+  // and the next check re-alerted the same episode once
+  // dedupe expired (S4).
+  const prevAt = o.prevFogAlertAt ||
+    (o.prevFogState == null && (o.prevCode === 45 || o.prevCode === 48)
+      ? o.prevBaselineAt || 0 : 0);
+  const fogBaselineAt = o.fogEvaluated ? o.now
+    : (o.prevFogBaselineAt || o.prevBaselineAt || undefined);
+  if (!o.fogEvaluated)
+    return { fogState: prevState,
+      fogAlertAt: prevAt || undefined, fogBaselineAt };
+  if (o.fogState === 3) {
+    if (o.fogDelivered)
+      return { fogState: 3, fogAlertAt: o.now,
+        fogBaselineAt };
+    const recent = prevAt > 0 &&
+      o.now - prevAt < 6 * 3600 * 1000 &&
+      o.now - prevAt >= -5 * 60 * 1000;
+    const baselineRecent = o.prevBaselineAt > 0 &&
+      o.now - o.prevBaselineAt <= 45 * 60 * 1000 &&
+      o.now - o.prevBaselineAt >= -5 * 60 * 1000;
+    // Continuous confirmed episode (prevState 3) with a
+    // RECENT baseline: keep state 3 however old the
+    // alert is, else the next check re-alerts the same
+    // episode (app parity). After a long gap (>45 min)
+    // the sev2 fog alert was pool-dropped as not-sudden;
+    // storing 3 there lost it forever (next check due
+    // read prev=3). Long gap + no recent alert stores
+    // likely (2) so the next recent check alerts once,
+    // exactly like the app. An undelivered first
+    // confirmation also stores 2.
+    return { fogState:
+        recent || (prevState === 3 && baselineRecent) ? 3 : 2,
+      fogAlertAt: prevAt || undefined, fogBaselineAt };
+  }
+  if (o.fogState === 2)
+    return { fogState: 2, fogAlertAt: prevAt || undefined,
+      fogBaselineAt };
+  return { fogState: o.fogState,
+    fogAlertAt: o.fogState < 0 ? undefined : prevAt || undefined,
+    fogBaselineAt };
+}
+
 async function fetchMetar(lat, lon) {
   try {
     const bbox = [lat - 0.9, lon - 0.9, lat + 0.9, lon + 0.9]
       .map(x => x.toFixed(2)).join(",");
     const arr = await fetchJson(
       "https://aviationweather.gov/api/data/metar?bbox=" + bbox + "&format=json");
-    let best = 1e9, bestO = null;
+    // Latest observation per station first, then nearest
+    // among FRESH (<=75 min, not future-dated) stations,
+    // mirroring the app: a dead nearest station must not
+    // shadow a live farther one.
+    const byStation = new Map();
     for (const o of Array.isArray(arr) ? arr : []) {
       if (!validLatLon(o.lat, o.lon)) continue;
       const obs = (o.obsTime || 0) * 1000;
-      if (!obs || Date.now() - obs > 90 * 60 * 1000) continue;
-      const d = distKm(lat, lon, o.lat, o.lon);
-      if (d < best) { best = d; bestO = o; }
+      if (!obs || obs > Date.now() + 5 * 60 * 1000) continue;
+      const id = o.icaoId || o.stationId || o.name ||
+        (Math.round(o.lat * 1000) + "," + Math.round(o.lon * 1000));
+      const cur = byStation.get(id);
+      if (!cur || obs >= cur.obsMs) {
+        // Evidence fields up front: metarPickPure tiers
+        // on them (app parity), fetch uses the winner's.
+        const covers0 = [o.cover,
+          ...(Array.isArray(o.clouds) ? o.clouds : [])
+            .map(c => c && c.cover)];
+        let cloudPct0 = Math.max(-1,
+          ...covers0.map(metarCloudPct));
+        let visM0 = metarVisibM(o.visib);
+        if (String(o.cover || "").toUpperCase() === "CAVOK" ||
+            (o.wxString || "").toUpperCase().split(/\s+/)
+              .includes("CAVOK")) {
+          if (visM0 < 0) visM0 = 10000;
+          if (cloudPct0 < 0) cloudPct0 = 0;
+        }
+        const rec = { o, id, obsMs: obs,
+          distKm: distKm(lat, lon, o.lat, o.lon),
+          visM: visM0, cloudPct: cloudPct0,
+          tempC: Number.isFinite(o.temp) ? o.temp : null,
+          phenom: metarPhenom((o.wxString || "").split(/\s+/)) };
+        // Equal-obsTime duplicates merge deterministically
+        // (JSON order must not decide), app parity.
+        byStation.set(id, cur && obs === cur.obsMs
+          ? metarMergePure(cur, rec) : rec);
+      }
     }
-    if (!bestO || best > 90) throw new Error("metar nodata");
-    const cover = bestO.cover || "";
-    let sky = -1;
-    if (["CLR", "SKC", "NSC"].includes(cover)) sky = 0;
-    else if (cover === "FEW") sky = 1;
-    else if (cover === "SCT") sky = 2;
-    else if (cover === "BKN" || cover === "OVC") sky = 3;
-    const fog = (bestO.wxString || "").includes("FG") &&
-      (bestO.visib ?? 99) < 0.62 && best < 40;
-    return { sky, fog: fog ? 1 : 0,
-      tempC: Number.isFinite(bestO.temp) ? bestO.temp : null,
-      visM: bestO.visib != null ? bestO.visib * 1609.34 : -1,
-      obsMs: (bestO.obsTime || 0) * 1000 };
+    const best = metarPickPure([...byStation.values()],
+      Date.now());
+    if (!best) throw new Error("metar nodata");
+    const bestO = best.o;
+    const cloudPct = best.cloudPct;
+    const visM = best.visM;
+    return { kind: 0, distKm: best.distKm, obsMs: best.obsMs,
+      visM,
+      phenom: best.phenom,
+      cloudPct,
+      cloudObsMs: best.cloudObsMs != null
+        ? best.cloudObsMs : best.obsMs,
+      cloudDistKm: best.cloudDistKm != null
+        ? best.cloudDistKm : best.distKm,
+      sky: cloudPct >= 0 ? cloudCode(0, cloudPct) : -1,
+      fog: 0,
+      // No raw-object fallback: a merged temp conflict
+      // stays null, JSON order picks no side.
+      tempC: best.tempC != null ? best.tempC : null };
   } catch (e) {
     // Fallback: NOAA tgftp raw METAR text for VGHS (Dhaka).
     if (distKm(lat, lon, VGHS_LAT, VGHS_LON) > 90) throw e;
@@ -5222,22 +5684,27 @@ async function fetchMetar(lat, lon) {
     if (ti < 0) throw e;
     const obsMs = tafDayHourMs(+tok[ti].slice(0, 2), +tok[ti].slice(2, 4), Date.now()) +
       (+tok[ti].slice(4, 6)) * 60000;
-    if (Date.now() - obsMs > 90 * 60 * 1000) throw new Error("metar stale");
-    let sky = -1, visM = -1, fg = false, tempC = null;
-    for (const t of tok.slice(ti + 1)) {
-      if (/^(CLR|SKC|NSC)$/.test(t)) sky = Math.max(sky, 0);
-      else if (/^FEW[0-9]/.test(t)) sky = Math.max(sky, 1);
-      else if (/^SCT[0-9]/.test(t)) sky = Math.max(sky, 2);
-      else if (/^(BKN|OVC)[0-9]/.test(t)) sky = Math.max(sky, 3);
+    if (Date.now() - obsMs > 75 * 60 * 1000 ||
+        obsMs > Date.now() + 5 * 60 * 1000)
+      throw new Error("metar stale");
+    let cloudPct = -1, visM = -1, tempC = null;
+    const obsTok = noaaMetarTokensPure(tok.slice(ti + 1));
+    for (const t of obsTok) {
+      const cm = /^(CLR|SKC|NSC|FEW|SCT|BKN|OVC|VV)([0-9]{3}|\/\/\/)?(CB|TCU)?$/.exec(t);
+      if (cm) cloudPct = Math.max(cloudPct, metarCloudPct(cm[1]));
+      else if (t === "CAVOK") { visM = 10000; cloudPct = Math.max(cloudPct, 0); }
       else if (/^[0-9]{4}$/.test(t)) visM = parseInt(t, 10);
-      else if (t === "FG" || t === "+FG") fg = true;
       else if (/^(M?[0-9]{2})\/(M?[0-9]{2})$/.test(t) && tempC == null)
         tempC = (t.startsWith("M") ? -1 : 1) *
           parseInt(t.replace("M", "").split("/")[0], 10);
     }
-    const fog = fg && visM >= 0 && visM < 1000 &&
-      distKm(lat, lon, VGHS_LAT, VGHS_LON) < 40;
-    return { sky, fog: fog ? 1 : 0, visM, tempC, via: "noaa", obsMs };
+    const vghsDistKm = distKm(lat, lon, VGHS_LAT, VGHS_LON);
+    return { kind: 0, distKm: vghsDistKm,
+      obsMs, visM, phenom: metarPhenom(obsTok),
+      cloudPct, cloudObsMs: obsMs,
+      cloudDistKm: vghsDistKm,
+      sky: cloudPct >= 0 ? cloudCode(0, cloudPct) : -1,
+      fog: 0, tempC, via: "noaa" };
   }
 }
 
@@ -5267,84 +5734,60 @@ async function fetchTaf() {
   }
 }
 
-// BMD WIS2 SYNOP + WeatherAPI + OpenWeather + Google fog/sky votes
-// (15 min tier; Google hourly). Fog needs measured visibility < 1 km:
-// BMD alone only when fresh (<=2h) and near (<=40km), else 2 agree.
+// BMD WIS2 SYNOP + WeatherAPI + OpenWeather + Google
+// evidence rows for fogSkyPure (15 min tier; Google hourly).
+// A row whose tier is not ok, or older than its cap, is
+// dropped entirely (evidence absent, never a stale vote);
+// observation age inside fogSkyPure gates kept rows again.
 async function extraSkyVote(env, lat, lon, locKey, sources, night) {
-  const src = [{ sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 },
-               { sky: -1, visM: -1, fog: 0 }, { sky: -1, visM: -1, fog: 0 }];
-  let bmdFreshNear = false;
-  const nowMs = Date.now();
-
+  const rows = [];
   const jobs = [];
   // Parallel-slot reserve: all jobs pass tiered()'s budget
   // gate at nearly the same count, so each charges the
   // other jobs' expected spend (reserve) at its gate.
   // Fresh-cache hits return before the gate, unaffected.
   const skyReserve = 8;
+  // forceAgeMs = evidence cap below: night TTLs (BMD 60,
+  // Google 120) and the quota burn-slow TTL doubling
+  // outlive the cap, so a still-"fresh" cached row was
+  // dropped as evidence with no refetch and confirmed
+  // fog vanished into unknown/likely (S1). Refetch at
+  // the cap instead; ledger/budget/backoff still gate
+  // it, and a failed refetch serves degraded, which the
+  // filter drops as unknown (never a false clear).
+  // Quota: Google night 120 -> effective 60 adds at
+  // most 1 fetch in 02:00-04:00 (~25/day vs 45 cap).
   jobs.push(tiered("bmd", locKey, (night ? 60 : 15) * 60, () => fetchBmd(lat, lon),
-      { reserve: skyReserve })
-    .then(r => { if (r) { src[0] = r.row;
-        // Recompute at use time: a cached row must not keep a
-        // fetch-time freshNear as it ages inside the tier cache.
-        bmdFreshNear = r.rep != null && r.distKm != null
-          ? (r.distKm <= 40 && nowMs - r.rep <= 2 * 3600 * 1000)
-          : false; }
+      { reserve: skyReserve, forceAgeMs: 30 * 60 * 1000 })
+    .then(r => { if (r && r.row) rows.push({ name: "bmd", row: r.row });
       sources.bmd = tierSourceStatus("bmd", r); }).catch(() => { sources.bmd = tierSourceStatus("bmd", null); }));
   if (env.WEATHERAPI_KEY) jobs.push(
-    tiered("weatherapi", locKey, (night ? 30 : 10) * 60, () => fetchWeatherApi(env, lat, lon), { quotaName: "weatherapi", reserve: skyReserve })
-      .then(r => { if (r) src[1] = r; sources.weatherapi = tierSourceStatus("weatherapi", r); })
+    tiered("weatherapi", locKey, (night ? 30 : 10) * 60, () => fetchWeatherApi(env, lat, lon), { quotaName: "weatherapi", reserve: skyReserve, forceAgeMs: 30 * 60 * 1000 })
+      .then(r => { if (r) rows.push({ name: "weatherapi", row: r }); sources.weatherapi = tierSourceStatus("weatherapi", r); })
       .catch(() => { sources.weatherapi = tierSourceStatus("weatherapi", null); }));
   if (env.OPENWEATHER_KEY) jobs.push(
-    tiered("openweather", locKey, (night ? 30 : 10) * 60, () => fetchOpenWeather(env, lat, lon), { quotaName: "openweather", reserve: skyReserve })
-      .then(r => { if (r) src[2] = r; sources.openweather = tierSourceStatus("openweather", r); })
+    tiered("openweather", locKey, (night ? 30 : 10) * 60, () => fetchOpenWeather(env, lat, lon), { quotaName: "openweather", reserve: skyReserve, forceAgeMs: 30 * 60 * 1000 })
+      .then(r => { if (r) rows.push({ name: "openweather", row: r }); sources.openweather = tierSourceStatus("openweather", r); })
       .catch(() => { sources.openweather = tierSourceStatus("openweather", null); }));
   if (env.GOOGLE_WEATHER_KEY) jobs.push(
-    tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), { quotaName: "google", reserve: skyReserve })
-      .then(r => { if (r) src[3] = r; sources.google = tierSourceStatus("google", r); })
+    tiered("google", locKey, (night ? 120 : 60) * 60, () => fetchGoogle(env, lat, lon), { quotaName: "google", reserve: skyReserve, forceAgeMs: 60 * 60 * 1000 })
+      .then(r => { if (r) rows.push({ name: "google", row: r }); sources.google = tierSourceStatus("google", r); })
       .catch(() => { sources.google = tierSourceStatus("google", null); }));
   await Promise.all(jobs);
 
-  // Fog freshness: a tier serving stale cache must not keep
-  // voting fog, and neither may a fresh FETCH of an old
-  // OBSERVATION (BMD SYNOP can be hours old; Google's tier TTL
-  // is 60-120 min). A fog vote needs status ok, a young tier
-  // age, and a young observation time when the source gives
-  // one (BMD fogAt <=2h, others obsMs <=45min).
-  const fogTierCapMin = { bmd: 30, weatherapi: 30,
+  const tierCapMin = { bmd: 30, weatherapi: 30,
     openweather: 30, google: 60 };
-  const fogFresh = ["bmd", "weatherapi", "openweather", "google"]
-    .map((n, i) => {
-      if (tierStatus[n] !== "ok") return false;
-      if (tierAgeMin[n] != null && tierAgeMin[n] > fogTierCapMin[n])
-        return false;
-      const v = src[i];
-      if (n === "bmd")
-        return !v.fogAt || nowMs - v.fogAt <= 2 * 3600 * 1000;
-      return !v.obsMs || nowMs - v.obsMs <= 45 * 60 * 1000;
-    });
-  const fogVotes = src.filter((v, i) =>
-    v.fog === 1 && fogFresh[i]).length;
-  const fog = (fogVotes >= 2 ||
-    (src[0].fog === 1 && bmdFreshNear && fogFresh[0])) ? 1 : 0;
-  // Sky votes need the same freshness as fog: a stale-tier
-  // or old-observation sky must not paint the current sky.
-  const skyFresh = fogFresh;
-  let sky = src[0].sky >= 0 && skyFresh[0] ? src[0].sky : -1;
-  const agreed = agreedSky([1, 2, 3].map(i =>
-    skyFresh[i] ? src[i].sky : -1));
-  if (agreed >= 0) sky = Math.max(sky, agreed);
-  // Fog-clear evidence exists only if a fresh source
-  // actually measured visibility; all sources dead or
-  // stale = fog unknown (caller must not cancel fog).
-  const fogKnown = src.some((v, i) => step2FogVisKnown(
-    ["bmd", "weatherapi", "openweather", "google"][i],
-    v.visM, v.visAt || v.obsMs || 0,
-    tierStatus[["bmd", "weatherapi", "openweather",
-      "google"][i]],
-    tierAgeMin[["bmd", "weatherapi", "openweather",
-      "google"][i]], nowMs));
-  return { sky, fog, fogKnown };
+  // Kind-less rows are absent evidence, never guessed
+  // votes (tier key bump in tiered() refetches pre-v5.31
+  // cached shapes at once; this stays as a guard).
+  const evidence = rows
+    .filter(({ name, row }) => row && row.kind != null &&
+      tierStatus[name] === "ok" &&
+      !(tierAgeMin[name] != null &&
+        tierAgeMin[name] > tierCapMin[name]))
+    .map(({ row }) => row)
+    .sort((a, b) => a.kind - b.kind);
+  return { evidence, sky: -1, fog: 0, fogKnown: false };
 }
 
 async function fetchBmd(lat, lon) {
@@ -5363,43 +5806,92 @@ async function fetchBmd(lat, lon) {
     const [slo, sla] = g.coordinates;
     if (!validLatLon(sla, slo)) continue;
     const rep = Date.parse(p.reportTime || "");
-    if (!rep || Date.now() - rep > 4 * 3600 * 1000) continue;
+    if (!rep || Date.now() - rep > 4 * 3600 * 1000 ||
+        rep > Date.now() + 5 * 60 * 1000) continue;
     const d = distKm(lat, lon, sla, slo);
     if (d > 60) continue;
     const id = p.wigos_station_identifier || ("geo:" + Math.round(sla*1000) + "," + Math.round(slo*1000));
     let st = stations.get(id);
-    if (!st) { st = { d, rep: 0, visM: -1, visRep: 0, cloud: -1, cloudRep: 0, fogDesc: 0, fogRep: 0, pwRep: 0 }; stations.set(id, st); }
-    if (p.name === "horizontal_visibility" && p.value != null && rep >= st.visRep) {
-      st.visM = p.value; st.visRep = rep; st.rep = Math.max(st.rep, rep);
-    } else if (p.name === "cloud_cover_total" && p.value != null && rep >= st.cloudRep) {
-      st.cloud = p.value; st.cloudRep = rep; st.rep = Math.max(st.rep, rep);
+    if (!st) { st = { id, d, rep: 0, visM: -1, visRep: 0, cloud: -1, cloudRep: 0, fogDesc: 0, fogRep: 0, pwRep: 0 }; stations.set(id, st); }
+    else if (d > st.d) st.d = d; // duplicate coords: farthest, never inflate
+    const numVal = Number.isFinite(p.value) ? p.value
+      : (typeof p.value === "string" &&
+          p.value.trim() !== "" &&
+          Number.isFinite(Number(p.value))
+          ? Number(p.value) : NaN);
+    // Same station+field+reportTime duplicates merge
+    // deterministically (JSON order must not decide):
+    // lowest visibility, highest cloud, highest fog
+    // phenom wins the tie. Mirrors the app.
+    if (p.name === "horizontal_visibility" &&
+        Number.isFinite(numVal) && rep >= st.visRep) {
+      st.visM = rep === st.visRep
+        ? (st.visM >= 0 && numVal >= 0
+            ? Math.min(st.visM, numVal)
+            : st.visM >= 0 ? st.visM
+            : numVal >= 0 ? numVal
+            : Math.min(st.visM, numVal))
+        : numVal;
+      st.visRep = rep; st.rep = Math.max(st.rep, rep);
+    } else if (p.name === "cloud_cover_total" &&
+        Number.isFinite(numVal) && rep >= st.cloudRep) {
+      st.cloud = rep === st.cloudRep && st.cloud >= 0
+        ? Math.max(st.cloud, numVal) : numVal;
+      st.cloudRep = rep; st.rep = Math.max(st.rep, rep);
     } else if (p.name === "present_weather" && rep >= st.pwRep) {
       // Latest present-weather only, with its own timestamp: an
       // old FOG description must not outlive a newer clear one,
       // nor vote fog hours later beside a fresh visibility.
-      st.pwRep = rep;
-      st.fogDesc = String(p.description || "")
-        .toUpperCase().includes("FOG") ? 1 : 0;
+      const ph = bmdFogPhenomPure(p.description);
+      st.fogDesc = rep === st.pwRep
+        ? Math.max(st.fogDesc, ph) : ph;
+      st.pwRep = rep; st.rep = Math.max(st.rep, rep);
       st.fogRep = st.fogDesc ? rep : 0;
     }
   }
-  let best = null;
-  for (const st of stations.values())
-    if ((st.visM >= 0 || st.cloud >= 0) && (!best || st.d < best.d)) best = st;
+  // Nearest USEFUL station (mirrors the app): a dead
+  // nearest station must not shadow a live farther one,
+  // and a fog-description-only station still counts.
+  const best = bmdPickPure([...stations.values()], Date.now());
   if (!best) throw new Error("bmd nodata");
+  const nowMs = Date.now();
+  // fogDesc already tombstones on the newest present
+  // weather; a newer clear visibility (>=1500 m reported
+  // after the fog description) also turns it off, so a
+  // sticky FOG description cannot outlive measured clear.
+  const fogPhenom = best.fogDesc &&
+    !(best.visM >= 1500 && best.visRep > best.fogRep)
+    ? best.fogDesc : 0;
+  const fogDesc = fogPhenom > 0;
   const visFog = best.visM >= 0 && best.visM < 1000 &&
-    Date.now() - best.visRep <= 2 * 3600 * 1000;
-  const descFog = !!best.fogDesc &&
-    Date.now() - best.fogRep <= 2 * 3600 * 1000;
+    nowMs - best.visRep <= 2 * 3600 * 1000;
+  const descFog = fogPhenom === 2 &&
+    nowMs - best.fogRep <= 2 * 3600 * 1000;
+  // Per-field report times: fogSkyPure ages visibility,
+  // fog description and cloud by their OWN timestamps,
+  // so an old fog description never borrows a fresh
+  // visibility's age (and fresh fog is never cancelled
+  // by an old clear visibility). obsMs stays the newest
+  // field time for tier/cache bookkeeping only.
   return {
-    row: { sky: best.cloud >= 0 &&
-        Date.now() - best.cloudRep <= 2 * 3600 * 1000
+    row: { kind: 1, distKm: best.d,
+      obsMs: Math.max(best.visRep || 0, best.pwRep || 0,
+        best.cloudRep || 0),
+      visObsMs: best.visRep || 0,
+      phenomObsMs: fogDesc ? best.fogRep || 0
+        : best.pwRep || 0,
+      cloudObsMs: best.cloudRep || 0,
+      cloudDistKm: best.cloudDistKm != null
+        ? best.cloudDistKm : best.d,
+      visM: best.visM, phenom: fogPhenom,
+      cloudPct: best.cloud,
+      sky: best.cloud >= 0 &&
+        nowMs - best.cloudRep <= 2 * 3600 * 1000
         ? cloudCode(0, best.cloud) : -1,
-      visM: best.visM, visAt: best.visRep || 0,
+      visAt: best.visRep || 0,
       fog: visFog || descFog ? 1 : 0,
-      fogAt: visFog ? best.visRep : descFog ? best.fogRep : 0,
-      obsMs: best.cloudRep || best.rep },
-    freshNear: best.d <= 40 && Date.now() - best.rep <= 2 * 3600 * 1000,
+      fogAt: visFog ? best.visRep : descFog ? best.fogRep : 0 },
+    freshNear: best.d <= 40 && nowMs - best.rep <= 2 * 3600 * 1000,
     rep: best.rep, distKm: best.d,
   };
 }
@@ -5410,7 +5902,11 @@ async function fetchWeatherApi(env, lat, lon) {
   const cur = (await fetchJson(u)).current;
   if (!cur) throw new Error("weatherapi nodata");
   const visM = cur.vis_km != null ? cur.vis_km * 1000 : -1;
-  return { tempC: Number.isFinite(cur.temp_c) ? cur.temp_c : null,
+  const condCode = cur.condition ? cur.condition.code : null;
+  return { kind: 2, distKm: -1,
+    tempC: Number.isFinite(cur.temp_c) ? cur.temp_c : null,
+    phenom: condCode === 1135 || condCode === 1147 ? 2 : 0,
+    cloudPct: cur.cloud != null ? cur.cloud : -1,
     sky: cur.cloud != null ? cloudCode(0, cur.cloud) : -1, visM,
     fog: visM >= 0 && visM < 1000 ? 1 : 0,
     obsMs: cur.last_updated_epoch ? cur.last_updated_epoch * 1000 : 0 };
@@ -5423,7 +5919,13 @@ async function fetchOpenWeather(env, lat, lon) {
     "&units=metric";
   const root = await fetchJson(u);
   const visM = root.visibility != null ? root.visibility : -1;
-  return { sky: root.clouds && root.clouds.all != null ? cloudCode(0, root.clouds.all) : -1,
+  const cloudPct = root.clouds && root.clouds.all != null
+    ? root.clouds.all : -1;
+  return { kind: 3, distKm: -1,
+    phenom: (Array.isArray(root.weather) ? root.weather : [])
+      .some(w => w && Number(w.id) === 741) ? 2 : 0,
+    cloudPct,
+    sky: cloudPct >= 0 ? cloudCode(0, cloudPct) : -1,
     visM, fog: visM >= 0 && visM < 1000 ? 1 : 0,
     obsMs: root.dt ? root.dt * 1000 : 0 };
 }
@@ -5436,12 +5938,16 @@ async function fetchGoogle(env, lat, lon) {
   const root = await fetchJson(u);
   let visM = -1;
   if (root.visibility && root.visibility.distance != null) {
-    const d = root.visibility.distance;
-    visM = root.visibility.unit === "MILES" ? d * 1609.34 : d * 1000;
+    visM = googleVisMetersPure(root.visibility.distance,
+      root.visibility.unit);
   }
   const type = root.weatherCondition ? root.weatherCondition.type || "" : "";
-  const fog = visM >= 0 ? visM < 1000 : type.toUpperCase().includes("FOG");
-  return { sky: root.cloudCover != null ? cloudCode(0, root.cloudCover) : -1,
+  const fog = visM >= 0 ? visM < 1000
+    : googlePhenomPure(type) === 1;
+  return { kind: 4, distKm: -1,
+    phenom: googlePhenomPure(type),
+    cloudPct: root.cloudCover != null ? root.cloudCover : -1,
+    sky: root.cloudCover != null ? cloudCode(0, root.cloudCover) : -1,
     visM, fog: fog ? 1 : 0,
     obsMs: root.currentTime ? Date.parse(root.currentTime) || 0 : 0 };
 }
@@ -5755,7 +6261,20 @@ async function tiered(name, locKey, ttlSec, fetcher, quotaOpts) {
     : quotaOpts && quotaOpts.quotaName;
   const emergency = !!(quotaOpts && quotaOpts.emergency);
   const forceAgeMs = (quotaOpts && quotaOpts.forceAgeMs) || 0;
-  const key = "src/" + name + "/" + locKey;
+  // Fog-evidence tiers changed row shape in v5.31
+  // (kind/phenom/cloudPct/distKm) and again in v5.35
+  // (borrowed-cloud cloudObsMs/cloudDistKm, BMD phenom
+  // semantics): bump their key
+  // so a pre-upgrade cached row (no kind, dropped by
+  // the evidence filter while reading "ok"/fresh)
+  // refetches on the first post-deploy check instead
+  // of absenting station evidence for its whole TTL
+  // (S3). One extra fetch per source, ledger-gated;
+  // old keys simply expire. Other tiers keep their key.
+  const key = "src/" +
+    (["metar", "bmd", "weatherapi", "openweather",
+      "google"].includes(name) ? "v3/" : "") +
+    name + "/" + locKey;
   const now = Date.now();
   let hit = await cacheGet(key);
   const mem = tierMemCache.get(key);
@@ -7967,6 +8486,232 @@ const thunderVote = (votes, answered) =>
 const thunderConfirmed = (votes, answered) =>
   thunderVote(votes, answered);
 
+// Weighted fog/sky evidence (mirrors the app spec).
+// evidence rows {kind, distKm, obsMs, visM, phenom,
+// cloudPct}: kind 0 METAR, 1 BMD (stations), 2 WeatherAPI,
+// 3 OpenWeather, 4 Google (APIs); phenom 2 exact FG,
+// 1 partial, 0 none, -1 HZ/FU. Station weight falls with
+// distance, every row decays with observation age, and the
+// API family fog/clear sums are capped so three APIs cannot
+// outvote a near station. Local saturation only supports
+// existing fog evidence, never creates it. Cloudy pct is
+// weight-averaged with hysteresis both ways (the old sky
+// vote could only raise cloudiness, never lower it).
+// Returns {state, score, sky, visM, visSource}: state
+// 3 confirmed, 2 likely, 1 possible, 0 unknown, -1 clear;
+// sky 0..3 or -1 no evidence; visSource 2 station, 1 API,
+// 0 model, -1 none.
+function fogSkyPure(evidence, local, now, prevSkyCode) {
+  const loc = local || {};
+  const rows = (Array.isArray(evidence) ? evidence : [])
+    .filter(r => r && Number.isFinite(r.kind) &&
+      r.kind >= 0 && r.kind <= 4);
+  // Per-field age: vis/phenom/cloud each age by their own
+  // report time (visObsMs/phenomObsMs/cloudObsMs, default
+  // obsMs). An old BMD fog description beside a fresh
+  // visibility must not vote fresh, and a fresh fog
+  // description must not be cancelled by an old clear
+  // visibility (or the reverse).
+  const ageFactor = (kind, obsMs) => {
+    if (!(obsMs > 0) || !Number.isFinite(obsMs)) return 0;
+    const ageMin = (now - obsMs) / 60000;
+    if (ageMin < -5) return 0; // future-dated: not evidence
+    if (kind === 1)
+      return ageMin <= 90 ? 1 : ageMin <= 180 ? 0.5 : 0;
+    return ageMin <= 45 ? 1 : ageMin <= 75 ? 0.5 : 0;
+  };
+  const stationBase = d => !(d >= 0) || !Number.isFinite(d) ? 0
+    : d <= 10 ? 4 : d <= 25 ? 2.5 : d <= 45 ? 1.2 : 0;
+  let stationFog = 0, stationClear = 0, apiFog = 0, apiClear = 0;
+  let cloudSum = 0, cloudWeight = 0;
+  let nearStationFog = false;
+  // Canonical visibility candidates: freshest first
+  // (age factor), then nearest station / newest API row.
+  let bestStation = null, bestApi = null;
+  for (const r of rows) {
+    const station = r.kind <= 1;
+    const baseW = station ? stationBase(r.distKm) : 1.5;
+    const visObs = r.visObsMs != null ? r.visObsMs : r.obsMs;
+    const phenomObs = r.phenomObsMs != null
+      ? r.phenomObsMs : r.obsMs;
+    const visAge = ageFactor(r.kind, visObs);
+    const phenomAge = ageFactor(r.kind, phenomObs);
+    const cloudAge = ageFactor(r.kind,
+      r.cloudObsMs != null ? r.cloudObsMs : r.obsMs);
+    // NaN visibility is a broken reading, not "missing"
+    // (-1): it earns neither fog credit nor clear credit
+    // and never becomes the canonical visibility.
+    const visNaN = typeof r.visM === "number" &&
+      Number.isNaN(r.visM);
+    const vis = Number.isFinite(r.visM) ? r.visM : -1;
+    const phenom = Number.isFinite(r.phenom) ? r.phenom : 0;
+    let fogDelta = 0, clearDelta = 0;
+    if (!visNaN && baseW > 0) {
+      if (phenom === 2) {
+        // Description alone 0.7, measured <1000 m full;
+        // a dead visibility field cannot kill a fresh
+        // description, a fresh >=1000 m measurement
+        // overrides it (handled by clearDelta below).
+        fogDelta = baseW * Math.max(0.7 * phenomAge,
+          vis >= 0 && vis < 1000
+            ? Math.min(phenomAge, visAge) : 0);
+        // Contradiction (fog desc vs >=1000 m vis): the
+        // fresher field wins by RAW report time, not
+        // bucketed age factor (BMD bucket is 90 min
+        // wide: an 80-min clear vis and a 5-min fog
+        // desc share factor 1.0, and the old clear
+        // must not kill the new fog). Equal times:
+        // measured vis wins. A dead/future vis field
+        // (visAge 0) never kills. Mirrors Java.
+        if (vis >= 1000 && visAge > 0 &&
+            visObs >= phenomObs) fogDelta = 0;
+      } else if (phenom === 1 && vis >= 0 && vis < 1000)
+        fogDelta = 0.35 * baseW * Math.min(phenomAge, visAge);
+      else if (phenom === 0 && station && vis >= 0 && vis < 1000)
+        fogDelta = 0.5 * baseW * visAge;
+      if (vis >= 1500) clearDelta = -baseW * visAge;
+      else if (vis >= 1000) clearDelta = -0.3 * baseW * visAge;
+      if (phenom === 2 && vis >= 1000 && phenomAge > 0 &&
+          phenomObs > visObs)
+        clearDelta = 0;
+      else if (phenom === -1 && vis >= 0 && vis < 1000)
+        clearDelta = -0.5 * baseW * Math.min(phenomAge, visAge);
+    }
+    // A clear visibility superseded by a newer exact-fog
+    // description on the same row is not current truth:
+    // never canonical ("5.0 km / Dense fog"). Another
+    // row / API / model may supply the display value.
+    const visSuperseded = phenom === 2 && vis >= 1000 &&
+      phenomAge > 0 && phenomObs > visObs;
+    if (station) {
+      stationFog += fogDelta; stationClear += clearDelta;
+      if (r.distKm >= 0 && r.distKm <= 25 &&
+          phenom === 2 && fogDelta > 0) nearStationFog = true;
+      if (!visSuperseded && !visNaN && vis >= 0 && visAge > 0 &&
+          Number.isFinite(r.distKm) &&
+          r.distKm >= 0 && r.distKm <= 45) {
+        const cand = { vis, age: visAge, dist: r.distKm,
+          kind: r.kind,
+          obs: r.visObsMs != null ? r.visObsMs : r.obsMs };
+        // Deterministic tie-break: freshest, nearest,
+        // newest, lowest vis, lowest kind (order-free).
+        if (!bestStation || cand.age > bestStation.age ||
+            (cand.age === bestStation.age &&
+              (cand.dist < bestStation.dist ||
+                (cand.dist === bestStation.dist &&
+                  (cand.obs > bestStation.obs ||
+                    (cand.obs === bestStation.obs &&
+                      (cand.vis < bestStation.vis ||
+                        (cand.vis === bestStation.vis &&
+                          cand.kind < bestStation.kind))))))))
+          bestStation = cand;
+      }
+    } else {
+      if (fogDelta > 0) apiFog += fogDelta;
+      apiClear += clearDelta;
+      if (!visSuperseded && !visNaN && vis >= 0 && visAge > 0) {
+        const cand = { vis, age: visAge, kind: r.kind,
+          obs: r.visObsMs != null ? r.visObsMs : r.obsMs };
+        if (!bestApi || cand.age > bestApi.age ||
+            (cand.age === bestApi.age &&
+              (cand.obs > bestApi.obs ||
+                (cand.obs === bestApi.obs &&
+                  (cand.vis < bestApi.vis ||
+                    (cand.vis === bestApi.vis &&
+                      cand.kind < bestApi.kind))))))
+          bestApi = cand;
+      }
+    }
+    // Borrowed cloud carries its own station distance
+    // (cloudDistKm): weight by that, never the pick's,
+    // exactly as cloudObsMs ages it by its own report
+    // time. A far pick (baseW 0) must not kill a near
+    // borrowed cloud, nor a near pick inflate a far one.
+    const cloudBaseW = station
+      ? stationBase(r.cloudDistKm != null
+          ? r.cloudDistKm : r.distKm)
+      : baseW;
+    if (Number.isFinite(r.cloudPct) && r.cloudPct >= 0 &&
+        cloudBaseW > 0 && cloudAge > 0) {
+      const w = cloudBaseW * cloudAge;
+      cloudSum += Math.min(100, r.cloudPct) * w;
+      cloudWeight += w;
+    }
+  }
+  const fogEvidence = stationFog + Math.min(apiFog, 1.5);
+  // API contradiction never erases station fog: API clear
+  // votes only count when no station fog evidence exists.
+  let score = fogEvidence + stationClear +
+    (stationFog > 0 ? 0 : Math.max(apiClear, -1.5));
+  if (fogEvidence > 0) {
+    let localScore = 0;
+    if (Number.isFinite(loc.spread))
+      localScore += loc.spread <= 1 ? 2.5
+        : loc.spread <= 2 ? 1.5 : loc.spread <= 3 ? 0.5 : 0;
+    if (loc.modelVisM >= 0)
+      localScore += loc.modelVisM < 1000 ? 1
+        : loc.modelVisM < 2000 ? 0.5 : 0;
+    if (loc.modelFog) localScore += 0.5;
+    score += Math.min(localScore, 2.5);
+  }
+  // Soft veto: dry, unsaturated local air with good model
+  // visibility and no near-station exact fog caps the score
+  // at possible, however far stations/APIs vote.
+  if (Number.isFinite(loc.spread) && loc.spread > 4 &&
+      Number.isFinite(loc.rh) && loc.rh >= 0 && loc.rh < 80 &&
+      loc.modelVisM > 5000 && !nearStationFog)
+    score = Math.min(score, 1.4);
+  let state = score >= 4 ? 3 : score >= 2.5 ? 2
+    : score >= 1 ? 1 : score <= -2 ? -1 : 0;
+  // API-only fog is at most LIKELY (2), never CONFIRMED:
+  // only a station can confirm fog (and raise the alert).
+  if (stationFog <= 0 && state > 2) state = 2;
+  if (Number.isFinite(loc.modelCloudPct) &&
+      loc.modelCloudPct >= 0) {
+    cloudSum += Math.min(100, loc.modelCloudPct) * 3;
+    cloudWeight += 3;
+  }
+  let sky = -1;
+  if (cloudWeight > 0) {
+    const pct = cloudSum / cloudWeight;
+    const up = [15, 40, 75], down = [10, 32, 65];
+    if (Number.isFinite(prevSkyCode) &&
+        prevSkyCode >= 0 && prevSkyCode <= 3) {
+      sky = prevSkyCode;
+      while (sky < 3 && pct >= up[sky]) sky++;
+      while (sky > 0 && pct < down[sky - 1]) sky--;
+    } else sky = pct < 15 ? 0 : pct < 40 ? 1
+      : pct < 75 ? 2 : 3;
+  }
+  let visM = -1, visSource = -1;
+  if (bestStation) { visM = bestStation.vis; visSource = 2; }
+  else if (bestApi) { visM = bestApi.vis; visSource = 1; }
+  else if (Number.isFinite(loc.modelVisM) &&
+      loc.modelVisM >= 0) {
+    visM = loc.modelVisM; visSource = 0;
+  }
+  return { state, score, sky, visM, visSource };
+}
+
+// Fog alert re-trigger guard (pure): confirmed fog alerts
+// once per episode. A dip to likely/possible/unknown
+// (2/1/0) inside the same episode (alert already fired
+// within 6 h) must not alert again; only a clear (-1,
+// which also erases fogAlertAt), an alert older than
+// 6 h, or a first confirmation alerts.
+function fogAlertDuePure(fogNow, hasPrev, prevFogState,
+    prevCode, fogAlertAt, now) {
+  if (!fogNow) return false;
+  if (!hasPrev) return true;
+  const prevState = prevFogState != null ? prevFogState
+    : (prevCode === 45 || prevCode === 48) ? 3 : 0;
+  if (prevState === 3) return false;
+  if (prevState >= 0 && fogAlertAt > 0 &&
+      now - fogAlertAt < 6 * 3600 * 1000 &&
+      now - fogAlertAt >= -5 * 60 * 1000) return false;
+  return true;
+}
+
 function cloudCode(code, cover) {
   if (code > 3 || cover < 0) return code;
   if (cover < 15) return 0;
@@ -8217,4 +8962,8 @@ export { emergencyPaceOk, blendStaleForThunder, calibrationAgeOk,
   activeKeepEpisodes, bmdQueueOrder, repushStage,
   step2OrphanPlan, bmdCapDeadStatus, tempGatePure, dhakaClock,
   tempGateHeldFeels, tempGateSwingOk, secondaryBaselineKeep,
-  metarGateUsable };
+  metarGateUsable, fogSkyPure, fogAlertDuePure,
+  metarPickPure, bmdPickPure, metarMergePure,
+  metarPhenom, metarCloudPct,
+  metarVisibM, noaaMetarTokensPure, fogBaselinePure,
+  googlePhenomPure, googleVisMetersPure, bmdFogPhenomPure };

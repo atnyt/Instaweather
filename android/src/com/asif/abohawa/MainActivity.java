@@ -6499,6 +6499,14 @@ public class MainActivity extends Activity{
         // Pressure wide card with gauge (v19), then Visibility/Rain, Dew/Gusts.
         // Real data only, no suggestion text.
         double vis=ui.has("visibility")?ui.optDouble("visibility",-1):-1;
+        int visSource=ui.has("visSource")?ui.optInt("visSource",-1):-1;
+        int fogState=ui.has("fogState")?ui.optInt("fogState",0):0;
+        String visSub=vis>=0?visibilityCue(vis/1000.0):"No data";
+        if(fogState==3) visSub="Dense fog";
+        else if(fogState==2) visSub="Fog likely";
+        if(vis>=0&&visSource==2) visSub+=" \u00B7 Station";
+        else if(vis>=0&&visSource==1) visSub+=" \u00B7 Live";
+        else if(vis>=0&&visSource==0) visSub+=" \u00B7 Model";
         double pressure=ui.has("pressure")?ui.optDouble("pressure",0):0;
         boolean hasRainToday=today!=null&&today.has("rainSum");
         double rainToday=hasRainToday?today.optDouble("rainSum",0):0;
@@ -6508,7 +6516,7 @@ public class MainActivity extends Activity{
         long gustDiff=Math.round(gustKmh)-Math.round(windKmh); // v4.76 delta from displayed rounded ints
         content.addView(rowOf(
             homeDetailCard("Visibility",vis>=0?String.format(Locale.ENGLISH,"%.1f km",vis/1000.0):"--",
-                vis>=0?visibilityCue(vis/1000.0):"No data",false),
+                visSub,false),
             homeDetailCard("Precipitation",
                 ui.has("rainProb")?ui.optInt("rainProb",0)+"%":"--",
                 hasRainToday?"Next 2h \u00B7 "

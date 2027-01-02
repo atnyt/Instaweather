@@ -1821,20 +1821,93 @@ public class PendingAlerts {
     // v4.13 H6: held local alert dedupe is burned only on
     // confirmed delivery, never at queue time. localKeys is
     // "key:sev,key:sev" carried inside the queue entry.
+    // Burn identity resolution (pure): explicit
+    // "key:sev" tokens always win over a bare "key"
+    // token, wherever each sits in the union. A bare
+    // token (old/merged payload guardCsv) used to be
+    // processed last and overwrote alertsev_<key> with
+    // the whole bundle's sev (fog:2 beside wind sev3
+    // stored alertsev_fog=3, suppressing a later fog
+    // escalation). Bare keys burn at bundle sev only
+    // when no explicit token names them; several
+    // explicit tokens for one key keep the highest.
+    // Returns deduped "key:sev" csv, "" when no valid
+    // key (the old length check could never fire: a
+    // hardcoded "," was joined into the string).
+    static String burnKeysPure(String localKeys,
+            String guardCsv, int bundleSev) {
+        java.util.LinkedHashMap<String,Integer> explicit =
+            new java.util.LinkedHashMap<String,Integer>();
+        java.util.LinkedHashSet<String> bare =
+            new java.util.LinkedHashSet<String>();
+        for (String part : ((localKeys == null ? "" : localKeys)
+                + "," + (guardCsv == null ? "" : guardCsv))
+                .split("[,+\\s]+")) {
+            String tok = part.trim().toLowerCase(
+                java.util.Locale.ENGLISH);
+            if (tok.length() == 0) continue;
+            int c = tok.lastIndexOf(':');
+            String key = c > 0 ? tok.substring(0, c) : tok;
+            if (key.equals("fog_now")) key = "fog";
+            if (!key.matches("[a-z0-9_]+")) continue;
+            int sev = -1; boolean sevParsed = false;
+            if (c > 0) try {
+                sev = Integer.parseInt(tok.substring(c + 1));
+                sevParsed = true;
+            } catch (Exception ignored) {}
+            // Clamp to the real sev range: a corrupt
+            // token (fog:99, fog:-1) must not burn
+            // alertsev 99 or fall back to bundle sev
+            // and suppress every later escalation.
+            if (sevParsed) {
+                sev = Math.max(1, Math.min(3, sev));
+                Integer prev = explicit.get(key);
+                if (prev == null || sev > prev)
+                    explicit.put(key, sev);
+            } else bare.add(key);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String,Integer> e
+                : explicit.entrySet()) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(e.getKey()).append(":")
+              .append(e.getValue());
+        }
+        // Bare keys burn at bundle sev, clamped like
+        // explicit tokens: a corrupt queue entry
+        // (sev 99) must not burn alertsev 99 either.
+        int bareSev = Math.max(1, Math.min(3, bundleSev));
+        for (String key : bare) {
+            if (explicit.containsKey(key)) continue;
+            if (sb.length() > 0) sb.append(",");
+            sb.append(key).append(":").append(bareSev);
+        }
+        return sb.toString();
+    }
     static void burnLocalDedupe(Context app, JSONObject a, long now) {
         try {
-            String lk = a.optString("localKeys", "");
+            // Burn the full identity union: a partial
+            // localKeys missing fog beside a guardCsv
+            // carrying it left the guard unburned.
+            String lk = burnKeysPure(
+                a.optString("localKeys", ""),
+                entryGuardCsv(a), a.optInt("sev", 1));
             if (lk.length() == 0) return;
             SharedPreferences pr = prefs(app);
             SharedPreferences.Editor ed = pr.edit();
             String localEvents = pr.getString("localEventIds", "");
+            // lk is already sanitized "key:sev" csv from
+            // burnKeysPure (trim/lowercase/fog_now/regex/
+            // clamp done there); just split and burn.
             for (String part : lk.split(",")) {
                 int c = part.lastIndexOf(':');
                 if (c <= 0) continue;
                 String key = part.substring(0, c);
-                int ksev = 1;
-                try { ksev = Integer.parseInt(part.substring(c + 1)); }
-                catch (Exception ignored) {}
+                int ksev;
+                try {
+                    ksev = Integer.parseInt(
+                        part.substring(c + 1));
+                } catch (Exception e) { continue; }
                 ed.putLong("alert_" + key, now)
                   .putInt("alertsev_" + key, ksev);
                 if ("rain_start".equals(key))

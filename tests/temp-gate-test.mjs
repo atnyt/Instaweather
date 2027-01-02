@@ -203,7 +203,12 @@ ok(w.metarGateUsable({ tempC: 19, obsMs: now - 10 * 60000,
   !w.metarGateUsable({ tempC: 19, obsMs: now - 10 * 60000,
     prevTemp: 21, prevObsMs: now - 130 * 60000 }, null, now) &&
   w.metarGateUsable({ tempC: 19, obsMs: now - 10 * 60000 },
-    { metarTemp: 21, metarObsMs: now - 40 * 60000 }, now),
+    { metarTemp: 21, metarObsMs: now - 40 * 60000 }, now) &&
+  // Conflicted prev time must not pair with stored temp:
+  // stored pair is 180 min old, gap too wide, not usable.
+  !w.metarGateUsable({ tempC: 24, obsMs: now - 10 * 60000,
+      prevObsMs: now - 70 * 60000 },
+    { metarTemp: 20, metarObsMs: now - 180 * 60000 }, now),
   'metar usable needs fresh pair, else WA fallback');
 // 5b: WeatherAPI without obs time / future-dated never confirms.
 g = w.tempGatePure({ ...base, candidate: 19, metar: null,

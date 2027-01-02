@@ -1853,7 +1853,7 @@ public class WeatherEngine {
             new java.util.LinkedHashSet<String>();
         for(String part:new String[]{keys,key,localKeys,
                 type,scopeKind})
-            if(part!=null) for(String k:part.split("[,+]")){
+            if(part!=null) for(String k:part.split("[,+\\s]+")){
                 String t=k.trim();
                 if(t.length()>0) out.add(t);
             }
@@ -2363,6 +2363,486 @@ public class WeatherEngine {
         if(otherVisKnown) return true;
         return bmdVisAt>0&&now-bmdVisAt
             <=2*3600*1000L-10*60*1000L;
+    }
+
+    // ---- Batch1 weighted fog/sky evidence (mirrored in JS) ----
+    // Evidence row 10 cols {kind,distKm,obsMs,visM,phenom,
+    // cloudPct,visObsMs,phenomObsMs,cloudObsMs}: cols 6-8
+    // are the per-field report times; a 6-col row ages
+    // every field by obsMs. kind 0 METAR,1 BMD,
+    // 2 WeatherAPI,3 OpenWeather,4 Google; phenom 2 exact
+    // FG,1 partial (MI/BC/PR/VC),0 none,-1 non-fog HZ/FU.
+    // local {spreadC,rh,modelVisM,modelCloudPct,
+    // modelFogCode}. Returns {state,score,skyCode,visM,
+    // visSource}: state 3 confirmed,2 likely,1 possible,
+    // 0 unknown,-1 clear; visSource 2 station,1 api,
+    // 0 model,-1 none.
+    static double fogAgeFactor(double kind,double obsAtMs,long now){
+        if(!(obsAtMs>0)||Double.isNaN(obsAtMs)
+                ||Double.isInfinite(obsAtMs)) return 0;
+        double ageMin=(now-obsAtMs)/60000.0;
+        if(ageMin<-5) return 0; // future-dated >5 min: no vote
+        if(kind==1) return ageMin<=90?1:ageMin<=180?0.5:0;
+        return ageMin<=45?1:ageMin<=75?0.5:0;
+    }
+    static double fogBaseWeight(double kind,double distKm){
+        if(kind<=1){
+            if(!(distKm>=0)||Double.isNaN(distKm)
+                    ||Double.isInfinite(distKm)) return 0;
+            if(distKm<=10) return 4;
+            if(distKm<=25) return 2.5;
+            if(distKm<=45) return 1.2;
+            return 0;
+        }
+        return 1.5;
+    }
+    static double[] fogSkyPure(double[][] ev,double[] local,
+            long now,int prevSkyCode){
+        double spread=local!=null&&local.length>0?local[0]:Double.NaN;
+        double rh=local!=null&&local.length>1?local[1]:-1;
+        double modelVis=local!=null&&local.length>2?local[2]:-1;
+        double modelCloud=local!=null&&local.length>3?local[3]:-1;
+        double modelFog=local!=null&&local.length>4?local[4]:0;
+        double stationFog=0,stationClear=0,apiFog=0,apiClear=0;
+        double cloudSum=0,cloudW=0;
+        boolean nearExactFog=false;
+        // Canonical visibility candidates: freshest first
+        // (age factor), then nearest station / newest API.
+        double bestStVis=-1,bestStAge=-1,bestStDist=0,bestStObs=0;
+        double bestStKind=99;
+        double bestApiVis=-1,bestApiAge=-1,bestApiObs=0;
+        double bestApiKind=99;
+        if(ev!=null) for(double[] r:ev){
+            if(r==null||r.length<6) continue;
+            double kind=r[0];
+            if(Double.isNaN(kind)||Double.isInfinite(kind)
+                    ||kind<0||kind>4) continue;
+            boolean station=kind<=1;
+            double dist=r[1],obs=r[2],cloud=r[5];
+            double baseW=fogBaseWeight(kind,dist);
+            // Per-field age: vis/phenom/cloud each age by
+            // their own report time (cols 6-8, default
+            // obsMs on a 6-col row). An old BMD fog
+            // description beside a fresh visibility must
+            // not vote fresh, and a fresh fog description
+            // must not be cancelled by an old clear
+            // visibility (or the reverse).
+            double visObs=r.length>6?r[6]:obs;
+            double phenomObs=r.length>7?r[7]:obs;
+            double cloudObs=r.length>8?r[8]:obs;
+            double visAge=fogAgeFactor(kind,visObs,now);
+            double phenomAge=fogAgeFactor(kind,phenomObs,now);
+            double cloudAge=fogAgeFactor(kind,cloudObs,now);
+            // NaN visibility is a broken reading, not
+            // "missing" (-1): neither fog nor clear
+            // credit, never canonical visibility.
+            boolean visNaN=Double.isNaN(r[3]);
+            double vis=!visNaN&&!Double.isInfinite(r[3])?r[3]:-1;
+            double phenom=Double.isNaN(r[4])
+                    ||Double.isInfinite(r[4])?0:r[4];
+            double fogDelta=0,clearDelta=0;
+            if(!visNaN&&baseW>0){
+                if(phenom==2){
+                    // Description alone 0.7, measured
+                    // <1000 m full; a dead visibility
+                    // field cannot kill a fresh
+                    // description, a fresh >=1000 m
+                    // measurement overrides it (clearDelta
+                    // below).
+                    fogDelta=baseW*Math.max(0.7*phenomAge,
+                        vis>=0&&vis<1000
+                            ?Math.min(phenomAge,visAge):0);
+                    // Contradiction (fog desc vs >=1000 m
+                    // vis): the fresher field wins by RAW
+                    // report time, not bucketed age factor
+                    // (BMD bucket is 90 min wide: an 80-min
+                    // clear vis and a 5-min fog desc share
+                    // factor 1.0, and the old clear must
+                    // not kill the new fog). Equal times:
+                    // measured vis wins. A dead/future
+                    // vis field (visAge 0) never kills.
+                    if(vis>=1000&&visAge>0
+                            &&visObs>=phenomObs)
+                        fogDelta=0;
+                }else if(phenom==1&&vis>=0&&vis<1000)
+                    fogDelta=0.35*baseW
+                        *Math.min(phenomAge,visAge);
+                else if(phenom==0&&station&&vis>=0&&vis<1000)
+                    fogDelta=0.5*baseW*visAge;
+                if(vis>=1500) clearDelta=-baseW*visAge;
+                else if(vis>=1000)
+                    clearDelta=-0.3*baseW*visAge;
+                if(phenom==2&&vis>=1000&&phenomAge>0
+                        &&phenomObs>visObs)
+                    clearDelta=0;
+                else if(phenom==-1&&vis>=0&&vis<1000)
+                    clearDelta=-0.5*baseW
+                        *Math.min(phenomAge,visAge);
+            }
+            // A clear visibility superseded by a newer
+            // exact-fog description on the same row is
+            // not current truth: it must not become the
+            // canonical visibility ("5.0 km / Dense fog")
+            // beside the fog state it no longer supports.
+            // Another row / API / model may still supply
+            // the displayed visibility. Mirrors JS.
+            boolean visSuperseded=phenom==2&&vis>=1000
+                &&phenomAge>0&&phenomObs>visObs;
+            if(station){
+                stationFog+=fogDelta;
+                stationClear+=clearDelta;
+                if(dist>=0&&dist<=25&&phenom==2
+                        &&fogDelta>0) nearExactFog=true;
+                if(!visSuperseded&&!visNaN&&vis>=0&&visAge>0
+                        &&!Double.isNaN(dist)
+                        &&!Double.isInfinite(dist)
+                        &&dist>=0&&dist<=45){
+                    // Deterministic tie-break (evidence
+                    // order must not decide): freshest,
+                    // nearest, newest, then LOWEST vis
+                    // (conservative), then lowest kind.
+                    if(bestStAge<0||visAge>bestStAge
+                            ||(visAge==bestStAge
+                                &&(dist<bestStDist
+                                    ||(dist==bestStDist
+                                        &&(visObs>bestStObs
+                                            ||(visObs==bestStObs
+                                                &&(vis<bestStVis
+                                                    ||(vis==bestStVis
+                                                        &&kind<bestStKind)))))))){
+                        bestStVis=vis; bestStAge=visAge;
+                        bestStDist=dist; bestStObs=visObs;
+                        bestStKind=kind;
+                    }
+                }
+            }else{
+                if(fogDelta>0) apiFog+=fogDelta;
+                apiClear+=clearDelta;
+                if(!visSuperseded&&!visNaN&&vis>=0&&visAge>0){
+                    if(bestApiAge<0||visAge>bestApiAge
+                            ||(visAge==bestApiAge
+                                &&(visObs>bestApiObs
+                                    ||(visObs==bestApiObs
+                                        &&(vis<bestApiVis
+                                            ||(vis==bestApiVis
+                                                &&kind<bestApiKind)))))){
+                        bestApiVis=vis; bestApiAge=visAge;
+                        bestApiObs=visObs; bestApiKind=kind;
+                    }
+                }
+            }
+            // Borrowed cloud (nearest cloud station
+            // filling a fog/vis pick with no cloud)
+            // carries its OWN distance in col 9: weight
+            // by the cloud station's distance, never
+            // the pick's, exactly as cloudObs ages it
+            // by the cloud report time. A far pick
+            // (baseW 0) must not kill a near borrowed
+            // cloud, nor a near pick inflate a far one.
+            double cloudDist=r.length>9?r[9]:dist;
+            double cloudBaseW=station
+                ?fogBaseWeight(kind,cloudDist):baseW;
+            if(!Double.isNaN(cloud)&&!Double.isInfinite(cloud)
+                    &&cloud>=0&&cloudBaseW>0&&cloudAge>0){
+                double w=cloudBaseW*cloudAge;
+                cloudSum+=Math.min(100,cloud)*w;
+                cloudW+=w;
+            }
+        }
+        double fogEvidence=stationFog+Math.min(apiFog,1.5);
+        // API contradiction never erases station fog: API
+        // clear votes only count when no station fog
+        // evidence exists.
+        double score=fogEvidence+stationClear
+            +(stationFog>0?0:Math.max(apiClear,-1.5));
+        if(fogEvidence>0){
+            double localScore=0;
+            if(!Double.isNaN(spread)&&!Double.isInfinite(spread))
+                localScore+=spread<=1?2.5:spread<=2?1.5
+                    :spread<=3?0.5:0;
+            if(modelVis>=0)
+                localScore+=modelVis<1000?1
+                    :modelVis<2000?0.5:0;
+            if(modelFog!=0&&!Double.isNaN(modelFog))
+                localScore+=0.5;
+            score+=Math.min(localScore,2.5);
+        }
+        // Soft veto: dry air + clear model vis, no near
+        // exact station fog: at most POSSIBLE, never
+        // LIKELY.
+        if(!Double.isNaN(spread)&&!Double.isInfinite(spread)
+                &&spread>4&&!Double.isNaN(rh)
+                &&!Double.isInfinite(rh)&&rh>=0&&rh<80
+                &&modelVis>5000&&!nearExactFog)
+            score=Math.min(score,1.4);
+        int state=score>=4?3:score>=2.5?2:score>=1?1
+            :score<=-2?-1:0;
+        // API-only fog is at most LIKELY (2), never
+        // CONFIRMED: only a station can confirm fog (and
+        // raise the alert).
+        if(stationFog<=0&&state>2) state=2;
+        if(!Double.isNaN(modelCloud)
+                &&!Double.isInfinite(modelCloud)
+                &&modelCloud>=0){
+            cloudSum+=Math.min(100,modelCloud)*3;
+            cloudW+=3;
+        }
+        double sky=-1;
+        if(cloudW>0){
+            double pct=cloudSum/cloudW;
+            double[] up={15,40,75},down={10,32,65};
+            if(prevSkyCode>=0&&prevSkyCode<=3){
+                int s=prevSkyCode;
+                while(s<3&&pct>=up[s]) s++;
+                while(s>0&&pct<down[s-1]) s--;
+                sky=s;
+            }else sky=pct<15?0:pct<40?1:pct<75?2:3;
+        }
+        double visM,visSource;
+        if(bestStAge>=0){ visM=bestStVis; visSource=2; }
+        else if(bestApiAge>=0){ visM=bestApiVis; visSource=1; }
+        else if(modelVis>=0&&!Double.isNaN(modelVis)
+                &&!Double.isInfinite(modelVis)){
+            visM=modelVis; visSource=0;
+        }else{ visM=-1; visSource=-1; }
+        return new double[]{state,score,sky,visM,visSource};
+    }
+    // Fog alert re-trigger guard (pure, mirrors JS
+    // fogAlertDuePure): confirmed fog alerts once per
+    // episode. A dip to likely/possible/unknown (2/1/0)
+    // inside the same episode (alert already fired
+    // within 6 h) must not alert again; only a clear
+    // (-1, which also erases alert_fog), an alert older
+    // than 6 h, or a first confirmation alerts.
+    // prevFogState -99 = unknown (fall back to
+    // prevCode 45 = was confirmed).
+    static boolean fogAlertDuePure(boolean fogNow,
+            boolean hasPrev,int prevFogState,int prevCode,
+            long fogAlertAt,long now){
+        if(!fogNow) return false;
+        if(!hasPrev) return true;
+        int prevState=prevFogState!=-99?prevFogState
+            :(prevCode==45||prevCode==48)?3:0;
+        if(prevState==3) return false;
+        if(prevState>=0&&fogAlertAt>0
+                &&now-fogAlertAt<6L*3600*1000
+                &&now-fogAlertAt>=-5L*60*1000) return false;
+        return true;
+    }
+    // Fog baseline store state (pure, server
+    // fogBaselinePure parity): confirmed fog stores 3
+    // only when delivered/held fresh, alerted within
+    // 6 h, server-suppressed, or continuously evaluated
+    // (last fog evaluation <=45 min ago). A long
+    // fog-evaluation gap (rain checks refresh lastCheck
+    // but not lastFogEvalAt) stores likely (2) so the
+    // next recent check alerts once instead of prev=3
+    // blocking forever.
+    static int fogStoreStatePure(int fogState,
+            int prevFogState,long lastFogEvalAt,
+            boolean fogInFresh,boolean alertedRecently,
+            boolean serverSuppressed,long now){
+        if(fogState!=3) return fogState;
+        boolean fogRecent=lastFogEvalAt>0
+            &&now-lastFogEvalAt<=45L*60*1000
+            &&now-lastFogEvalAt>=-5L*60*1000;
+        if(prevFogState==3&&fogRecent) return 3;
+        if(fogInFresh||alertedRecently||serverSuppressed)
+            return 3;
+        return 2;
+    }
+    // Held/deferred fog re-due (pure): the baseline stores
+    // lastFogState=3 when a sev2 fog alert is only HELD
+    // (screen off + sound off) or deferred, so prev=3 alone
+    // must not burn the guard forever. fogHeldAt is stamped
+    // at that hold; a later confirmed delivery burns
+    // alert_fog (flush) or serverAlert_fog (server) at/after
+    // the hold and blocks re-due for the episode. Only when
+    // the held entry is gone/expired (no live queued fog
+    // copy) and the sev2 hold window (3 h) has passed does
+    // continuing confirmed fog alert again, once per hold.
+    static boolean fogHeldReduePure(boolean fogNow,
+            int prevFogState,long fogAlertAt,long serverFogAt,
+            long fogHeldAt,boolean liveQueuedFog,long now){
+        return fogNow&&prevFogState==3&&fogHeldAt>0
+            &&now-fogHeldAt>=3L*3600*1000
+            &&fogAlertAt<fogHeldAt&&serverFogAt<fogHeldAt
+            &&!liveQueuedFog;
+    }
+    // Fog alert creation gate (pure): due or held-re-due,
+    // but never while a live queued fog copy is still
+    // waiting. A 3 -> 2 -> 3 dip makes fogAlertDuePure
+    // due again while the first sev2 copy is still held;
+    // creating a second alert then buzzes twice (once
+    // now, once when the held entry flushes). The held
+    // copy is the episode's alert; re-due only fires
+    // after it expires undelivered (fogHeldReduePure).
+    static boolean fogAlertCreatePure(boolean fogNow,
+            boolean hasPrev,int prevFogState,int prevCode,
+            long fogAlertAt,long serverFogAt,long fogHeldAt,
+            boolean liveQueuedFog,long now){
+        if(!fogNow||liveQueuedFog) return false;
+        return fogAlertDuePure(fogNow,hasPrev,prevFogState,
+                prevCode,fogAlertAt,now)
+            ||fogHeldReduePure(fogNow,prevFogState,
+                fogAlertAt,serverFogAt,fogHeldAt,
+                liveQueuedFog,now);
+    }
+    // Live (non-expired) queued local copy carrying the fog
+    // key: a held/deferred entry still waiting must not be
+    // duplicated by the re-due above. Entries stay in prefs
+    // until delivery is confirmed, so in-flight copies count.
+    static boolean liveQueuedFog(SharedPreferences pr,long now){
+        try{
+            JSONArray arr=new JSONArray(
+                pr.getString("localPending","[]"));
+            for(int i=0;i<arr.length();i++){
+                JSONObject q=arr.optJSONObject(i);
+                if(q==null
+                        ||PendingAlerts.pendingExpiredEntry(q,now))
+                    continue;
+                // Cancel/update entries are not a live fog
+                // alert copy; counting them blocked a real
+                // new fog alert.
+                String action=q.optString("action","")
+                    .trim().toLowerCase(Locale.ENGLISH);
+                if(action.startsWith("update")
+                        ||isCancelActionPure(action))
+                    continue;
+                // Full queue identity union (old payloads
+                // may carry only key/type/hazard), any
+                // separator/case.
+                String keys=PendingAlerts.entryGuardCsv(q)
+                    +","+q.optString("hazard","");
+                for(String tok:keys.toLowerCase(
+                        Locale.ENGLISH).split("[,+\\s]+")){
+                    String k=tok.trim();
+                    if(k.equals("fog")||k.startsWith("fog:")
+                            ||k.equals("fog_now")
+                            ||k.startsWith("fog_now:"))
+                        return true;
+                }
+            }
+        }catch(Exception ignored){}
+        return false;
+    }
+    // METAR wxString exact-token phenom: FG/FZFG=2,
+    // MIFG/BCFG/PRFG/VCFG=1, HZ/FU (no FG)=-1, else 0.
+    // Case-insensitive (lowercase wxString still counts);
+    // substrings never match (BR/FZRA/CAVOK stay 0).
+    static int metarPhenom(String wx){
+        if(wx==null) return 0;
+        int out=0;
+        for(String tok:wx.trim().split("\\s+")){
+            String t=tok.toUpperCase(Locale.ENGLISH);
+            while(t.startsWith("+")||t.startsWith("-"))
+                t=t.substring(1);
+            if(t.equals("FG")||t.equals("FZFG")) return 2;
+            if(t.equals("MIFG")||t.equals("BCFG")
+                    ||t.equals("PRFG")||t.equals("VCFG"))
+                out=Math.max(out,1);
+            else if((t.equals("HZ")||t.equals("FU"))&&out==0)
+                out=-1;
+        }
+        return out;
+    }
+    static double metarCloudPct(String cover){
+        if(cover==null) return -1;
+        String c=cover.toUpperCase(Locale.ENGLISH);
+        if(c.equals("CLR")||c.equals("SKC")
+                ||c.equals("NSC")||c.equals("CAVOK")) return 0;
+        if(c.equals("FEW")) return 25;
+        if(c.equals("SCT")) return 50;
+        if(c.equals("BKN")) return 75;
+        if(c.equals("OVC")||c.equals("VV")) return 100;
+        return -1;
+    }
+    // Highest layer wins across cover + clouds[] array:
+    // a SCT cover beside an OVC layer must not understate
+    // cloudiness, and CAVOK-only reports still answer 0.
+    static double metarCloudPct(String cover,JSONArray clouds){
+        double out=metarCloudPct(cover);
+        if(clouds!=null) for(int i=0;i<clouds.length();i++){
+            JSONObject layer=clouds.optJSONObject(i);
+            if(layer!=null) out=Math.max(out,
+                metarCloudPct(layer.optString("cover","")));
+        }
+        return out;
+    }
+    // METAR visib (statute miles) -> metres, -1 unknown.
+    // The JSON value is a number OR a string like "10+"
+    // (more than 10 SM): optDouble("10+") fell back to
+    // -1 and a clear station lost its clear vote. Also
+    // parses fractions ("1/2", "1 1/2") exactly.
+    static double metarVisibM(Object v){
+        double miles=-1;
+        if(v instanceof Number){
+            miles=((Number)v).doubleValue();
+        }else if(v instanceof String){
+            String s=((String)v).trim();
+            // Strict METAR visibility shapes only, JS
+            // mirror identical: integer/decimal, integer+
+            // ("10+"), one proper fraction ("1/2"), or
+            // one mixed number ("1 1/2"). Anything else
+            // ("1 1 1/2", "1/2 1/2", "1 3/2", "3/2",
+            // "1.5/2", "1/2+", "1e2") is malformed -1,
+            // never silently summed into a clear vote.
+            try{
+                if(s.matches("[0-9]+\\+"))
+                    miles=Double.parseDouble(
+                        s.substring(0,s.length()-1));
+                else if(s.matches("[0-9]+(\\.[0-9]+)?"))
+                    miles=Double.parseDouble(s);
+                else if(s.matches("[0-9]+/[0-9]+")){
+                    String[] ab=s.split("/",-1);
+                    double num=Double.parseDouble(ab[0]);
+                    double den=Double.parseDouble(ab[1]);
+                    if(den==0||num>den) return -1;
+                    miles=num/den;
+                }else if(s.matches("[0-9]+ [0-9]+/[0-9]+")){
+                    String[] p=s.split(" ",-1);
+                    String[] ab=p[1].split("/",-1);
+                    double num=Double.parseDouble(ab[0]);
+                    double den=Double.parseDouble(ab[1]);
+                    if(den==0||num>=den) return -1;
+                    miles=Double.parseDouble(p[0])+num/den;
+                }else return -1;
+            }catch(Exception e){ return -1; }
+        }
+        if(Double.isNaN(miles)||Double.isInfinite(miles)
+                ||miles<0) return -1;
+        return miles*1609.34;
+    }
+    // RFC3339 (Google currentTime) -> epoch ms, 0 on
+    // failure. java.time (minSdk 26) first: Instant.parse
+    // takes Z/fractional seconds, OffsetDateTime takes
+    // +06:00 offsets; SimpleDateFormat stays as a safe
+    // fallback for odd shapes, never throwing out.
+    static long parseRfc3339Ms(String str){
+        if(str==null) return 0;
+        String s=str.trim();
+        if(s.length()==0) return 0;
+        try{
+            return java.time.Instant.parse(s).toEpochMilli();
+        }catch(Exception e){}
+        try{
+            return java.time.OffsetDateTime.parse(s)
+                .toInstant().toEpochMilli();
+        }catch(Exception e){}
+        String[] pats={"yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"};
+        for(String pat:pats){
+            try{
+                SimpleDateFormat f=new SimpleDateFormat(pat,
+                    Locale.ENGLISH);
+                f.setTimeZone(TimeZone.getTimeZone("UTC"));
+                f.setLenient(false);
+                return f.parse(s).getTime();
+            }catch(Exception e){}
+        }
+        return 0;
     }
     // UPDATE recognition: update / update-silent /
     // update_silent all are episode updates.
@@ -4374,12 +4854,144 @@ public class WeatherEngine {
             +(googleCallsToday(pr,pref)+1)).commit();
         return true;
     }
-    // Fog vote only on measured visibility under 1 km (same rule as
-    // every other source); a FOG condition type with no visibility
-    // reading also counts, HAZE never does.
-    static boolean googleFogFlag(String type,double visM){
-        if(visM>=0) return visM<1000;
-        return type!=null&&type.toUpperCase(Locale.ENGLISH).contains("FOG");
+    // Google condition type -> phenom: exact FOG only is
+    // partial fog evidence (1); LIGHT_FOG/HAZE/etc. never
+    // invent a fog vote (mirrors JS googlePhenomPure).
+    // Corroboration only: fogSkyPure scores phenom 1
+    // solely beside a measured visibility under 1 km,
+    // so an exact FOG type with no visibility reading
+    // votes 0 by design (the old googleFogFlag helper
+    // claiming otherwise was dead code, removed).
+    static int googlePhenomPure(String type){
+        return type!=null&&type.toUpperCase(Locale.ENGLISH)
+            .equals("FOG")?1:0;
+    }
+    // Google refetch cooldown (pure): a response whose
+    // currentTime is missing/unparseable or already
+    // stale can never satisfy the cache freshness
+    // check, so without a cooldown every weather check
+    // bypassed the 30 min cache and burned demo quota
+    // until the daily cap. Blocked until retryAt;
+    // force (Safe status check) always goes through.
+    static boolean googleRetryBlockedPure(long now,
+            long retryAt,boolean force){
+        return !force&&retryAt>now;
+    }
+    // Per-place Google cooldown map: "lat,lon,until;..."
+    // (max 8 live entries). One global retryAt+lat/lon
+    // was overwritten by a fetch at another place, so
+    // returning inside the cooldown burned quota again.
+    // A place is the same within 0.02 deg, as the cache.
+    static boolean googleRetryBlockedForPlacePure(
+            String map,double lat,double lon,long now,
+            boolean force){
+        if(force||map==null) return false;
+        for(String e:map.split(";")){
+            String[] p=e.split(",",-1);
+            if(p.length!=3) continue;
+            try{
+                double la=Double.parseDouble(p[0]);
+                double lo=Double.parseDouble(p[1]);
+                long until=Long.parseLong(p[2]);
+                if(until>now&&Math.abs(lat-la)<0.02
+                        &&Math.abs(lon-lo)<0.02)
+                    return true;
+            }catch(Exception ex){}
+        }
+        return false;
+    }
+    // Set (retryAt>now) or clear (retryAt<=now) this
+    // place's cooldown, prune expired/malformed entries,
+    // keep at most the 8 latest-expiring places.
+    static String googleRetryMapPure(String map,
+            double lat,double lon,long now,long retryAt){
+        java.util.List<String> keep=
+            new java.util.ArrayList<>();
+        java.util.List<Long> untils=
+            new java.util.ArrayList<>();
+        if(map!=null) for(String e:map.split(";")){
+            String[] p=e.split(",",-1);
+            if(p.length!=3) continue;
+            try{
+                double la=Double.parseDouble(p[0]);
+                double lo=Double.parseDouble(p[1]);
+                long until=Long.parseLong(p[2]);
+                if(until<=now) continue;
+                if(Math.abs(lat-la)<0.02
+                        &&Math.abs(lon-lo)<0.02) continue;
+                keep.add(e); untils.add(until);
+            }catch(Exception ex){}
+        }
+        if(retryAt>now){
+            keep.add(String.format(Locale.ENGLISH,
+                "%.5f,%.5f,%d",lat,lon,retryAt));
+            untils.add(retryAt);
+        }
+        while(keep.size()>8){
+            int drop=0;
+            for(int i=1;i<keep.size();i++)
+                if(untils.get(i)<untils.get(drop)) drop=i;
+            keep.remove(drop); untils.remove(drop);
+        }
+        StringBuilder b=new StringBuilder();
+        for(String e:keep){
+            if(b.length()>0) b.append(';');
+            b.append(e);
+        }
+        return b.toString();
+    }
+    // Observation time usable as evidence/cache proof:
+    // present, not future-dated beyond clock skew, and
+    // inside the 75 min score-age window.
+    static boolean googleObsUsablePure(long obsMs,long now){
+        return obsMs>0&&obsMs<=now+5*60*1000L
+            &&now-obsMs<=75*60*1000L;
+    }
+    // Google visibility distance -> metres, explicit
+    // unit only: KILOMETERS x1000, MILES x1609.34,
+    // METERS as-is; anything else (missing/lowercase/
+    // unknown enum) is -1 unknown, never guessed km
+    // (a metres value read as km would fake clear).
+    static double googleVisMetersPure(double d,String unit){
+        if(Double.isNaN(d)||Double.isInfinite(d)||d<0)
+            return -1;
+        if("KILOMETERS".equals(unit)) return d*1000;
+        if("MILES".equals(unit)) return d*1609.34;
+        if("METERS".equals(unit)) return d;
+        return -1;
+    }
+    // BMD present-weather description -> phenom (mirrors
+    // JS bmdFogPhenomPure). BMD WIS2 labels are WMO BUFR
+    // 0-20-003 text (verified live 2027-01-02):
+    // "FOG OR ICE FOG, SKY VISIBLE/INVISIBLE" is fog at
+    // the station now = exact (2); "...AT A DISTANCE..."
+    // (ww40, VCFG analogue) and "...IN PATCHES" (ww41,
+    // BCFG analogue) are partial (1), voting only beside
+    // measured visibility under 1 km; plain exact
+    // "FOG OR ICE FOG" is ww28, fog in the PRECEDING
+    // hour, not now = 0 (checked first: it prefixes
+    // every other fog label); shallow-fog labels
+    // "PATCHES"/"MORE OR LESS CONTINUOUS" (ww11/12, no
+    // FOG substring) are partial (1); MIST/HAZE = 0.
+    // The old contains("FOG") scored distance, patches
+    // and ceased fog all exact, and missed shallow fog.
+    static int bmdFogPhenomPure(String description){
+        if(description==null) return 0;
+        String d=description.trim()
+            .toUpperCase(Locale.ENGLISH);
+        if(d.equals("FOG OR ICE FOG")) return 0;
+        if(d.equals("PATCHES")
+                ||d.equals("MORE OR LESS CONTINUOUS")
+                ||d.contains("SHALLOW")) return 1;
+        if(!d.contains("FOG")) return 0;
+        if(d.contains("AT A DISTANCE")
+                ||d.contains("IN PATCHES")
+                ||d.contains("PATCHES OF")
+                ||d.contains("PATCHY")
+                ||d.contains("VICINITY")
+                ||d.contains("PARTIAL")
+                ||d.contains("NEARBY")) return 1;
+        return 2;
     }
     // Agreed sky from key-API votes: one vote raises at most to
     // Partly Cloudy (2); two or more raise to their agreed level
@@ -4392,12 +5004,18 @@ public class WeatherEngine {
         java.util.Collections.sort(v);
         return v.get(v.size()-2);
     }
-    // Google Weather current conditions as one Fog/Cloudy vote row
-    // {sky, visM, fogFlag}. Cached 30 min per place (max ~48 calls a
-    // day, well inside the demo guard). force=true skips the cache
-    // (Safe save check). Returns true when Google answered.
+    // Google Weather current conditions as one evidence row
+    // {4,0,obsAtMs,visM,phenom,cloudPct}; FOG type is partial
+    // (phenom 1, corroboration only). Cached 30 min per place;
+    // a cached row whose obsAt is >75 min old is refetched
+    // (score age factor also zeroes it). Old 3-field cache
+    // format is ignored. force=true skips cache (Safe check;
+    // a short row there only needs the status side effect).
     static boolean googleSkyFetch(Context ctx,SharedPreferences pr,double lat,double lon,
             double[] row,boolean force){
+        double[] r=row!=null&&row.length>=6?row
+            :new double[]{-1,0,0,-1,0,-1};
+        r[0]=-1; r[1]=0; r[2]=0; r[3]=-1; r[4]=0; r[5]=-1;
         String key=SecretStore.get(pr,"googleDemoKey");
         if(key==null||key.length()<8) return false;
         long now=System.currentTimeMillis();
@@ -4406,14 +5024,33 @@ public class WeatherEngine {
                 &&Math.abs(lon-pr.getFloat("googleVoteLon",0))<0.02){
             try{
                 String[] parts=pr.getString("googleVoteCache","").split(",");
-                if(parts.length==3){
-                    row[0]=Double.parseDouble(parts[0]);
-                    row[1]=Double.parseDouble(parts[1]);
-                    row[2]=Double.parseDouble(parts[2]);
-                    return row[0]>=0||row[1]>=0;
+                if(parts.length==6){
+                    double[] c=new double[6];
+                    for(int i=0;i<6;i++) c[i]=Double.parseDouble(parts[i]);
+                    if(c[0]==4&&googleObsUsablePure(
+                            (long)c[2],now)){
+                        System.arraycopy(c,0,r,0,6);
+                        return r[5]>=0||r[3]>=0;
+                    }
                 }
             }catch(Exception e){}
         }
+        // Stale/missing-currentTime cooldown: the cached
+        // row above can never pass freshness, so refetch
+        // at most every 15 min for this place instead of
+        // on every check (quota). A place move refetches
+        // at once; force (Safe) bypasses.
+        if(googleRetryBlockedForPlacePure(
+                pr.getString("googleVoteRetryMap",""),
+                lat,lon,now,force)
+                ||(googleRetryBlockedPure(now,
+                        pr.getLong("googleVoteRetryAt",0),
+                        force)
+                    &&Math.abs(lat-pr.getFloat(
+                        "googleVoteRetryLat",0))<0.02
+                    &&Math.abs(lon-pr.getFloat(
+                        "googleVoteRetryLon",0))<0.02))
+            return false;
         if(!googleAllowAndCount(ctx,pr,"googleWeatherCalls")){
             pr.edit().putString("googleStatus","cap").putLong("googleStatusAt",System.currentTimeMillis()).apply();
             return false; // capped: other sky votes still run
@@ -4426,28 +5063,60 @@ public class WeatherEngine {
                 +"&unitsSystem=METRIC";
             JSONObject root=new JSONObject(httpGetWithHeader(
                 url,"X-Goog-Api-Key",key));
+            r[0]=4;
+            r[2]=parseRfc3339Ms(root.optString("currentTime",""));
             if(!root.isNull("cloudCover"))
-                row[0]=cloudCode(0,root.optDouble("cloudCover",-1));
+                r[5]=root.optDouble("cloudCover",-1);
             JSONObject vis=root.optJSONObject("visibility");
             if(vis!=null&&!vis.isNull("distance")){
                 double d=vis.optDouble("distance",-1);
-                String unit=vis.optString("unit","KILOMETERS");
-                row[1]="MILES".equals(unit)?d*1609.34:d*1000;
+                String unit=vis.optString("unit","");
+                r[3]=googleVisMetersPure(d,unit);
             }
             JSONObject cond=root.optJSONObject("weatherCondition");
             String type=cond!=null?cond.optString("type",""):"";
-            if(googleFogFlag(type,row[1])) row[2]=1;
+            r[4]=googlePhenomPure(type);
+            // Missing/stale currentTime: arm the 15 min
+            // refetch cooldown (this row's score age is
+            // already 0, so nothing is lost by waiting);
+            // a usable observation clears it.
+            long retryAt=googleObsUsablePure((long)r[2],now)
+                ?0:now+15*60*1000L;
             pr.edit().putString("googleStatus","ok").putLong("googleStatusAt",System.currentTimeMillis())
                 .putLong("googleVoteAt",now)
+                .putString("googleVoteRetryMap",
+                    googleRetryMapPure(pr.getString(
+                        "googleVoteRetryMap",""),
+                        lat,lon,now,retryAt))
+                .putLong("googleVoteRetryAt",retryAt)
+                .putFloat("googleVoteRetryLat",(float)lat)
+                .putFloat("googleVoteRetryLon",(float)lon)
                 .putFloat("googleVoteLat",(float)lat)
                 .putFloat("googleVoteLon",(float)lon)
-                .putString("googleVoteCache",row[0]+","+row[1]+","+row[2])
+                .putString("googleVoteCache",
+                    r[0]+","+r[1]+","+r[2]+","+r[3]+","+r[4]+","+r[5])
                 .apply();
             return true;
         }catch(Exception e){
+            r[0]=-1;
             String m=e.getMessage()==null?"":e.getMessage();
             String st=m.startsWith("HTTP ")?m.substring(5):"error";
-            pr.edit().putString("googleStatus",st).putLong("googleStatusAt",System.currentTimeMillis()).apply();
+            // Quota was already counted for this call;
+            // Cache coords/cache stay untouched here: writing
+            // this place's coords over another place's cached
+            // row would serve that row here after cooldown
+            // (cache poisoning). Retry coords are separate.
+            // a 10 min cooldown stops an error loop
+            // burning the daily cap check after check.
+            pr.edit().putString("googleStatus",st).putLong("googleStatusAt",System.currentTimeMillis())
+                .putString("googleVoteRetryMap",
+                    googleRetryMapPure(pr.getString(
+                        "googleVoteRetryMap",""),lat,lon,
+                        now,now+10*60*1000L))
+                .putLong("googleVoteRetryAt",now+10*60*1000L)
+                .putFloat("googleVoteRetryLat",(float)lat)
+                .putFloat("googleVoteRetryLon",(float)lon)
+                .apply();
             return false;
         }
     }
@@ -4556,6 +5225,8 @@ public class WeatherEngine {
     // a sudden change at the old place.
     static void resetWeatherState(SharedPreferences pr,SharedPreferences.Editor ed){
         ed.remove("lastTemp").remove("lastFeels").remove("lastCode")
+          .remove("lastFogState").remove("fogHeldAt")
+          .remove("lastFogEvalAt")
           .remove("lastPrecip").remove("stableCode").remove("stableAt").remove("lastAqi").remove("lastAqiAt").remove("lastCheck").remove("lastGustNext").remove("lastPm25");
         for(String k:pr.getAll().keySet())
             if(k.startsWith("alert_")||k.startsWith("alertsev_")
@@ -5030,7 +5701,9 @@ public class WeatherEngine {
                         lat-0.9,lon-0.9,lat+0.9,lon+0.9)
                     +"&format=json&hours=3";
                 JSONArray arr=new JSONArray(httpGet(url));
-                JSONObject bestO=null; double best=1e9; long bestObs=0;
+                double best=1e9; long bestObs=0;
+                double bestTemp=Double.NaN;
+                boolean bestConflict=false;
                 for(int i=0;i<arr.length();i++){
                     JSONObject o=arr.optJSONObject(i); if(o==null) continue;
                     double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
@@ -5041,82 +5714,233 @@ public class WeatherEngine {
                     long obs=o.optLong("obsTime",0);
                     // Latest observation wins (all VGHS rows share
                     // lat/lon, distance cannot order them).
-                    if(dd[0]<=90000&&obs>bestObs){ best=dd[0]; bestO=o; bestObs=obs; }
+                    // Equal-obsTime conflicting temps are
+                    // unknown (NaN), never JSON-order
+                    // first-wins (JS metarPairPick parity).
+                    if(dd[0]<=90000&&obs>bestObs){
+                        best=dd[0]; bestObs=obs;
+                        bestTemp=o.optDouble("temp",Double.NaN);
+                        bestConflict=false;
+                    }else if(dd[0]<=90000&&obs==bestObs
+                            &&o.optDouble("temp",Double.NaN)
+                                !=bestTemp)
+                        bestConflict=true;
                 }
-                if(bestO==null||best>90000||bestObs<=0) return;
-                out[0]=bestO.optDouble("temp",Double.NaN);
-                out[1]=bestO.optLong("obsTime",0)*1000L;
-                String id=bestO.optString("icaoId","");
+                if(best>90000||bestObs<=0) return;
+                out[0]=bestConflict?Double.NaN:bestTemp;
+                out[1]=bestObs*1000L;
+                String id="VGHS";
+                boolean prevConflict=false;
                 for(int i=0;i<arr.length();i++){
                     JSONObject o=arr.optJSONObject(i); if(o==null) continue;
                     if(!id.equals(o.optString("icaoId",""))||o.isNull("temp")) continue;
                     long obs=o.optLong("obsTime",0)*1000L;
                     long gap=(long)out[1]-obs;
-                    if(gap>=15*60*1000L&&gap<=105*60*1000L
-                            &&(out[3]==0||obs>out[3])){
-                        out[2]=o.optDouble("temp",Double.NaN); out[3]=obs;
-                    }
+                    if(gap<15*60*1000L||gap>105*60*1000L)
+                        continue;
+                    double tp=o.optDouble("temp",Double.NaN);
+                    if(out[3]==0||obs>out[3]){
+                        out[2]=tp; out[3]=obs;
+                        prevConflict=false;
+                    }else if(obs==out[3]&&tp!=out[2])
+                        prevConflict=true;
                 }
+                if(prevConflict) out[2]=Double.NaN;
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(4000); }catch(Exception e){}
         return t.isAlive()?new double[]{Double.NaN,0,Double.NaN,0}:out;
     }
-    // Real station observation (METAR, aviationweather.gov, no key):
-    // nearest airport within 90 km, obs under 90 min old. Returns
-    // {skyCode 0-3 or -1, fog 1/0}. This is measured sky, not a model,
-    // so mist/cloudy nights stop showing Mostly Clear.
+    // Real station observation (METAR, aviationweather.gov, no
+    // key): latest obs per station first, then nearest station
+    // within 90 km with obs <=75 min old. Returns one evidence
+    // row {0,distKm,obsAtMs,visM,phenom,cloudPct,visObsMs,
+    // phenomObsMs,cloudObsMs,cloudDistKm}, kind -1 = absent.
+    // Borrowed cloud keeps its own obs/dist (cols 8-9), so
+    // fogSkyPure never ages/weights it as the pick's.
+    // Distance/age weighting happens in fogSkyPure
+    // (a 36 km station alone can no longer force local FOG).
+    // Deterministic equal tier+distance tie-break
+    // (HashMap order must not decide, JS parity):
+    // phenom desc, vis asc (missing last), cloud desc,
+    // newest obs, station id. Rows {distM,obsMs,visM,
+    // phenom,cloudPct}.
+    static boolean metarPickBetterPure(double[] a,String aId,
+            double[] b,String bId){
+        if(b==null) return true;
+        if(a[3]!=b[3]) return a[3]>b[3];
+        double av=a[2]>=0?a[2]:Double.POSITIVE_INFINITY;
+        double bv=b[2]>=0?b[2]:Double.POSITIVE_INFINITY;
+        if(av!=bv) return av<bv;
+        if(a[4]!=b[4]) return a[4]>b[4];
+        if(a[1]!=b[1]) return a[1]>b[1];
+        return aId.compareTo(bId)<0;
+    }
+    // BMD equal tier+distance tie-break (JS parity):
+    // fogDesc desc, vis asc (missing last), cloud desc,
+    // newest field rep, station id. Row {distM,maxRep,
+    // visM,cloudPct,fogPhenom,visRep,cloudRep,pwRep,...}.
+    static boolean bmdPickBetterPure(double[] a,String aId,
+            double[] b,String bId){
+        if(b==null) return true;
+        if(a[4]!=b[4]) return a[4]>b[4];
+        double av=a[2]>=0?a[2]:Double.POSITIVE_INFINITY;
+        double bv=b[2]>=0?b[2]:Double.POSITIVE_INFINITY;
+        if(av!=bv) return av<bv;
+        if(a[3]!=b[3]) return a[3]>b[3];
+        double ar=Math.max(a[5],Math.max(a[7],a[6]));
+        double br=Math.max(b[5],Math.max(b[7],b[6]));
+        if(ar!=br) return ar>br;
+        return aId.compareTo(bId)<0;
+    }
     static double[] metarSky(final double lat,final double lon){
-        final double[] out={-1,0,0};
+        final double[] out={-1,0,0,-1,0,-1,0,0,0,0};
         Thread t=new Thread(new Runnable(){public void run(){
             try{
                 String url="https://aviationweather.gov/api/data/metar?bbox="
                     +String.format(Locale.ENGLISH,"%.2f,%.2f,%.2f,%.2f",
                         lat-0.9,lon-0.9,lat+0.9,lon+0.9)+"&format=json";
                 JSONArray arr=new JSONArray(httpGet(url));
-                double best=1e9; JSONObject bestO=null;
+                long now=System.currentTimeMillis();
+                // station -> {distM,obsMs,visM,phenom,cloudPct}
+                Map<String,double[]> latest=new HashMap<>();
                 for(int i=0;i<arr.length();i++){
                     JSONObject o=arr.optJSONObject(i); if(o==null) continue;
                     double la=o.optDouble("lat",999), lo=o.optDouble("lon",999);
                     if(!validLatLon(la,lo)) continue;
                     float[] d=new float[1];
                     android.location.Location.distanceBetween(lat,lon,la,lo,d);
+                    if(d[0]>90000) continue;
                     long obs=o.optLong("obsTime",0)*1000L;
-                    if(!obsFreshPure(obs,
-                            System.currentTimeMillis(),
-                            90L*60*1000)) continue;
-                    if(d[0]<best){ best=d[0]; bestO=o; }
-                }
-                if(bestO==null||best>90000) return;
-                String cover=bestO.optString("cover","");
-                if(cover.equals("CLR")||cover.equals("SKC")||cover.equals("NSC")) out[0]=0;
-                else if(cover.equals("FEW")) out[0]=1;
-                else if(cover.equals("SCT")) out[0]=2;
-                else if(cover.equals("BKN")||cover.equals("OVC")) out[0]=3;
-                String wx=bestO.optString("wxString","");
-                double visMi=bestO.optDouble("visib",99);
-                // Measured visibility answered: fog known.
-                if(!Double.isNaN(visMi)&&visMi<99) out[2]=1;
-                if(wx.contains("FG")&&visMi<0.62&&best<40000) out[1]=1; // Fog only: visibility under 1 km. BR is mist, not fog.
-                // Shadow sidecar only (no behaviour change): FG code
-                // + visibility, never HZ/FU/BR alone.
-                try{ long obsMs=bestO.optLong("obsTime",0)*1000L;
-                    // fogSnapFlag: -1 unknown (missing/NaN vis, or
-                    // vis<1km without FG: HZ/FU/BR not confirmed fog)
-                    double fogSnapFlag=-1;
-                    if(!Double.isNaN(visMi)&&visMi<99){
-                        if(wx.contains("FG")&&visMi<0.62) fogSnapFlag=1;
-                        else if(visMi>=0.62&&!wx.contains("FG")) fogSnapFlag=0;
+                    if(obs<=0||obs>now+5*60*1000L) continue;
+                    String id=o.optString("icaoId","");
+                    if(id.length()==0)
+                        id=o.optString("stationId","");
+                    if(id.length()==0)
+                        id=o.optString("name","");
+                    if(id.length()==0) id=Math.round(la*1000)
+                        +","+Math.round(lo*1000);
+                    // visib may be the string "10+": parse
+                    // it, never optDouble (fell back to -1).
+                    double v=metarVisibM(o.opt("visib"));
+                    String wx=o.optString("wxString","");
+                    int ph=metarPhenom(wx);
+                    double cl=metarCloudPct(
+                        o.optString("cover",""),
+                        o.optJSONArray("clouds"));
+                    // CAVOK: visibility >=10 km and no
+                    // significant cloud, even when the JSON
+                    // visib/cover/clouds fields are absent.
+                    boolean cavok="CAVOK".equalsIgnoreCase(
+                            o.optString("cover",""));
+                    if(!cavok) for(String tok:wx.trim().split("\\s+"))
+                        if(tok.equalsIgnoreCase("CAVOK")){
+                            cavok=true; break;
+                        }
+                    if(cavok){
+                        if(v<0) v=10000;
+                        if(cl<0) cl=0;
                     }
-                    ShadowProof.metarSnap=new double[]{best/1000.0, obsMs,
-                        visMi*1609.34, fogSnapFlag, lat, lon,
+                    double[] rec={d[0],obs,v,ph,cl};
+                    double[] prev=latest.get(id);
+                    if(prev==null||obs>prev[1]){
+                        latest.put(id,rec);
+                    }else if(obs==prev[1]){
+                        // Equal-obsTime duplicates merge
+                        // deterministically (JSON order
+                        // must not decide, JS parity):
+                        // lowest present vis, highest
+                        // phenom/cloud, farthest distance.
+                        double mv=prev[2]>=0&&v>=0
+                            ?Math.min(prev[2],v)
+                            :Math.max(prev[2],v);
+                        latest.put(id,new double[]{
+                            Math.max(prev[0],d[0]),obs,mv,
+                            Math.max(prev[3],ph),
+                            Math.max(prev[4],cl)});
+                    }
+                }
+                // Evidence tier before distance: a nearest
+                // fresh obs with no usable field (no vis,
+                // no exact FG, no cloud) is a zero-vote row
+                // and must not shadow a farther station
+                // with real fog/vis evidence; cloud-only
+                // ranks below fog/vis evidence. Within a
+                // tier nearest wins, equal distance by
+                // metarPickBetterPure. Row format unchanged.
+                double[] best=null; String bestId=null;
+                int bestTier=3;
+                double[] cloudCand=null; String cloudCandId=null;
+                for(Map.Entry<String,double[]> e:latest.entrySet()){
+                    double[] rec=e.getValue();
+                    long obs=(long)rec[1];
+                    if(!obsFreshPure(obs,now,75L*60*1000)) continue;
+                    double v=rec[2],cl=rec[4];
+                    int ph=(int)rec[3];
+                    int tier=(v>=0||ph==2)?1:cl>=0?2:3;
+                    if(tier>=3) continue;
+                    double d=rec[0];
+                    // Beyond 45 km fog/vis weight is zero:
+                    // such a row must not shadow a nearer
+                    // cloud-only station (demote to tier 2,
+                    // nearest then wins).
+                    if(tier==1&&d>45000) tier=2;
+                    if(cl>=0&&d<=45000&&(cloudCand==null
+                            ||d<cloudCand[0]
+                            ||(d==cloudCand[0]
+                                &&metarPickBetterPure(rec,
+                                    e.getKey(),cloudCand,
+                                    cloudCandId)))){
+                        cloudCand=rec; cloudCandId=e.getKey();
+                    }
+                    if(best==null||tier<bestTier
+                            ||(tier==bestTier&&(d<best[0]
+                                ||(d==best[0]
+                                    &&metarPickBetterPure(rec,
+                                        e.getKey(),best,
+                                        bestId))))){
+                        bestTier=tier; best=rec;
+                        bestId=e.getKey();
+                    }
+                }
+                if(best==null) return;
+                long obsMs=(long)best[1];
+                double visM=best[2],cloudPct=best[4];
+                int phenom=(int)best[3];
+                // Picked fog/vis station may carry no cloud:
+                // nearest cloud station fills cloud only,
+                // fog/vis identity stays with the pick, and
+                // the borrowed cloud keeps its OWN obs time
+                // and distance (cols 8-9) instead of
+                // borrowing the pick's freshness/weight.
+                double cloudObs=obsMs,cloudDistKm=best[0]/1000.0;
+                if(cloudPct<0&&cloudCand!=null){
+                    cloudPct=cloudCand[4];
+                    cloudObs=cloudCand[1];
+                    cloudDistKm=cloudCand[0]/1000.0;
+                }
+                out[0]=0; out[1]=best[0]/1000.0; out[2]=obsMs;
+                out[3]=visM; out[4]=phenom;
+                out[5]=cloudPct;
+                out[6]=obsMs; out[7]=obsMs;
+                out[8]=cloudObs; out[9]=cloudDistKm;
+                // Shadow sidecar only (no behaviour change): FG
+                // phenom + visibility, never HZ/FU/BR alone.
+                try{
+                    double fogSnapFlag=-1;
+                    if(visM>=0){
+                        if(phenom>=1&&visM<1000) fogSnapFlag=1;
+                        else if(visM>=1000&&phenom<1) fogSnapFlag=0;
+                    }
+                    ShadowProof.metarSnap=new double[]{best[0]/1000.0, obsMs,
+                        visM, fogSnapFlag, lat, lon,
                         System.currentTimeMillis()};
                 }catch(Throwable ignored){}
             }catch(Exception e){}
         }}); t.start();
         try{ t.join(2500); }catch(Exception e){}
         // Still running = no vote yet; never read a half-written out.
-        return t.isAlive()?new double[]{-1,0,0}:out;
+        return t.isAlive()?new double[]{-1,0,0,-1,0,-1}:out;
     }
     // Sky code 0-3 from real cloud cover % (WMO okta-ish bands), so a
     // cloudy sky never shows CLEAR just because one model said code 0.
@@ -5128,32 +5952,53 @@ public class WeatherEngine {
         return 3;
     }
 
-    // ---- v3.23 extra Fog/Cloudy votes ----
-    // BMD WIS2 SYNOP (wis2node.bmd.gov.bd, free, no key): nearest BMD
-    // station's measured visibility + total cloud cover. Reports are
-    // 3-hourly, so a report up to 4 h old still votes, but only within
-    // 60 km. WeatherAPI.com / OpenWeather classic free vote only when
-    // the user saved their own key in Safe (weatherApiKey /
-    // openWeatherKey); no key = silent skip, never a hardcoded key.
-    // Returns {skyRaise 0-3 or -1, fog 1/0}. Fog needs measured
-    // visibility under 1 km: BMD alone only when fresh (<=2 h) and
-    // near (<=40 km), otherwise two sources must agree.
-    static double[] extraSkyVote(Context ctx,final double lat,final double lon){
+    // ---- extra Fog/Cloudy evidence ----
+    // BMD WIS2 SYNOP (wis2node.bmd.gov.bd, free, no key):
+    // nearest BMD station's measured visibility + total cloud
+    // cover + present weather. WeatherAPI.com / OpenWeather
+    // classic free vote only when the user saved their own key
+    // in Safe (weatherApiKey / openWeatherKey); no key = silent
+    // skip, never a hardcoded key. Returns evidence rows
+    // {BMD,WeatherAPI,OpenWeather,Google}, kind -1 = absent;
+    // weighting/ageing happens in fogSkyPure, so cached rows
+    // keep their per-field report times and cannot vote
+    // stale. Cache is 10 min fetch TTL, rows serialized
+    // with their field times ("v4;...", BMD row 10 cols
+    // incl. borrowed-cloud distance); an old cache
+    // format is ignored and refetched, so a collapsed-
+    // timestamp v2 / cloud-dist-less v3 BMD row never
+    // votes again.
+    static double[][] extraSkyVote(Context ctx,final double lat,final double lon){
         final SharedPreferences pr=p(ctx);
         long now=System.currentTimeMillis();
         if(now>=pr.getLong("extraVoteAt",0)&&now-pr.getLong("extraVoteAt",0)<10*60*1000L
                 &&Math.abs(lat-pr.getFloat("extraVoteLat",0))<0.02
                 &&Math.abs(lon-pr.getFloat("extraVoteLon",0))<0.02){
-            String c=pr.getString("extraVoteCache","");
             try{
-                String[] parts=c.split(",");
-                if(parts.length>=2) return new double[]{Double.parseDouble(parts[0]),Double.parseDouble(parts[1]),parts.length>=3?Double.parseDouble(parts[2]):0};
+                String c=pr.getString("extraVoteCache","");
+                if(c.startsWith("v4;")){
+                    String[] rows=c.substring(3).split(";");
+                    if(rows.length==4){
+                        double[][] out=new double[4][];
+                        boolean ok=true;
+                        for(int i=0;i<4&&ok;i++){
+                            String[] parts=rows[i].split(",");
+                            if(parts.length!=6&&parts.length!=9
+                                    &&parts.length!=10){
+                                ok=false; break;
+                            }
+                            out[i]=new double[parts.length];
+                            for(int k=0;k<parts.length;k++)
+                                out[i][k]=Double.parseDouble(parts[k]);
+                            if(out[i][0]!=-1&&out[i][0]!=i+1) ok=false;
+                        }
+                        if(ok) return out;
+                    }
+                }
             }catch(Exception e){}
         }
-        // per source: {sky -1..3, visM -1 unknown, fogFlag}
-        final double[][] src={{-1,-1,0},{-1,-1,0},{-1,-1,0},{-1,-1,0}}; // BMD, WeatherAPI, OpenWeather, Google
-        final boolean[] bmdFreshNear={false};
-        final long[] bmdVisAt={0};
+        final double[][] src={{-1,0,0,-1,0,-1},{-1,0,0,-1,0,-1},
+            {-1,0,0,-1,0,-1},{-1,0,0,-1,0,-1}}; // BMD, WA, OW, Google
         Thread[] th=new Thread[4];
         th[0]=new Thread(new Runnable(){public void run(){
             try{
@@ -5166,7 +6011,8 @@ public class WeatherEngine {
                     +"&datetime="+URLEncoder.encode(since+"/..","UTF-8");
                 JSONArray feats=new JSONObject(httpGet(url)).optJSONArray("features");
                 if(feats==null) return;
-                // station -> {distM, reportMs, visM, cloudPct, fogDesc}
+                // station -> {distM,maxRep,visM,cloudPct,fogPhenom,
+                // visRep,cloudRep,pwRep,fogRep,cloudDistM}
                 Map<String,double[]> stations=new HashMap<>();
                 for(int i=0;i<feats.length();i++){
                     JSONObject f=feats.optJSONObject(i); if(f==null) continue;
@@ -5180,60 +6026,169 @@ public class WeatherEngine {
                     if(co==null||co.length()<2) continue;
                     double slo=co.optDouble(0,999), sla=co.optDouble(1,999);
                     if(!validLatLon(sla,slo)) continue;
-                    long rep=0;
-                    try{ rep=utc.parse(props.optString("reportTime","")).getTime(); }catch(Exception e){}
-                    if(rep<=0||System.currentTimeMillis()-rep>4*3600*1000L) continue;
+                    // RFC3339 incl. fractional/offset
+                    // forms (JS Date.parse parity).
+                    long rep=parseRfc3339Ms(
+                        props.optString("reportTime",""));
+                    long nowMs=System.currentTimeMillis();
+                    if(rep<=0||rep>nowMs+5*60*1000L
+                            ||nowMs-rep>4*3600*1000L) continue;
                     float[] d=new float[1];
                     Location.distanceBetween(lat,lon,sla,slo,d);
                     if(d[0]>60000) continue;
                     String id=props.optString("wigos_station_identifier","");
                     if(id.length()==0) id="geo:"+Math.round(sla*1000)+","+Math.round(slo*1000);
                     double[] st=stations.get(id);
-                    if(st==null){ st=new double[]{d[0],0,-1,-1,0,0,0,0}; stations.put(id,st); }
-                    // Per-field newest wins: a newer report carrying
-                    // only one field must not wipe the other field.
-                    if(name.equals("horizontal_visibility")&&!props.isNull("value")
-                            &&rep>=st[5]){ st[2]=props.optDouble("value",-1); st[5]=rep;
+                    if(st==null){ st=new double[]{d[0],0,-1,-1,0,0,0,0,0,d[0]}; stations.put(id,st); }
+                    else if(d[0]>st[0]){ st[0]=d[0]; st[9]=d[0]; }
+                    double val=props.isNull("value")?Double.NaN
+                        :props.optDouble("value",Double.NaN);
+                    boolean valOk=!Double.isNaN(val)
+                        &&!Double.isInfinite(val);
+                    // Per-field newest wins: a newer report
+                    // carrying only one field must not wipe
+                    // the other field, and each field keeps
+                    // its OWN report time (visRep/cloudRep/
+                    // pwRep) so fogSkyPure ages it alone.
+                    // Same station+field+reportTime
+                    // duplicates merge deterministically
+                    // (JSON order must not decide): lowest
+                    // visibility, highest cloud, highest
+                    // fog phenom wins the tie.
+                    if(name.equals("horizontal_visibility")&&valOk
+                            &&rep>=st[5]){
+                        st[2]=rep==st[5]
+                            ?(st[2]>=0&&val>=0
+                                ?Math.min(st[2],val)
+                                :st[2]>=0?st[2]
+                                :val>=0?val
+                                :Math.min(st[2],val))
+                            :val;
+                        st[5]=rep;
                         st[1]=Math.max(st[1],rep); }
-                    else if(name.equals("cloud_cover_total")&&!props.isNull("value")
-                            &&rep>=st[6]){ st[3]=props.optDouble("value",-1); st[6]=rep;
+                    else if(name.equals("cloud_cover_total")&&valOk
+                            &&rep>=st[6]){
+                        st[3]=rep==st[6]&&st[3]>=0
+                            ?Math.max(st[3],val):val;
+                        st[6]=rep;
                         st[1]=Math.max(st[1],rep); }
-                    else if(name.equals("present_weather")
-                            &&props.optString("description","").toUpperCase(Locale.ENGLISH).contains("FOG")
-                            &&rep>=st[7]){ st[4]=1; st[7]=rep; }
+                    else if(name.equals("present_weather")&&rep>=st[7]){
+                        // Tombstone: the newest present-weather
+                        // report (any description) sets fogDesc
+                        // on/off with its own timestamp; an old
+                        // FOG description cannot stick past a
+                        // newer non-fog report, nor vote fog
+                        // hours later beside a fresh visibility.
+                        int ph=bmdFogPhenomPure(
+                            props.optString("description",""));
+                        st[4]=rep==st[7]
+                            ?Math.max(st[4],ph):ph;
+                        st[7]=rep; st[8]=st[4]>0?rep:0;
+                        st[1]=Math.max(st[1],rep);
+                    }
                 }
-                double[] best=null;
-                for(double[] st:stations.values())
-                    if((st[2]>=0||st[3]>=0)&&(best==null||st[0]<best[0])) best=st;
+                long nowMs=System.currentTimeMillis();
+                double[] best=null; int bestTier=3;
+                String bestId=null;
+                double[] cloudCand=null; String cloudCandId=null;
+                for(Map.Entry<String,double[]> en:stations.entrySet()){
+                    double[] st=en.getValue();
+                    // Evidence tier before distance, fields
+                    // fresh <=180 min and not future-dated:
+                    // tier1 = fresh visibility or fresh FOG
+                    // present-weather (a fog-desc-only
+                    // station still counts, JS bmdPickPure),
+                    // tier2 = fresh cloud only. A fresh
+                    // NON-fog present-weather alone (dead
+                    // vis/cloud) is a zero-vote row and must
+                    // not shadow a farther real-fog station.
+                    // Within a tier nearest wins, equal
+                    // distance by bmdPickBetterPure.
+                    if(!(st[0]>=0&&st[0]<=60000)) continue;
+                    boolean freshVis=st[2]>=0&&st[5]>0
+                        &&nowMs-st[5]<=180*60*1000L
+                        &&st[5]<=nowMs+5*60*1000L;
+                    // Exact fog desc alone is tier1; a
+                    // partial (shallow/patchy/vicinity)
+                    // desc votes only beside fresh vis,
+                    // which is tier1 on its own.
+                    boolean freshFogPw=st[4]==2&&st[7]>0
+                        &&nowMs-st[7]<=180*60*1000L
+                        &&st[7]<=nowMs+5*60*1000L;
+                    boolean freshCloud=st[3]>=0&&st[6]>0
+                        &&nowMs-st[6]<=180*60*1000L
+                        &&st[6]<=nowMs+5*60*1000L;
+                    int tier=(freshVis||freshFogPw)?1
+                        :freshCloud?2:3;
+                    if(tier>=3) continue;
+                    if(tier==1&&st[0]>45000) tier=2;
+                    if(freshCloud&&st[0]<=45000
+                            &&(cloudCand==null
+                                ||st[0]<cloudCand[0]
+                                ||(st[0]==cloudCand[0]
+                                    &&bmdPickBetterPure(st,
+                                        en.getKey(),cloudCand,
+                                        cloudCandId)))){
+                        cloudCand=st; cloudCandId=en.getKey();
+                    }
+                    if(best==null||tier<bestTier
+                            ||(tier==bestTier&&(st[0]<best[0]
+                                ||(st[0]==best[0]
+                                    &&bmdPickBetterPure(st,
+                                        en.getKey(),best,
+                                        bestId))))){
+                        best=st; bestTier=tier;
+                        bestId=en.getKey();
+                    }
+                }
                 if(best==null){ pr.edit().putString("bmdStatus","nodata").putLong("bmdStatusAt",System.currentTimeMillis()).apply(); return; }
-                if(best[3]>=0) src[0][0]=cloudCode(0,best[3]);
-                // Stale visibility (report up to 4h old,
-                // or vis field older than cloud field)
-                // neither votes fog nor proves fog gone.
-                boolean visFresh=bmdVisFreshPure(best[2],
-                    (long)best[5],System.currentTimeMillis());
-                if(visFresh){ src[0][1]=best[2];
-                    bmdVisAt[0]=(long)best[5]; }
-                // present_weather FOG carries its own
-                // report time: a 4h-old FOG description
-                // beside a fresh clear visibility must
-                // not vote fog (or fog-known) now.
-                boolean fogDescFresh=best[4]==1
-                    &&obsFreshPure((long)best[7],
-                        System.currentTimeMillis(),
-                        2*3600*1000L);
-                if(visFresh&&((best[2]>=0&&best[2]<1000)
-                        ||fogDescFresh)) src[0][2]=1;
-                bmdFreshNear[0]=best[0]<=40000&&visFresh;
+                if(cloudCand!=null&&cloudCand!=best
+                        &&!(best[3]>=0&&best[6]>0
+                            &&nowMs-best[6]<=180*60*1000L
+                            &&best[6]<=nowMs+5*60*1000L)){
+                    best=best.clone();
+                    best[3]=cloudCand[3]; best[6]=cloudCand[6];
+                    // Borrowed cloud keeps its own
+                    // station distance for weighting.
+                    best[9]=cloudCand[0];
+                }
+                int fogPhenom=(int)best[4];
+                boolean fogDesc=fogPhenom>0;
+                // Tombstone: a newer clear visibility
+                // (>=1500 m reported after the fog
+                // description) also turns fogDesc off, so a
+                // sticky FOG description cannot outlive
+                // measured clear. An OLD clear visibility
+                // (visRep <= fogRep) never tombstones a
+                // fresh fog description.
+                if(fogDesc&&best[2]>=1500&&best[5]>best[8]){
+                    fogDesc=false; fogPhenom=0;
+                }
+                // 10-col row: fogSkyPure ages visibility,
+                // fog description and cloud by their OWN
+                // timestamps and weights cloud by its OWN
+                // station distance (col 9), so an old fog
+                // description never borrows a fresh
+                // visibility's age (and fresh fog is never
+                // cancelled by an old clear visibility).
+                // obsMs stays the newest field time for
+                // cache bookkeeping.
+                double obsAt=Math.max(best[5],
+                    Math.max(best[7],best[6]));
+                src[0]=new double[]{1,best[0]/1000.0,obsAt,best[2],
+                    fogPhenom,best[3],best[5],
+                    fogDesc?best[8]:best[7],best[6],
+                    best[9]/1000.0};
                 // Shadow sidecar only: fog needs present_weather
                 // FOG + visibility <1 km, never smoke/haze alone.
                 try{ double fogSnapFlag=-1;
                     if(best[2]>=0){
-                        if(best[4]==1&&best[2]<1000) fogSnapFlag=1;
-                        else if(best[2]>=1000&&best[4]!=1) fogSnapFlag=0;
+                        if(fogDesc&&best[2]<1000) fogSnapFlag=1;
+                        else if(best[2]>=1000&&!fogDesc) fogSnapFlag=0;
                     }
                     ShadowProof.synopSnap=new double[]{best[0]/1000.0,
-                        best[1], best[2], fogSnapFlag, lat, lon,
+                        best[2]>=0?best[5]:best[1], best[2],
+                        fogSnapFlag, lat, lon,
                         System.currentTimeMillis()};
                 }catch(Throwable ignored){}
                 pr.edit().putString("bmdStatus","ok").putLong("bmdStatusAt",System.currentTimeMillis()).apply();
@@ -5251,9 +6206,13 @@ public class WeatherEngine {
                     +URLEncoder.encode(key,"UTF-8")+"&q="+lat+","+lon+"&aqi=no";
                 JSONObject cur=new JSONObject(httpGet(url)).optJSONObject("current");
                 if(cur==null) throw new Exception("nodata");
-                if(!cur.isNull("cloud")) src[1][0]=cloudCode(0,cur.optDouble("cloud",-1));
-                if(!cur.isNull("vis_km")) src[1][1]=cur.optDouble("vis_km",-1)*1000;
-                if(src[1][1]>=0&&src[1][1]<1000) src[1][2]=1;
+                double cloud=cur.isNull("cloud")?-1:cur.optDouble("cloud",-1);
+                double vis=cur.isNull("vis_km")?-1:cur.optDouble("vis_km",-1)*1000;
+                JSONObject cond=cur.optJSONObject("condition");
+                int condCode=cond!=null?cond.optInt("code",0):0;
+                src[1]=new double[]{2,0,
+                    cur.optLong("last_updated_epoch",0)*1000L,vis,
+                    (condCode==1135||condCode==1147)?2:0,cloud};
                 pr.edit().putString("weatherApiStatus","ok").putLong("weatherApiStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){
                 String m=e.getMessage()==null?"":e.getMessage();
@@ -5273,10 +6232,19 @@ public class WeatherEngine {
                     +"&appid="+URLEncoder.encode(key,"UTF-8")+"&units=metric";
                 JSONObject root=new JSONObject(httpGet(url));
                 JSONObject clouds=root.optJSONObject("clouds");
-                if(clouds!=null&&!clouds.isNull("all"))
-                    src[2][0]=cloudCode(0,clouds.optDouble("all",-1));
-                if(!root.isNull("visibility")) src[2][1]=root.optDouble("visibility",-1);
-                if(src[2][1]>=0&&src[2][1]<1000) src[2][2]=1;
+                double cloud=clouds!=null&&!clouds.isNull("all")
+                    ?clouds.optDouble("all",-1):-1;
+                double vis=root.isNull("visibility")?-1
+                    :root.optDouble("visibility",-1);
+                JSONArray wx=root.optJSONArray("weather");
+                boolean owFog=false;
+                if(wx!=null) for(int i=0;i<wx.length();i++){
+                    JSONObject w=wx.optJSONObject(i);
+                    if(w!=null&&w.optInt("id",0)==741)
+                        owFog=true;
+                }
+                src[2]=new double[]{3,0,root.optLong("dt",0)*1000L,
+                    vis,owFog?2:0,cloud};
                 pr.edit().putString("openWeatherStatus","ok").putLong("openWeatherStatusAt",System.currentTimeMillis()).apply();
             }catch(Exception e){
                 String m=e.getMessage()==null?"":e.getMessage();
@@ -5299,41 +6267,24 @@ public class WeatherEngine {
         for(Thread t:th) if(t.isAlive()) anyPending=true;
         // Pending source = no vote this round (never read its row
         // while its thread may still be writing it).
-        for(int i=0;i<th.length;i++) if(th[i].isAlive()){
-            src[i][0]=-1; src[i][1]=-1; src[i][2]=0;
-            if(i==0){ bmdFreshNear[0]=false; bmdVisAt[0]=0; }
-        }
-        int fogVotes=0;
-        for(double[] v:src) if(v[2]==1) fogVotes++;
-        double fog=(fogVotes>=2||(src[0][2]==1&&bmdFreshNear[0]))?1:0;
-        // Any measured visibility = fog state known.
-        double fogKnown=0;
-        for(double[] v:src) if(v[1]>=0) fogKnown=1;
-        // Sky raise: measured BMD may raise alone; the two key APIs
-        // raise to their agreed (lower) sky, a single one at most to
-        // Partly Cloudy. Votes never lower the existing sky here.
-        double sky=-1;
-        if(src[0][0]>=0) sky=src[0][0];
-        double agreed=googleAgreedSky(new double[]{src[1][0],src[2][0],src[3][0]});
-        if(agreed>=0) sky=Math.max(sky,agreed);
+        for(int i=0;i<th.length;i++) if(th[i].isAlive())
+            src[i]=new double[]{-1,0,0,-1,0,-1};
         // Partial result (slow source still running) is used now
         // but never cached, so its vote is not lost for 10 min.
-        // Cached fog/fog-known expire with the BMD
-        // visibility behind them (see fogKnownCachePure).
         if(!anyPending){
-            boolean otherVis=src[1][1]>=0||src[2][1]>=0
-                ||src[3][1]>=0;
-            boolean cacheKnown=fogKnownCachePure(
-                fogKnown==1,otherVis,bmdVisAt[0],
-                System.currentTimeMillis());
-            double cacheFog=fog;
-            if(fog==1&&!cacheKnown&&fogVotes<2) cacheFog=0;
+            StringBuilder sb=new StringBuilder("v4;");
+            for(int i=0;i<4;i++){
+                if(i>0) sb.append(";");
+                for(int k=0;k<src[i].length;k++){
+                    if(k>0) sb.append(",");
+                    sb.append(src[i][k]);
+                }
+            }
             pr.edit().putLong("extraVoteAt",System.currentTimeMillis())
                 .putFloat("extraVoteLat",(float)lat).putFloat("extraVoteLon",(float)lon)
-                .putString("extraVoteCache",sky+","+cacheFog+","
-                    +(cacheKnown?1:0)).apply();
+                .putString("extraVoteCache",sb.toString()).apply();
         }
-        return new double[]{sky,fog,fogKnown};
+        return src;
     }
     // Last route check answered at EVERY point vs
     // failed/unknown: sweep must not cancel a route
@@ -5783,7 +6734,7 @@ public class WeatherEngine {
         }}); routeThread.start();
         try{
             String url="https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon
-                +"&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
+                +"&current=temperature_2m,relative_humidity_2m,dew_point_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
                 +"&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,cloud_cover,relative_humidity_2m,dew_point_2m,apparent_temperature,uv_index,visibility,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
                 +"&minutely_15=precipitation,precipitation_probability,weather_code"
                 +"&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_gusts_10m_max"
@@ -5796,6 +6747,11 @@ public class WeatherEngine {
                ||cur.isNull("precipitation")||cur.isNull("wind_gusts_10m")
                ||cur.isNull("time")) return "error";
             double temp=cur.optDouble("temperature_2m",0);
+            // Main-model temp kept for the fog spread pair:
+            // blend median / temp-gate hold below replace
+            // temp for display, but dew/RH are main-model,
+            // so spread must use this same-source temp.
+            double mainTemp=temp;
             double feels=cur.isNull("apparent_temperature")?temp:cur.optDouble("apparent_temperature",temp);
             int code=cur.isNull("weather_code")?3:cur.optInt("weather_code",3);
             double precip=cur.optDouble("precipitation",0);
@@ -5807,9 +6763,14 @@ public class WeatherEngine {
             // now (parallel with the blend join) only when usable, so
             // call counts stay as before.
             final double[][] metarBox=new double[1][];
-            final double[][] extraBox=new double[1][];
+            final double[][][] extraBox=new double[1][][];
             Thread metarThread=null, extraThread=null;
-            boolean fogMeasured=false; boolean fogKnown=false;
+            boolean fogMeasured=false; boolean fogLikely=false;
+            boolean fogKnown=false;
+            int fogState=0; double fogScore=0;
+            boolean fogEvaluated=false;
+            int prevFogState=-99;
+            double canonVis=-1; int visSource=-1;
             boolean minutelyKnown=false;
             if(code<=3||code==45||code==48){
                 metarThread=new Thread(new Runnable(){public void run(){
@@ -5880,36 +6841,8 @@ public class WeatherEngine {
                &&!thunderConfirmed((int)blend[7],(int)blend[4]))
                 code=63;
             if(code<=3&&cloudCover>=0) code=cloudCode(code,cloudCover);
-            if(code==45||code==48) code=3; // model fog alone is not proof; METAR vis<1km below can restore Fog
-            // Measured station sky wins over model sky (never over rain).
-            if(code<=3){
-                double[] ms=(metarThread!=null&&joinUntil(metarThread,deadline)
-                    &&metarBox[0]!=null)?metarBox[0]:new double[]{-1,0,0};
-                double[] extra=(extraThread!=null&&joinUntil(extraThread,deadline)
-                    &&extraBox[0]!=null)?extraBox[0]:new double[]{-1,0,0};
-                fogKnown=fogKnownPure(ms,extra);
-                fogMeasured=ms[1]==1||extra[1]==1;
-                if(fogMeasured) code=45; // real fog observed nearby (vis < 1 km)
-                else{
-                    if(ms[0]>=2&&ms[0]>code) code=(int)ms[0];
-                    if(extra[0]>code) code=(int)extra[0];
-                }
-            }
-            // Stable status: Fog<->Cloudy small flips hold 30 minutes so the
-            // pill does not jump back and forth. Big changes (rain/storm)
-            // are never held.
-            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
-            if(code==45||code<=3){
-                int stable=pr.getInt("stableCode",-999);
-                long stableAt=pr.getLong("stableAt",0);
-                boolean flip=(stable==45&&code<=3)||(stable<=3&&stable>=0&&code==45);
-                if(flip&&System.currentTimeMillis()-stableAt<30*60*1000L){
-                    code=stable;
-                }else{
-                    pr.edit().putInt("stableCode",code).putLong("stableAt",System.currentTimeMillis()).apply();
-                }
-            }
-
+            int modelFogCode=(code==45||code==48)?1:0;
+            if(code==45||code==48) code=3; // model fog alone is not proof; weighted evidence below can restore Fog
             JSONObject hourly=root.optJSONObject("hourly");
             if(hourly==null) hourly=new JSONObject();
             JSONArray hTime=hourly.optJSONArray("time"); if(hTime==null)hTime=new JSONArray();
@@ -5932,6 +6865,90 @@ public class WeatherEngine {
                 if(i<hGust.length()&&!hGust.isNull(i)) gustNext=Math.max(gustNext,hGust.optDouble(i,0));
             }
             if(idx+3<hTemp.length()&&!hTemp.isNull(idx+3)) tempIn3h=hTemp.optDouble(idx+3,temp);
+            // Weighted fog/sky evidence (fogSkyPure): station
+            // distance/age, API family cap, local spread/model.
+            // Sky code can raise AND lower; fog pill needs
+            // LIKELY+, fog alert/danger CONFIRMED/LIKELY.
+            if(code<=3){
+                // Blend can turn a rain/thunder main code
+                // into sky/fog after the early thread gate:
+                // start evidence threads late rather than
+                // evaluating fog on absent rows forever.
+                if(metarThread==null){
+                    metarThread=new Thread(new Runnable(){
+                        public void run(){
+                            try{ metarBox[0]=metarSky(fLat,fLon); }
+                            catch(Exception e){}
+                        }}); metarThread.start();
+                }
+                if(extraThread==null){
+                    extraThread=new Thread(new Runnable(){
+                        public void run(){
+                            try{ extraBox[0]=extraSkyVote(
+                                fCtx,fLat,fLon); }
+                            catch(Exception e){}
+                        }}); extraThread.start();
+                }
+                double[] absent={-1,0,0,-1,0,-1};
+                double[] ms=(metarThread!=null&&joinUntil(metarThread,deadline)
+                    &&metarBox[0]!=null)?metarBox[0]:absent;
+                double[][] extra=(extraThread!=null&&joinUntil(extraThread,deadline)
+                    &&extraBox[0]!=null)?extraBox[0]
+                    :new double[][]{absent,absent,absent,absent};
+                double[][] ev=new double[5][];
+                ev[0]=ms;
+                for(int i2=0;i2<4;i2++)
+                    ev[i2+1]=i2<extra.length&&extra[i2]!=null
+                        ?extra[i2]:absent;
+                JSONArray hVis0=hourly.optJSONArray("visibility");
+                JSONArray hDew0=hourly.optJSONArray("dew_point_2m");
+                double modelVis=hVis0!=null&&idx<hVis0.length()
+                    &&!hVis0.isNull(idx)?hVis0.optDouble(idx,-1):-1;
+                double dew=Double.NaN;
+                if(!cur.isNull("dew_point_2m"))
+                    dew=cur.optDouble("dew_point_2m",Double.NaN);
+                else if(hDew0!=null&&idx<hDew0.length()
+                        &&!hDew0.isNull(idx))
+                    dew=hDew0.optDouble(idx,Double.NaN);
+                // Same-source pair only: main-model temp
+                // minus main-model dew. Canonical temp
+                // (blend median / gate-held) against main
+                // dew distorted spread both ways (false
+                // <=1 localScore, false >4 soft veto).
+                double spread=Double.isNaN(dew)?Double.NaN
+                    :mainTemp-dew;
+                JSONArray hRh0=hourly.optJSONArray(
+                    "relative_humidity_2m");
+                double rh=Double.NaN;
+                if(!cur.isNull("relative_humidity_2m"))
+                    rh=cur.optDouble("relative_humidity_2m",
+                        Double.NaN);
+                else if(hRh0!=null&&idx<hRh0.length()
+                        &&!hRh0.isNull(idx))
+                    rh=hRh0.optDouble(idx,Double.NaN);
+                int prevSky=pr.getInt("lastCode",-1);
+                long prevSkyAt=pr.getLong("lastCheck",0);
+                if(prevSky<0||prevSky>3||prevSkyAt<=0
+                        ||System.currentTimeMillis()-prevSkyAt
+                            >6*3600*1000L
+                        ||prevSkyAt-System.currentTimeMillis()
+                            >5*60*1000L)
+                    prevSky=-1;
+                double[] fs=fogSkyPure(ev,new double[]{spread,rh,
+                    modelVis,cloudCover,modelFogCode},
+                    System.currentTimeMillis(),prevSky);
+                fogState=(int)fs[0]; fogScore=fs[1];
+                fogEvaluated=true;
+                prevFogState=pr.getInt("lastFogState",-99);
+                canonVis=fs[3]; visSource=(int)fs[4];
+                fogMeasured=fogState==3;
+                fogLikely=fogState==2;
+                fogKnown=fogState==3||fogState==2||fogState==-1;
+                if(fogState>=2) code=45;
+                else if(fs[2]>=0) code=(int)fs[2];
+            }
+            if(pr.getLong("placeGen",0)!=placeGen0) return "moved";
+
             // Shadow: real main-model rain probability; onset is
             // first future hour crossing threshold, else 0.
             try{ long onsetAt=0;
@@ -6162,7 +7179,21 @@ public class WeatherEngine {
             if(gustNext>=50 && lastGustNext<50) alerts.add(new Alert("wind",3,"Stormy wind coming. Gusts about "+Math.round(gustNext)+" km/h."));
             else if(gustNext>=40 && lastGustNext<40) alerts.add(new Alert("wind",2,"Strong wind suddenly. Gusts about "+Math.round(gustNext)+" km/h."));
 
-            if((code==45||code==48)&&lastCode!=45&&lastCode!=48) alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
+            // Once per episode: a 3 -> 2 -> 3 score flap
+            // inside 6 h must not re-trigger (the 2 h
+            // dedupe below alone let it buzz again once
+            // its window expired while fog was still
+            // likely). prevCode falls back to lastCode
+            // until lastFogState exists.
+            long fogDueNow=System.currentTimeMillis();
+            if(code==45&&fogAlertCreatePure(fogMeasured,
+                    hasPrev&&recent,
+                    prevFogState,pr.getInt("lastCode",-1),
+                    pr.getLong("alert_fog",0),
+                    pr.getLong("serverAlert_fog",0),
+                    pr.getLong("fogHeldAt",0),
+                    liveQueuedFog(pr,fogDueNow),fogDueNow))
+                alerts.add(new Alert("fog",2,"Dense fog. Be careful on the road."));
             // TAF dense-fog forecast (nearest station): warn hours ahead.
             if(joinUntil(tafThread,deadline)&&tafBox[0]){
                 { Alert fa=new Alert("fog_taf",2,"Dense fog is forecast in the coming hours. Be careful on the road.");
@@ -6234,7 +7265,7 @@ public class WeatherEngine {
                     danger.add("rain_start"); }
                 else if(rainProbNext>=50||minutelyRain>=0.5)
                     danger.add("rain_start");
-                if(code==45||code==48||fogMeasured)
+                if(fogMeasured||fogLikely)
                     danger.add("fog");
                 if(feels>=38) danger.add("heat");
                 if(gustNext>=40) danger.add("wind");
@@ -6265,9 +7296,11 @@ public class WeatherEngine {
                 if(!step2AqiKnown(aqiFresh,aqi,aqiAt,
                         System.currentTimeMillis()))
                     unknown.add("aqi");
-                // METAR/extra dead: fog unknown, never
-                // "fog gone" (rain/thunder code is known).
-                if(code<=3&&!fogKnown&&!fogMeasured)
+                // Fog not evaluated (rain/thunder) or
+                // evidence unknown: fog unknown, never
+                // "fog gone" (server parity: a rain check
+                // between fog checks keeps the episode).
+                if(!fogKnown&&!fogMeasured)
                     unknown.add("fog");
                 // Rain degraded: every auxiliary rain
                 // source dead beside the main model.
@@ -6330,6 +7363,8 @@ public class WeatherEngine {
                 JSONArray hCloud=hourly.optJSONArray("cloud_cover");
                 if(hCloud!=null&&i<hCloud.length()&&!hCloud.isNull(i))
                     hCodeI=cloudCode(hCodeI,hCloud.optDouble(i,-1));
+                // Now column parity with the canonical pill code.
+                if(i==idx) hCodeI=code;
                 o.put("code",hCodeI);
                 // Hourly icon by the MIDDLE of that hour vs sunrise/sunset:
                 // the 17:00 column with sunset 17:15 is mostly night, so it
@@ -6356,6 +7391,7 @@ public class WeatherEngine {
                 int hc=(i<hCode.length()&&!hCode.isNull(i))?hCode.optInt(i,3):3;
                 JSONArray hCl=hourly.optJSONArray("cloud_cover");
                 if(hCl!=null&&i<hCl.length()&&!hCl.isNull(i))hc=cloudCode(hc,hCl.optDouble(i,-1));
+                if(i==idx) hc=code;
                 o.put("code",hc);
                 if(hHum!=null&&i<hHum.length()&&!hHum.isNull(i))o.put("hum",hHum.optDouble(i));
                 if(hWind!=null&&i<hWind.length()&&!hWind.isNull(i))o.put("wind",hWind.optDouble(i));
@@ -6369,7 +7405,21 @@ public class WeatherEngine {
             }
             ui.put("hourlyAll",ua);
             if(hUv!=null&&idx<hUv.length()&&!hUv.isNull(idx)) ui.put("uv",hUv.optDouble(idx,-1));
-            if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)) ui.put("visibility",hVis.optDouble(idx,-1));
+            // Canonical visibility: station > api > model.
+            // The hourly-model fallback must carry the
+            // Model source label too (visSource 0), not
+            // an unlabelled number.
+            if(canonVis>=0&&!Double.isNaN(canonVis))
+                ui.put("visibility",canonVis);
+            else if(hVis!=null&&idx<hVis.length()&&!hVis.isNull(idx)){
+                double modelHourVis=hVis.optDouble(idx,-1);
+                if(modelHourVis>=0&&!Double.isNaN(modelHourVis)){
+                    ui.put("visibility",modelHourVis);
+                    visSource=0;
+                }
+            }
+            ui.put("fogState",fogState); ui.put("visSource",visSource);
+            ui.put("fogScore",fogScore);
             if(hDew!=null&&idx<hDew.length()&&!hDew.isNull(idx)) ui.put("dew",hDew.optDouble(idx,0));
             // daily 7
             JSONArray ud=new JSONArray();
@@ -6473,9 +7523,10 @@ public class WeatherEngine {
                         bundleTitle,body.toString(),maxSev,nid,
                         !mayBuzz,lk.toString(),bundleMeta);
                     if(!mayBuzz&&!heldStored)
-                        PendingAlerts.storeLocalMeta(ctx,
-                            bundleTitle,body.toString(),maxSev,nid,
-                            false,"",bundleMeta);
+                        heldStored=PendingAlerts.storeLocalMeta(
+                            ctx,bundleTitle,body.toString(),
+                            maxSev,nid,false,lk.toString(),
+                            bundleMeta);
                 }
                 // Local emergency (sev 3, already deduped above:
                 // server-suppressed and repeat alerts never reach
@@ -6510,6 +7561,105 @@ public class WeatherEngine {
                   .putInt("lastCode",code).putFloat("lastPrecip",(float)precip)
                   .putInt("lastAqi",aqi).putLong("lastAqiAt",aqiAt).putFloat("lastPm25",(float)pm25)
                   .putFloat("lastGustNext",(float)gustNext).putLong("lastCheck",now);
+                // Fog episode state advances with the
+                // baseline only (delivered/held): an
+                // undelivered fog alert does not burn the
+                // guard, the next check can still fire it.
+                // Rain/thunder checks (fog not evaluated)
+                // never reset the episode state. A first
+                // confirmation whose sev2 alert was
+                // urgent-dropped (first run / long gap)
+                // stores 2, not 3, so the next recent
+                // check still alerts once instead of the
+                // guard reading prev=3 forever.
+                if(!fogEvaluated
+                        &&pr.getInt("lastFogState",-99)==-99
+                        &&(lastCode==45||lastCode==48)
+                        &&pr.getLong("alert_fog",0)<=0
+                        &&lastCheck>0){
+                    // Legacy episode through a rain/thunder
+                    // check: seed state+guard before lastCode
+                    // is overwritten, else the next confirmed
+                    // fog duplicates (server parity).
+                    ed.putInt("lastFogState",3);
+                    ed.putLong("alert_fog",lastCheck);
+                    ed.putLong("lastFogEvalAt",lastCheck);
+                }
+                if(fogEvaluated){
+                    int storeFogState=fogState;
+                    // Legacy baseline (no lastFogState yet,
+                    // lastCode 45, no alert_fog): seed the
+                    // guard from the last check time, server
+                    // parity. Without it the first confirmed
+                    // check stored likely (2) guard-free and
+                    // the next check re-alerted the same
+                    // episode once dedupe expired.
+                    long legacyFogAt=(prevFogState==-99
+                        &&(lastCode==45||lastCode==48)
+                        &&pr.getLong("alert_fog",0)<=0)
+                        ?lastCheck:0;
+                    {
+                        boolean fogInFresh=false;
+                        for(Alert a:fresh)
+                            if(a.key.equals("fog"))
+                                fogInFresh=true;
+                        long fogAlertAt=pr.getLong("alert_fog",0);
+                        if(fogAlertAt<=0) fogAlertAt=legacyFogAt;
+                        boolean alertedRecently=fogAlertAt>0
+                            &&now-fogAlertAt<6L*3600*1000
+                            &&now-fogAlertAt>=-5L*60*1000;
+                        long lastFogEvalAt=pr.getLong(
+                            "lastFogEvalAt",0);
+                        if(lastFogEvalAt<=0&&legacyFogAt>0)
+                            lastFogEvalAt=legacyFogAt;
+                        // Legacy continuous fog (upgrade, old
+                        // alert_fog present): effective prev
+                        // is confirmed and lastCheck is the
+                        // last fog evaluation, server parity.
+                        int effPrevFogState=prevFogState;
+                        if(prevFogState==-99&&(lastCode==45||lastCode==48)){
+                            effPrevFogState=3;
+                            if(lastFogEvalAt<=0)
+                                lastFogEvalAt=lastCheck;
+                        }
+                        storeFogState=fogStoreStatePure(
+                            fogState,effPrevFogState,lastFogEvalAt,
+                            fogInFresh,alertedRecently,
+                            PushReceiver.serverSuppresses(
+                                pr.getLong("serverAlert_fog",0),
+                                now),now);
+                    }
+                    ed.putInt("lastFogState",storeFogState);
+                    ed.putLong("lastFogEvalAt",now);
+                    // Held/deferred fog stamp: fog in fresh
+                    // but not delivered means the guard is
+                    // only borrowed by the queue; if that
+                    // entry expires undelivered, fogHeldAt
+                    // lets fogHeldReduePure alert again
+                    // instead of prev=3 blocking forever.
+                    // Delivered fog clears the stamp.
+                    boolean fogInFresh2=false;
+                    for(Alert a:fresh)
+                        if(a.key.equals("fog")) fogInFresh2=true;
+                    if(fogInFresh2&&heldStored&&!delivered)
+                        ed.putLong("fogHeldAt",now);
+                    else if(fogInFresh2&&delivered)
+                        ed.remove("fogHeldAt");
+                    // Clear ends the episode (server parity):
+                    // drop the alert guard so a later new
+                    // fog episode can alert again. Unknown/
+                    // possible dips keep it.
+                    if(storeFogState==-1){
+                        ed.remove("alert_fog");
+                        ed.remove("fogHeldAt");
+                    }else if(legacyFogAt>0
+                            &&pr.getLong("alert_fog",0)<=0){
+                        // Persist the legacy seed (a delivered
+                        // fog alert below overwrites it with
+                        // now). Clear above erases instead.
+                        ed.putLong("alert_fog",legacyFogAt);
+                    }
+                }
                 if(delivered) for(Alert a:fresh){
                     ed.putLong("alert_"+a.key,now).putInt("alertsev_"+a.key,a.sev);
                     if("rain_start".equals(a.key)) ed.putLong("proofPendingRainAt",now);

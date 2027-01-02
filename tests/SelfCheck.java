@@ -409,13 +409,20 @@ public class SelfCheck{
         ok((Boolean)gCap.invoke(null,0)&&(Boolean)gCap.invoke(null,44)
            &&!(Boolean)gCap.invoke(null,45)&&!(Boolean)gCap.invoke(null,100),
            "google daily guard stops at 45 (server shares demo quota)");
-        Method gFog=we.getDeclaredMethod("googleFogFlag",String.class,double.class);
+        Method gFog=we.getDeclaredMethod("googlePhenomPure",String.class);
         gFog.setAccessible(true);
-        ok((Boolean)gFog.invoke(null,"CLEAR",500.0)
-           &&!(Boolean)gFog.invoke(null,"FOG",5000.0)
-           &&(Boolean)gFog.invoke(null,"FOG",-1.0)
-           &&!(Boolean)gFog.invoke(null,"HAZE",-1.0),
-           "google fog only under 1km visibility");
+        ok((Integer)gFog.invoke(null,"FOG")==1
+           &&(Integer)gFog.invoke(null,"LIGHT_FOG")==0
+           &&(Integer)gFog.invoke(null,"HAZE")==0
+           &&(Integer)gFog.invoke(null,"CLEAR")==0,
+           "google exact FOG partial phenom only");
+        Method gRetry=we.getDeclaredMethod("googleRetryBlockedPure",
+           long.class,long.class,boolean.class);
+        gRetry.setAccessible(true);
+        ok((Boolean)gRetry.invoke(null,1000L,2000L,false)
+           &&!(Boolean)gRetry.invoke(null,1000L,2000L,true)
+           &&!(Boolean)gRetry.invoke(null,3000L,2000L,false),
+           "google stale-obs cooldown blocks, force bypasses");
         Method gSky=we.getDeclaredMethod("googleAgreedSky",double[].class);
         gSky.setAccessible(true);
         ok(close((Double)gSky.invoke(null,new double[]{-1,-1,-1}),-1),

@@ -131,7 +131,7 @@ done
 for pat in 'GOOGLE_DAY_CAP=45' 'googleCallAllowed' 'googleSkyFetch' \
            'weather.googleapis.com/v1/currentConditions:lookup' \
            'googleWeatherCalls' 'httpGooglePlaces' 'googleAgreedSky' \
-           'googleFogFlag'; do
+           'googlePhenomPure' 'googleRetryBlockedPure'; do
   grep -q "$pat" android/src/com/asif/abohawa/WeatherEngine.java \
     || { echo "FAIL google wiring missing in WeatherEngine: $pat"; exit 1; }
 done
@@ -775,7 +775,7 @@ grep -qF 'anim.setDuration(900)' android/src/com/asif/abohawa/PremiumViews.java 
 grep -qF 'float w=r*2.10f' android/src/com/asif/abohawa/PremiumViews.java || { echo "FAIL v4.13 M11 locked horse width"; exit 1; }
 grep -qF 'lastAqiAt' android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.13 M13 aqi age"; exit 1; }
 grep -qF 'statusAge' android/src/com/asif/abohawa/MainActivity.java || { echo "FAIL v4.13 M13 status age"; exit 1; }
-grep -qF 'tierStatus[n] !== "ok"' server-push/worker/src/index.js || { echo "FAIL v4.13 fog fresh only"; exit 1; }
+grep -qF 'tierStatus[name] === "ok"' server-push/worker/src/index.js || { echo "FAIL v4.13 fog fresh only"; exit 1; }
 grep -qF 'bumpSubreq(entries.length * 2)' server-push/worker/src/index.js || { echo "FAIL v4.13 subreq batch count"; exit 1; }
 grep -qF 'env.APP_SECRET' server-push/worker/src/index.js || { echo "FAIL v4.13 worker app secret"; exit 1; }
 grep -qF 'env.APP_SECRET' server-push/watchdog/src/index.js || { echo "FAIL v4.13 watchdog app secret"; exit 1; }
@@ -1592,7 +1592,7 @@ done
 for pat in 'place reset notify hash' 'lastNotifyHashes' 'expired route relevance' 'lightning 429 expiry' 'xweather429Expired'; do
   grep -qF "$pat" android/src/com/asif/abohawa/WeatherEngine.java || { echo "FAIL v4.95 weather: $pat"; exit 1; }
 done
-for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=245'; do
+for pat in 'invalid mirror fallback' 'mirrorUsablePure' 'SELF_CODE=259'; do
   grep -qF "$pat" android/src/com/asif/abohawa/UpdateManager.java || { echo "FAIL v4.95 update: $pat"; exit 1; }
 done
 for pat in 'watchdog marker lat/lon crash' 'syncLatLonPure' 'tokenless sync preserve dead marker' 'ack error return 503' 'cacheGetMany fallback' 'cacheOnlyGetRO'; do
@@ -1828,4 +1828,8 @@ grep -qF 'eventId.startsWith("control:")' \
   || { echo "FAIL step2 sweep skips control"; exit 1; }
 echo "PASS step2 test episode guards present"
 
+node tests/temp-gate-test.mjs || { echo "FAIL temp gate"; exit 1; }
+# Fog/cloudy weighted evidence: JS + Java shared vectors
+# (Java driver compiled inside the test).
+node tests/fog-sky-test.mjs || { echo "FAIL fog sky"; exit 1; }
 echo ALL_SELFCHECKS_OK
